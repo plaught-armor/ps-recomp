@@ -1058,6 +1058,7 @@ update_next_event :: proc() {
 	n := min(k.vblank_start, k.vblank_end)
 	for a in k.alarms {n = min(n, a.deadline)}
 	for t in mem.timer_next {n = min(n, t)}
+	if mem.dma_next_hook != nil {n = min(n, mem.dma_next_hook())}
 	n = min(n, iop.iop_wake_ee)
 	// A reply still in flight from the IOP. One already due but held (the
 	// EE buffer busy or unset, interrupts masked) waits on what frees it.
@@ -1148,6 +1149,7 @@ run_events_rest :: proc(inner: ^cpu.Mod_Inner, dirty: u32, now: u64, vblank: boo
 		}
 	}
 	mem.timer_events(now)
+	if mem.dma_events_hook != nil {mem.dma_events_hook(now)}
 	// Before delivery, so what the IOP's threads send the EE is pumped now.
 	if now >= iop.iop_wake_ee {iop.iop_tick(now)}
 	deliver_interrupts()

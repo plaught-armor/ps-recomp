@@ -490,7 +490,72 @@ dma_vif :: proc(ch: u32) {
 	// first, and ends there when CHCR.TAG, the last tag read, ended it.
 	chcr := mem.dma_reg(ch, 0x00)^
 	vif_last[ch] = (chcr >> 2) & 3 != 1 || (mem.dma_reg(ch, 0x20)^ & 0xffff != 0 && src_tag_ends(chcr))
-	if vif_walk(ch) {mem.dma_finish(ch)}
+	// A start comes only with STR clear: an end still due was of a chain
+	// the guest stopped.
+	if ch == mem.DMA_VIF1 && timed {
+		v := &vu.vifs[1]
+		v.dma_t0, v.dma_fed, v.dma_vu, v.dma_due = cpu.state.cycles, 0, vu.vu1.cycle, 0
+	}
+	if vif_walk(ch) {vif_end(ch)}
+}
+
+// PS_DMA_TIMED=1: a VIF1 chain still runs whole when it starts (and VU1
+// with it), but its end (STR clear, D_STAT.CIS, the DMAC interrupt) waits
+// for the EE cycle a model of its length gives: 2 EE cycles per quadword
+// the VIF took, plus 2 per VU1 cycle (VU1 runs at half the EE clock)
+// counted while the chain ran. Both counts are guest work, so the end lands
+// at the same EE cycle on every run. VU1 code that cannot XGKICK does not
+// count its pairs (recomp/vu kick_timed), so a chain of such programs gets
+// the quadword term alone. Until then the guest sees the chain running. A
+// start the guest writes before that end ends the chain there (ps2/bus.odin
+// dma_timed_cut): the model ran long, and on the console it had ended.
+@(private)
+timed: bool
+
+// Read PS_DMA_TIMED, and with it on hand the kernel the pending ends.
+dma_timed_init :: proc() {
+	timed = core.env("DMA_TIMED") == "1"
+	if timed {mem.dma_next_hook, mem.dma_events_hook = dma_timed_next, dma_timed_events}
+}
+
+// End a VIF chain whose walk has ended.
+@(private)
+vif_end :: proc(ch: u32) {
+	if ch != mem.DMA_VIF1 || !timed {
+		mem.dma_finish(ch)
+		return
+	}
+	v := &vu.vifs[1]
+	due := v.dma_t0 + 2 * (v.dma_fed / 16) + 2 * u64(vu.vu1.cycle - v.dma_vu)
+	if due <= cpu.state.cycles {
+		mem.dma_finish(ch)
+		return
+	}
+	v.dma_due = due
+	if !cpu.in_interrupt {cpu.state.next_event = min(cpu.state.next_event, due)}
+}
+
+// The EE cycle the next VIF1 end still due falls at, max(u64) for none
+// (mem.dma_next_hook).
+dma_timed_next :: proc() -> u64 {
+	d := vu.vifs[1].dma_due
+	return d != 0 ? d : max(u64)
+}
+
+// End the VIF1 chain whose walk has ended now, ahead of its modelled end
+// (a new start written over it).
+dma_timed_cut :: proc() {
+	vu.vifs[1].dma_due = 0
+	mem.dma_finish(mem.DMA_VIF1)
+}
+
+// End the VIF1 chain if its end is due by now (mem.dma_events_hook). One
+// the guest stopped (CHCR.STR written 0) does not end.
+dma_timed_events :: proc(now: u64) {
+	v := &vu.vifs[1]
+	if v.dma_due == 0 || v.dma_due > now {return}
+	v.dma_due = 0
+	if mem.dma_reg(mem.DMA_VIF1, 0)^ & 0x100 != 0 {mem.dma_finish(mem.DMA_VIF1)}
 }
 
 // VIF0/VIF1 DMA runs from guest memory in place: each span (a tag's data,
@@ -556,6 +621,7 @@ vif_send :: proc(v: ^vu.Vif, madr, qwc: ^u32, d, a, n: u32) {
 		append(&v.hold, ..span[k:q])
 		k = q
 	}
+	v.dma_fed += u64(k)
 	if a + k > d {
 		taken := (a + k - d) / 16
 		madr^ += taken * 16
@@ -571,11 +637,14 @@ vif_dma :: proc(id: int, reset: bool) {
 	chcr := mem.dma_reg(ch, 0x00)^
 	if chcr & 0x100 == 0 || mfifo_owns(ch) || (ch == mem.DMA_VIF1 && chcr & 1 == 0) {return}
 	if reset {
+		vu.vifs[id].dma_due = 0
 		mem.dma_finish(ch)
 		return
 	}
-	if vif_walking[ch] {return}
-	if vif_walk(ch) {mem.dma_finish(ch)}
+	// A walk that has ended, its end still due (PS_DMA_TIMED), has nothing
+	// to walk on.
+	if vif_walking[ch] || vu.vifs[id].dma_due != 0 {return}
+	if vif_walk(ch) {vif_end(ch)}
 }
 
 dma_gif :: proc() {
