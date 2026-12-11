@@ -159,7 +159,8 @@ load :: #force_inline proc(a: u32, $T: typeid) -> T #no_bounds_check {
 // compares, and only an event (run_events) or an EE write changes it.
 // INTC_STAT; the CHCR of each DMA channel but the IPU's two, whose read
 // pumps the IPU; and D_STAT, whose read pumps the IPU too, so hw_read
-// marks that read itself when the pump has work.
+// marks that read itself when the pump has work. A VIF1 CHCR or D_STAT read
+// that ends a chain (dma.dma_timed_poll) is marked by hw_read as well.
 @(private)
 spin_clean_read :: #force_inline proc(a: u32) -> bool {
 	switch (a & 0x1fffffff) &~ 3 {

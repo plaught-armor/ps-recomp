@@ -27,7 +27,10 @@ hw_read :: proc(addr: u32, size: int) -> u64 {
 			return size == 8 ? v : v & ((u64(1) << (u64(size) * 8)) - 1)
 		case 0xb000, 0xb020, 0xb400, 0xb420: // fromIPU/toIPU CHCR, QWC
 			ipu.ipu_pump()
+		case 0x9000: // VIF1 CHCR: a poll ends a chain whose end is due
+			if dma.dma_timed_poll() {cpu.spin_dirty |= cpu.SPIN_SIDE}
 		case 0xe010:
+			if dma.dma_timed_poll() {cpu.spin_dirty |= cpu.SPIN_SIDE}
 			// A side effect to the spin probe only when the pump has work
 			// (mem.spin_clean_read).
 			if !ipu.ipu_idle() {cpu.spin_dirty |= cpu.SPIN_SIDE}

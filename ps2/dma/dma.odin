@@ -549,6 +549,21 @@ dma_timed_cut :: proc() {
 	mem.dma_finish(mem.DMA_VIF1)
 }
 
+// A read of VIF1 CHCR or D_STAT (ps2/bus.odin) while a chain's end is
+// still due ends the chain there, before the read: the guest polls for the
+// end, and the walk is done. The serial walk had the chain done at the
+// poll too, so the poll sees what it did without PS_DMA_TIMED, with no
+// wait cycles charged; the modelled end stays for chains nobody polls (the
+// interrupt, D_STAT by a handler). One the guest stopped (CHCR.STR written
+// 0) does not end. True when a chain ended.
+dma_timed_poll :: proc() -> bool {
+	v := &vu.vifs[1]
+	if v.dma_due == 0 {return false}
+	v.dma_due = 0
+	if mem.dma_reg(mem.DMA_VIF1, 0)^ & 0x100 != 0 {mem.dma_finish(mem.DMA_VIF1)}
+	return true
+}
+
 // End the VIF1 chain if its end is due by now (mem.dma_events_hook). One
 // the guest stopped (CHCR.STR written 0) does not end.
 dma_timed_events :: proc(now: u64) {
