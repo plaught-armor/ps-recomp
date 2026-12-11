@@ -51,6 +51,26 @@ state: struct {
 gs_write :: proc(reg: u8, v: u64) #no_bounds_check {
 	if reg >= len(state.regs) {return}
 	if cpu.debug == 3 {debug_write(reg, v)}
+	when ODIN_ARCH != .wasm32 {
+		if gst_on {gst_write(reg, v)} else {gs_write_back(reg, v)}
+	} else {
+		gs_write_back(reg, v)
+	}
+	switch reg {
+	case GS_SIGNAL: // ID/IDMSK into SIGLBLID low word
+		m := v >> 32
+		state.siglbl = (state.siglbl &~ m) | (v & m & 0xffffffff)
+		gs_raise(GS_CSR_SIGNAL, 0x100)
+	case GS_FINISH:
+		gs_raise(GS_CSR_FINISH, 0x200)
+	case GS_LABEL:
+		m := (v >> 32) << 32
+		state.siglbl = (state.siglbl &~ m) | ((v << 32) & m)
+	}
+}
+
+// The back end's half of gs_write: store, context generation, renderer hook.
+gs_write_back :: proc(reg: u8, v: u64) #no_bounds_check {
 	old := state.regs[reg]
 	state.regs[reg] = v
 	switch reg {
@@ -64,17 +84,6 @@ gs_write :: proc(reg: u8, v: u64) #no_bounds_check {
 	case: ctx_gen += u64(v != old)
 	}
 	if state.write != nil {state.write(reg, v)}
-	switch reg {
-	case GS_SIGNAL: // ID/IDMSK into SIGLBLID low word
-		m := v >> 32
-		state.siglbl = (state.siglbl &~ m) | (v & m & 0xffffffff)
-		gs_raise(GS_CSR_SIGNAL, 0x100)
-	case GS_FINISH:
-		gs_raise(GS_CSR_FINISH, 0x200)
-	case GS_LABEL:
-		m := (v >> 32) << 32
-		state.siglbl = (state.siglbl &~ m) | ((v << 32) & m)
-	}
 }
 
 // The debug prints of gs_write and gs_raise, kept out of line: fmt inlined
@@ -98,6 +107,9 @@ gs_raise :: proc(bit: u32, imr_mask: u32) {
 
 // IMAGE-mode GIF data, bound for local memory through HWREG.
 gs_image :: proc(data: []u8) {
+	when ODIN_ARCH != .wasm32 {
+		if gst_on {gst_transfer(data);return}
+	}
 	if state.transfer != nil {state.transfer(data)}
 }
 

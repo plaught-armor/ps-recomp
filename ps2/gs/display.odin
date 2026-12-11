@@ -95,6 +95,13 @@ skip_logged: [2]bool
 // may be read again, so keeping the skip off is the safe side. A snapshot
 // load keeps both (snapshots turn the skip off; see replays).
 display_reset :: proc() {
+	when ODIN_ARCH != .wasm32 {
+		if gst_on {gst_reset();return}
+	}
+	display_reset_back()
+}
+
+display_reset_back :: proc() {
 	n_shown, feedback, skip_on = 0, false, false
 	last_fbp = {max(u32), max(u32)}
 	since_flip = FLIP_WINDOW + 1
@@ -116,11 +123,13 @@ Display_Track :: struct {
 }
 
 display_track_get :: proc() -> Display_Track {
+	when ODIN_ARCH != .wasm32 {gst_join(.Probe)}
 	return {shown, n_shown, last_fbp, since_flip, feedback, skip_on, skip_logged, disp_logged}
 }
 
 // Set the tracking back; the cached drawing context may have seen another.
 display_track_set :: proc(t: Display_Track) {
+	when ODIN_ARCH != .wasm32 {gst_join(.Probe)}
 	shown, n_shown, last_fbp, since_flip = t.shown, t.n_shown, t.last_fbp, t.since_flip
 	feedback, skip_on, skip_logged, disp_logged = t.feedback, t.skip_on, t.skip_logged, t.disp_logged
 	ctx_gen += 1

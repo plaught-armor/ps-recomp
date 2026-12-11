@@ -1253,25 +1253,30 @@ probe_hw_tex_span :: proc(psm, bp, bw, x1, y1: u32) -> [2]u32 {
 // Test hook for tests/gs_hw: the current state reads its texture from the
 // copy hw_snap made, and the pages copied so far.
 probe_hw_snapped :: proc() -> (snapped: bool, pages: u64) {
+	gst_join(.Probe)
 	return hw.state_ok && hw.state.flags & (1 << u32(Hw_Flag.SNAP)) != 0, hw.snap_pages
 }
 
 // Test hook for tests/gs_hw: the current state's texture lookup stands, so
 // the next primitive at the same context takes hw_state's fast path.
 probe_hw_dec_fresh :: proc() -> bool {
+	gst_join(.Probe)
 	return hw.dec_seq == hw.seq
 }
 
 // Test hooks for tests/gs_hw: primitives on their frame read in place
 // (own_pixel) and from hw.snap so far; off sends every one to hw.snap.
 probe_hw_own :: proc() -> (own, snap: u64) {
+	gst_join(.Probe)
 	return hw.own_draws, hw.snap_draws
 }
 // Test hook for tests/gs_hw: primitives drawn with ZPRE so far.
 probe_hw_zpre :: proc() -> u64 {
+	gst_join(.Probe)
 	return hw.zpre_draws
 }
 probe_hw_own_off :: proc(off: bool) {
+	gst_join(.Probe)
 	own_off = off
 }
 
@@ -1279,25 +1284,35 @@ probe_hw_own_off :: proc(off: bool) {
 // of hw.snap (snap_direct) so far, and the passes split for a later write
 // to blocks read that way; the mutant of snap_direct to run (direct_mut).
 probe_hw_direct :: proc() -> (draws, splits: u64) {
+	gst_join(.Probe)
 	return hw.direct_draws, hw.direct_splits
 }
 probe_hw_direct_mut :: proc(m: int) -> (was: int) {
+	gst_join(.Probe)
 	was, direct_mut = direct_mut, m
 	return
 }
-probe_hw_direct_forget :: proc() {hw.dsince, hw.snap_only = {}, {}}
+probe_hw_direct_forget :: proc() {
+	gst_join(.Probe)
+	hw.dsince, hw.snap_only = {}, {}
+}
 
 // Test hooks for tests/gs_hw: copies hw_snap hoisted ahead of the open pass
 // and memory barriers recorded so far, and the mutant of the hoist to run
 // (snap_mut).
-probe_hw_snap_hoists :: proc() -> (hoists, barriers: u64) {return hw.snap_hoists, hw.barriers}
+probe_hw_snap_hoists :: proc() -> (hoists, barriers: u64) {
+	gst_join(.Probe)
+	return hw.snap_hoists, hw.barriers
+}
 probe_hw_snap_mut :: proc(m: int) -> (was: int) {
+	gst_join(.Probe)
 	was, snap_mut = snap_mut, m
 	return
 }
 
 // Test hook for tests/gs_hw: sample layer `layer` of local memory.
 probe_hw_layer :: proc(layer: u32, out: []u32) {
+	gst_join(.Probe)
 	hw_download_layer(layer, mem.slice_to_bytes(out))
 }
 

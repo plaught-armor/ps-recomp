@@ -478,6 +478,7 @@ transfer :: proc(data: []u8) {
 // host-to-local transfer of the same format would be; bytes past its end,
 // or with none active, read 0.
 readback :: proc(dst: []u8) {
+	when ODIN_ARCH != .wasm32 {gst_join(.Readback)}
 	t := &xfer
 	if t.active && t.out {band_join()}
 	bpp := psm_bits(t.psm)

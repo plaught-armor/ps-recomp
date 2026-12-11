@@ -211,6 +211,13 @@ platform_init :: proc(title: cstring) -> bool {
 	gs.replays = snaptest != {} || statetest != {} || len(key_presses) > 0 || rbtest[1] > 0 || net_on
 	gs.state.write = gs.write
 	gs.state.transfer = gs.transfer
+	when ODIN_ARCH != .wasm32 {
+		// The GPU GS's back end runs on its own thread; PS_GST=0 keeps it on
+		// the EE thread (A/B and debugging).
+		if hw && core.env("GST") != "0" && gs.gst_start() {
+			fmt.eprintln("gst: GS back end on its own thread")
+		}
+	}
 	// The boot chains Boot.vblank after this (ps2/boot.odin): set here
 	// only, never after.
 	kernel.vblank_hook = vblank_frame
@@ -254,6 +261,10 @@ quit_hook: proc()
 @(private)
 quit :: proc(code: int) -> ! {
 	iop.mcraw_flush_all() // the card's last changes, before anything else can fail
+	when ODIN_ARCH != .wasm32 {
+		gs.gst_join(.Quit)
+		if core.env("GST_STATS") == "1" {gs.gst_print()}
+	}
 	if quit_hook != nil {quit_hook()}
 	if code == 0 {thumb_save()}
 	when cpu.FALLBACK_COUNT {cpu.fallback_print()}
@@ -273,6 +284,10 @@ vblank_frame :: proc() {
 	// Nothing outlives a frame in the temp arena; without this it grows
 	// with every DMA transfer gathered into it.
 	free_all(context.temp_allocator)
+	when ODIN_ARCH != .wasm32 {
+		gs.gst_join(.Vblank)
+		if gs.gst_on {gs.gst_temp()}
+	}
 	vblank += 1
 	if gs.tex_hook_on {gs.tex_dump_frame()}
 	ev: sdl.Event
