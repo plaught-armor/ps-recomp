@@ -456,6 +456,16 @@ export class Sdl {
 				this.queue.shift()(dv, ev);
 				return 1;
 			},
+			// The KEYS presses (ps2/host/state_keys.odin): a copy of the
+			// event, stamped when PollEvent hands it back.
+			PushEvent: (ev) => {
+				const bytes = new Uint8Array(this.dv().buffer, ev, EVENT_SIZE).slice();
+				this.queue.push((dv, p) => {
+					new Uint8Array(dv.buffer, p, EVENT_SIZE).set(bytes);
+					dv.setUint32(p + 4, this.ticks(), true);
+				});
+				return 1;
+			},
 			GetKeyboardState: (numkeys) => {
 				if (numkeys) this.dv().setInt32(numkeys, NUM_SCANCODES, true);
 				return this.page;
