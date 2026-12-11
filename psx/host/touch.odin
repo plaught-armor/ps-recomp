@@ -226,6 +226,11 @@ touch_init :: proc() {
 	sdl.SetEventFilter(touch_filter, nil)
 }
 
+// Whether the mouse has acted as a finger (SDL_MOUSE_TOUCH_EVENTS=1); its
+// presses then belong to the touch pad, not to the mouse's bindings.
+@(private)
+touch_from_mouse: bool
+
 // Keep a finger's event for the pad, and out of SDL's queue.
 @(private)
 touch_filter :: proc "c" (_: rawptr, ev: ^sdl.Event) -> c.int {
@@ -242,6 +247,13 @@ touch_filter :: proc "c" (_: rawptr, ev: ^sdl.Event) -> c.int {
 	}
 	context = runtime.default_context()
 	f := ev.tfinger
+	// SDL_MOUSE_TOUCH_EVENTS=1 (a mouse, or a remote desktop's taps, standing
+	// in for a finger): each such touch has a mouse press as its twin, which
+	// SDL queues after this touch. mouse_button drops the twin from then on,
+	// so a tap does not press the mouse's own buttons too.
+	if f.touchId == sdl.MOUSE_TOUCH_ID {
+		touch_from_mouse = true
+	}
 	finger_put(kind, i64(f.fingerId), {f.x, f.y}, f.timestamp)
 	return 0
 }

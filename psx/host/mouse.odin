@@ -153,6 +153,11 @@ mouse_wheel :: proc(ev: sdl.MouseWheelEvent) {
 
 @(private)
 mouse_button :: proc(ev: sdl.MouseButtonEvent) {
+	// The mouse is the touch pad's finger (touch_filter): its presses are
+	// taps there, not the mouse's own bindings.
+	if touch_from_mouse {
+		return
+	}
 	// SDL numbers the buttons 1..5 in Mouse_Source order.
 	if ev.button < 1 || ev.button > u8(Mouse_Source.X2) + 1 {
 		return
