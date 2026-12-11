@@ -498,7 +498,10 @@ dma_vif :: proc(ch: u32) {
 		v.dma_t0, v.dma_fed, v.dma_vu, v.dma_due = cpu.state.cycles, 0, vu.vu1.cycle, 0
 		vu.touch_start()
 	}
-	if vif_walk(ch) {vif_end(ch)}
+	t := vu.touch_tick()
+	done := vif_walk(ch)
+	if done {vif_end(ch)}
+	if ch == mem.DMA_VIF1 && timed {vu.touch_walked(t, false, done, done && vu.vifs[1].dma_due == 0)}
 }
 
 // PS_DMA_TIMED=1: a VIF1 chain still runs whole when it starts (and VU1
@@ -562,6 +565,7 @@ dma_timed_cut :: proc() {
 dma_timed_poll :: proc() -> bool {
 	v := &vu.vifs[1]
 	if v.dma_due == 0 {return false}
+	vu.touch_close(cpu.state.cycles)
 	v.dma_due = 0
 	if mem.dma_reg(mem.DMA_VIF1, 0)^ & 0x100 != 0 {mem.dma_finish(mem.DMA_VIF1)}
 	return true
@@ -664,7 +668,10 @@ vif_dma :: proc(id: int, reset: bool) {
 	// A walk that has ended, its end still due (PS_DMA_TIMED), has nothing
 	// to walk on.
 	if vif_walking[ch] || vu.vifs[id].dma_due != 0 {return}
-	if vif_walk(ch) {vif_end(ch)}
+	t := vu.touch_tick()
+	done := vif_walk(ch)
+	if done {vif_end(ch)}
+	if id == 1 {vu.touch_walked(t, true, done, done && vu.vifs[1].dma_due == 0)}
 }
 
 dma_gif :: proc() {

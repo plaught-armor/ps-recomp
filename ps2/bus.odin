@@ -16,20 +16,76 @@ import vu "vu"
 // Card 134 step 0 probe: the kind of main-thread touch a hw access in
 // 0x10000000.. or 0x12000000.. is, if any (vu.touch).
 touch_hw :: proc(a: u32, write: bool, w: u32) {
-	if !vu.touch_on || vu.vifs[1].dma_due == 0 {return}
+	if !vu.touch_on {return}
+	chcr := !write && a &~ 3 == 0x10009000
+	if chcr {vu.chcr_reads[0] += 1}
+	if !vu.win_open {return}
+	if chcr {vu.chcr_reads[1] += 1}
 	vu.hist_add(&vu.addr_hist, a | (write ? 1 : 0))
 	if a >= 0x12000000 {
-		vu.touch(write ? .Gs_Write : .Gs_Read)
+		if write {
+			if a &~ 7 == 0x12001000 {vu.hist_add(&vu.csr_w_hist, w)}
+			vu.touch(.Gs_Write, .None)
+			return
+		}
+		if a &~ 7 == 0x12001000 {
+			ra := (^u32)(&([^]u8)(&cpu.state.r)[0xa0])^
+			vu.hist_add(&vu.csr_ra_hist, ra)
+			touch_csr_scan()
+			if ra != 0 && ra != csr_ra_dumped && ra >= 0x60 && int(ra) + 0x20 <= len(mem.ram) {
+				csr_ra_dumped = ra
+				fmt.eprintf("csr ra %08x code from ra-0x60:", ra)
+				for k in 0 ..< 32 {fmt.eprintf(" %08x", (^u32)(&mem.ram[int(ra) - 0x60 + 4 * k])^)}
+				fmt.eprintln()
+			}
+		}
+		vu.touch(.Gs_Read, .Strict)
 		return
 	}
 	o := a & 0xffff
 	switch {
-	case o >= 0x3c00 && o < 0x3e00: vu.touch(.Vif1_Reg)
+	case o >= 0x3c00 && o < 0x3e00: vu.touch(.Vif1_Reg, o &~ 3 == 0x3c20 ? .None : .Both)
 	case o >= 0x3000 && o < 0x3100: vu.touch(.Gif_Reg)
-	case o >= 0x9000 && o < 0x9100:
-		if write || o &~ 3 != 0x9000 {vu.touch(.Dma1_Reg)}
-	case o &~ 3 == 0xa000 && write && w & 0x100 != 0: vu.touch(.Gif_Path3)
-	case o >= 0x5000 && o < 0x5010 && !write: vu.touch(.Gs_Read)
+	case o >= 0x9000 && o < 0x9100: vu.touch(chcr ? .Vif1_Poll : .Dma1_Reg, chcr ? .Both : .Strict)
+	case o &~ 3 == 0xa000 && write && w & 0x100 != 0: vu.touch(.Gif_Path3, .None)
+	case o &~ 3 == 0xa000 && !write: vu.touch(.Gif_Poll)
+	case o >= 0xa000 && o < 0xa100: vu.touch(.Gif_Dma, .Strict)
+	case o &~ 3 == 0xe010 && !write: vu.touch(.Vif1_Poll)
+	case o >= 0x5000 && o < 0x5010 && !write: vu.touch(.Vif1_Fifo)
+	}
+}
+
+@(private = "file")
+csr_scanned: bool
+@(private = "file")
+csr_ra_dumped: u32
+
+// Once: EE RAM sites that load from 0x12001000 through a lui 0x1200 base
+// (or 0xb200, 0x9200)
+// a few words before, with the 8 words from the load on (the mask test).
+@(private = "file")
+touch_csr_scan :: proc() {
+	if csr_scanned {return}
+	csr_scanned = true
+	word :: proc(i: int) -> u32 {return (^u32)(&mem.ram[i])^}
+	n := 0
+	for i := 0; i + 128 <= len(mem.ram) && n < 24; i += 4 {
+		w := word(i)
+		if w >> 26 != 0x0f || w & 0x1fff != 0x1200 {continue}
+		rt := (w >> 16) & 31
+		for j in 1 ..< 16 {
+			x := word(i + 4 * j)
+			op := x >> 26
+			load := op == 0x23 || op == 0x37 || op == 0x27
+			add := op == 0x0d || op == 0x09 || op == 0x19
+			if (load || add) && (x >> 21) & 31 == rt && x & 0xffff == 0x1000 {
+				fmt.eprintf("csr site %08x:", i + 4 * j)
+				for k in 0 ..< 8 {fmt.eprintf(" %08x", word(i + 4 * j + 4 * k))}
+				fmt.eprintln()
+				n += 1
+				break
+			}
+		}
 	}
 }
 
