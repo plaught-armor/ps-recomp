@@ -2696,7 +2696,9 @@ test_launcher_fit :: proc() {
 // three discs, disc 1 chosen, its .cue kept; a set whose discs differ in
 // tags (Star Ocean) is one game too; one title in three regions is three
 // games, each with its region; a name that is all tags shows the serial,
-// and with no serial the id; a title the player gave wins over the file
+// and with no serial the id; a release named as another game with a
+// subtitle (the Japanese Breath of Fire IV) shows its region alone; a
+// title the player gave wins over the file
 // name; the rows sort by title with case ignored, PS1 before PS2 on a tie.
 @(private = "file")
 test_launcher_games :: proc() {
@@ -2721,6 +2723,8 @@ test_launcher_games :: proc() {
 		{"/g/PS2/ico (USA).cue", "SCUS-97113.l", "SCUS-97113", "ps2", "", ""},
 		{"/g/PS1/Mine.cue", "SLUS-00001.m", "SLUS-00001", "ps1", "Kept Title", "LABEL"},
 		{"/g/PS1/Final Fantasy VII.iso", "SLUS-00002.n", "SLUS-00002", "ps1", "", ""},
+		{"/g/PS1/Breath of Fire IV (USA).cue", "SLUS-01324.o", "SLUS-01324", "ps1", "", ""},
+		{"/g/PS1/Breath of Fire IV - Utsurowazaru Mono (Japan).cue", "SLPS-02728.p", "SLPS-02728", "ps1", "", ""},
 	}
 	discs := make([]play.Library_Disc, len(fixed), context.temp_allocator)
 	for f, i in fixed {
@@ -2737,6 +2741,8 @@ test_launcher_games :: proc() {
 		discs:         [3]int,
 		n:             int,
 	} {
+		{"Breath of Fire IV", "ps1", {16, 0, 0}, 1},
+		{"Breath of Fire IV - Utsurowazaru Mono (Japan)", "ps1", {17, 0, 0}, 1},
 		{"Final Fantasy VII (SCUS-94163)", "ps1", {1, 3, 4}, 3},
 		{"Final Fantasy VII (SLUS-00002)", "ps1", {15, 0, 0}, 1},
 		{"God Hand (Europe)", "ps2", {7, 0, 0}, 1},

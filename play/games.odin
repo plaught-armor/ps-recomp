@@ -118,6 +118,23 @@ library_games :: proc(discs: []Library_Disc, allocator := context.allocator) -> 
 		at = end
 	}
 	slice.sort_by(games[:], game_less)
+	// A release whose title is another game's title of its system with a
+	// subtitle ("Breath of Fire IV - Utsurowazaru Mono", the Japanese
+	// release of "Breath of Fire IV") is a regional name: it shows its
+	// region too.
+	regional := make([]bool, len(games), context.temp_allocator)
+	for g, i in games {
+		cut := strings.index(g.title, " - ")
+		if cut <= 0 {
+			continue
+		}
+		for o in games {
+			if o.system == g.system && strings.equal_fold(o.title, g.title[:cut]) {
+				regional[i] = true
+				break
+			}
+		}
+	}
 	// Same title and system: add the region, or the serial.
 	for i := 0; i < len(games); {
 		end := i + 1
@@ -126,7 +143,7 @@ library_games :: proc(discs: []Library_Disc, allocator := context.allocator) -> 
 		}
 		run := games[i:end]
 		for &g, k in run {
-			if len(run) == 1 {
+			if len(run) == 1 && !regional[i] {
 				break
 			}
 			tag := serial_region(g.serial) // export.odin
