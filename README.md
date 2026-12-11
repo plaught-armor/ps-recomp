@@ -47,7 +47,7 @@ have bugs.
 | Linux | Games have been played here. The automated tests run here. |
 | Windows | A PS2 game-specific port has built and run natively with Vulkan on Windows x86-64: [Chou Jikuu Yousai Macross](https://github.com/Tzeentchnet/SDF_Macross). This is evidence for one title and NVIDIA system, not broad compatibility. |
 | macOS | Untested. The code is type-checked for macOS, but neither games nor the automated tests run there. |
-| Android | Untested. The PS1 host has an Android app build with an on-screen pad, from a contributor's fork; it has not been built or run here. |
+| Android | Untested. The PS1 host has an Android app build with an on-screen pad, from a contributor's fork; it has not been built or run here. It needs Odin `dev-2026-12`: `dev-2026-10` lacks `core:sys/android`. |
 
 [Games](docs/games.md) lists the games that have run, and how far.
 
