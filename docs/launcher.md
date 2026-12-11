@@ -12,6 +12,14 @@ Run `play-bin` with no disc to open it:
   window. Drag a folder to add every image in it.
 - The launcher remembers where each image is. It never copies or moves
   the file.
+- **One row per game**, sorted by title, each tagged PS1 or PS2. The title
+  is the image's file name without its tags, such as `(USA)` or
+  `(Disc 1)`. A name that is all tags shows the serial.
+- **Discs of a set** are one row: files whose names differ only in their
+  tags, one with `(Disc N)`. Disc 1 starts; Left / Right picks another.
+  A `.cue` and its `.bin` are one disc.
+- **One title in several regions** gets the region added, such as
+  `God Hand (Japan)`.
 - **A moved or deleted image** shows as missing, in red. You can take it
   off the list; its saves are kept.
 - **The selected disc** shows its picture from the last time you quit it,
@@ -61,6 +69,7 @@ same into a folder you name. The folder must be missing or empty.
 | Move a page | Page Up / Page Down | L1 / R1 (LB / RB) | |
 | Play the disc (list) | Return | A | Double-click |
 | Play the disc (either screen) | | Start | |
+| Pick another disc of a set (list) | Left / Right | D-pad or left stick left / right | |
 | Open the settings (list) | Tab | X | |
 | Switch this disc / all discs (settings) | Tab | X | |
 | Change a setting | Left / Right, or Return for the next choice | D-pad or left stick left / right, or A | Double-click the row |

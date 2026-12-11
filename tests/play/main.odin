@@ -241,6 +241,7 @@ main :: proc() {
 	test_ramdiff()
 	test_log_strip()
 	test_launcher_fit()
+	test_launcher_games()
 	test_launcher()
 	if os.remove_all(tmp) != nil {
 		check("", false, fmt.tprintf("cannot remove %s", tmp))
@@ -2341,9 +2342,9 @@ test_launcher :: proc() {
 	step :: proc(l: ^play.Launcher, a: play.Action) -> play.Command {return play.launcher_step(l, a)}
 	_ = step(&l, .Down)
 	_ = step(&l, .Page_Down)
-	check(name, l.sel == 1, fmt.tprint("down past the end:", l.sel))
+	check(name, l.game == 1 && l.sel == 1, fmt.tprint("down past the end:", l.game, l.sel))
 	_ = step(&l, .Page_Up)
-	check(name, l.sel == 0, fmt.tprint("page up:", l.sel))
+	check(name, l.game == 0 && l.sel == 0, fmt.tprint("page up:", l.game, l.sel))
 	check(name, step(&l, .Ok) == .Launch && step(&l, .Quit) == .Quit, "ok, quit")
 
 	// PS1 settings: GPU vk, sw, unset; the file holds only what is set.
@@ -2450,7 +2451,7 @@ test_launcher :: proc() {
 	// ASCII after it at its rune's cell, in the list row and the panel's
 	// title line, and the cell past the last rune blank. Both fit the title.
 	TITLE :: "é中Z-x"
-	l.discs[1].info[.Title] = TITLE
+	l.games[l.game].title = TITLE
 	play.launcher_draw(&l, px)
 	runes := utf8.rune_count_in_string(TITLE)
 	check(name, lo.list_w / (core.FONT_GLYPH * lo.scale) - 1 > runes && core.THUMB_W / core.FONT_GLYPH > runes, "the title fits both lines")
@@ -2598,9 +2599,9 @@ test_launcher :: proc() {
 	_ = step(&l, .Down)
 	_ = step(&l, .Down)
 	_ = step(&l, .Down)
-	check(name, l.sel == 3 && l.top == 2 && play.launcher_row_at(&l, lo.margin, lo.list_y) == 2 && play.launcher_row_at(&l, lo.margin, lo.list_y + lo.line) == 3 && play.launcher_row_at(&l, lo.margin, lo.list_y + 2 * lo.line) == -1, fmt.tprintf("list scrolled: sel %d top %d", l.sel, l.top))
+	check(name, l.game == 3 && l.top == 2 && play.launcher_row_at(&l, lo.margin, lo.list_y) == 2 && play.launcher_row_at(&l, lo.margin, lo.list_y + lo.line) == 3 && play.launcher_row_at(&l, lo.margin, lo.list_y + 2 * lo.line) == -1, fmt.tprintf("list scrolled: row %d top %d", l.game, l.top))
 	_ = step(&l, .Page_Up)
-	check(name, l.sel == 1 && l.top == 1, fmt.tprintf("list page up: sel %d top %d", l.sel, l.top))
+	check(name, l.game == 1 && l.top == 1, fmt.tprintf("list page up: row %d top %d", l.game, l.top))
 	_ = step(&l, .Menu)
 	_ = step(&l, .Menu)
 	_ = step(&l, .Down)
@@ -2687,6 +2688,95 @@ test_launcher_fit :: proc() {
 			}
 			check(name, ok, fmt.tprintf("%q cut to %d: %q", str, n, cut))
 		}
+	}
+}
+
+// The launcher's list from a fixed library (library_games): the player's
+// Final Fantasy VII, a .cue and a .bin per disc but the last, is one game of
+// three discs, disc 1 chosen, its .cue kept; a set whose discs differ in
+// tags (Star Ocean) is one game too; one title in three regions is three
+// games, each with its region; a name that is all tags shows the serial,
+// and with no serial the id; a title the player gave wins over the file
+// name; the rows sort by title with case ignored, PS1 before PS2 on a tie.
+@(private = "file")
+test_launcher_games :: proc() {
+	name :: "launcher_games"
+	Fixed :: struct {
+		path, id, serial, system, title, label: string,
+	}
+	fixed := [?]Fixed {
+		{"/g/PS1/Final Fantasy VII/Final Fantasy VII (Disc 1).bin", "SCUS-94163.a", "SCUS-94163", "ps1", "FINALFANTASY7", "FINALFANTASY7"},
+		{"/g/PS1/Final Fantasy VII/Final Fantasy VII (Disc 1).cue", "SCUS-94163.a", "SCUS-94163", "ps1", "FINALFANTASY7", "FINALFANTASY7"},
+		{"/g/PS1/Final Fantasy VII/Final Fantasy VII (Disc 2).bin", "SCUS-94164.b", "SCUS-94164", "ps1", "FINALFANTASY7", "FINALFANTASY7"},
+		{"/g/PS1/Final Fantasy VII/Final Fantasy VII (Disc 2).cue", "SCUS-94164.b", "SCUS-94164", "ps1", "FINALFANTASY7", "FINALFANTASY7"},
+		{"/g/PS1/Final Fantasy VII/Final Fantasy VII (Disc 3).cue", "SCUS-94165.c", "SCUS-94165", "ps1", "FINALFANTASY7", "FINALFANTASY7"},
+		{"/g/PS1/SO2/Star Ocean - The Second Story (Disc 2).cue", "SCUS-94422.d", "SCUS-94422", "ps1", "STAROCEAN2ND2", "STAROCEAN2ND2"},
+		{"/g/PS1/SO2/Star Ocean - The Second Story (USA) (Disc 1).cue", "SCUS-94421.e", "SCUS-94421", "ps1", "STAROCEAN2ND1", "STAROCEAN2ND1"},
+		{"/g/PS2/God Hand/God Hand (Europe) (En,Fr,De,Es,It).iso", "SLES-54490.f", "SLES-54490", "ps2", "GODHAND", "GODHAND"},
+		{"/g/PS2/God Hand/God Hand (Japan).iso", "SLPM-66550.g", "SLPM-66550", "ps2", "GODHAND", "GODHAND"},
+		{"/g/PS2/God Hand/God Hand.iso", "SLUS-21503.h", "SLUS-21503", "ps2", "GODHAND", "GODHAND"},
+		{"/g/PS2/[SLUS-20312].iso", "SLUS-20312.i", "SLUS-20312", "ps2", "", ""},
+		{"/g/PS2/(Proto).iso", "noserial.j", "", "ps2", "", ""},
+		{"/g/PS2/Jak and Daxter - The Precursor Legacy .iso", "SCUS-97124.k", "SCUS-97124", "ps2", "", ""},
+		{"/g/PS2/ico (USA).cue", "SCUS-97113.l", "SCUS-97113", "ps2", "", ""},
+		{"/g/PS1/Mine.cue", "SLUS-00001.m", "SLUS-00001", "ps1", "Kept Title", "LABEL"},
+		{"/g/PS1/Final Fantasy VII.iso", "SLUS-00002.n", "SLUS-00002", "ps1", "", ""},
+	}
+	discs := make([]play.Library_Disc, len(fixed), context.temp_allocator)
+	for f, i in fixed {
+		discs[i].id = f.id
+		discs[i].info[.Path], discs[i].info[.Serial], discs[i].info[.System] = f.path, f.serial, f.system
+		discs[i].info[.Title], discs[i].info[.Label] = f.title, f.label
+	}
+	games := play.library_games(discs, context.temp_allocator)
+	// Each row: its title, system, and n library indices in disc order. The
+	// two Final Fantasy VII games share a region too, so each gets its
+	// serial.
+	expect := [?]struct {
+		title, system: string,
+		discs:         [3]int,
+		n:             int,
+	} {
+		{"Final Fantasy VII (SCUS-94163)", "ps1", {1, 3, 4}, 3},
+		{"Final Fantasy VII (SLUS-00002)", "ps1", {15, 0, 0}, 1},
+		{"God Hand (Europe)", "ps2", {7, 0, 0}, 1},
+		{"God Hand (Japan)", "ps2", {8, 0, 0}, 1},
+		{"God Hand (USA)", "ps2", {9, 0, 0}, 1},
+		{"ico", "ps2", {13, 0, 0}, 1},
+		{"Jak and Daxter - The Precursor Legacy", "ps2", {12, 0, 0}, 1},
+		{"Kept Title", "ps1", {14, 0, 0}, 1},
+		{"noserial.j", "ps2", {11, 0, 0}, 1},
+		{"SLUS-20312", "ps2", {10, 0, 0}, 1},
+		{"Star Ocean - The Second Story", "ps1", {6, 5, 0}, 2},
+	}
+	check(name, len(games) == len(expect), fmt.tprintf("%d games", len(games)))
+	for e, i in expect {
+		if i >= len(games) {
+			break
+		}
+		g := games[i]
+		ok := g.title == e.title && g.system == e.system && g.disc == 0 && len(g.discs) == e.n
+		for k in 0 ..< min(e.n, len(g.discs)) {
+			ok &&= g.discs[k] == e.discs[k]
+		}
+		check(name, ok, fmt.tprintf("row %d: %q %s %v disc %d", i, g.title, g.system, g.discs, g.disc))
+	}
+	// The file name alone: title cut at the first tag, the disc number.
+	names := [?]struct {
+		path, title: string,
+		disc:        int,
+	} {
+		{"/x/Final Fantasy VII (Disc 3).cue", "Final Fantasy VII", 3},
+		{"Legend of Dragoon, The (USA) (Disc 4).cue", "Legend of Dragoon, The", 4},
+		{"Breath of Fire IV (Europe) (Track 1).bin", "Breath of Fire IV", 0},
+		{"Gran Turismo 4 [SCUS-97328].iso", "Gran Turismo 4", 0},
+		{"Game (disc 12 of 12).iso", "Game", 12},
+		{"(Disc 1).iso", "", 1},
+		{"noext", "noext", 0},
+	}
+	for n in names {
+		title, disc := play.disc_name(n.path)
+		check(name, title == n.title && disc == n.disc, fmt.tprintf("%q: %q disc %d", n.path, title, disc))
 	}
 }
 

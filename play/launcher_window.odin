@@ -265,7 +265,7 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 			l.row = r
 			return .Ok if again && e.button.clicks >= 2 else .None
 		}
-		again := r == l.sel
+		again := r == l.game
 		launcher_select_row(l, r)
 		return .Ok if again && e.button.clicks >= 2 else .None
 	case .DROPBEGIN:

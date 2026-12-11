@@ -3,8 +3,9 @@
 // so tests drive it with no display. Every input source maps to an Action;
 // launcher_step applies one and says what the window must do next.
 //
-// Two screens: the library list, with the selected disc's thumbnail and
-// compatibility result beside it, and the settings, of the selected disc or
+// Two screens: the library list, one row per game (games.odin; Left/Right
+// picks a set's disc), with the chosen disc's thumbnail and compatibility
+// result beside it, and the settings, of the selected disc or
 // of all discs (Scope), across the whole width. A setting changed or cleared
 // is saved to that scope's settings.tsv at once, and only as a value the
 // runtime reads (PS1_CHOICES, PS2_CHOICES, GLOBAL_CHOICES); the run started
@@ -116,7 +117,7 @@ LABEL_W :: 16
 // What the paths of one drop did, from its first path to its last: the
 // discs new to the library, those already there, the files skipped as not
 // disc images, whether the library could not be written, and the first new
-// disc's row (-1 before one).
+// disc's index in the library (-1 before one).
 Drop_Tally :: struct {
 	added, already, skipped: int,
 	failed:                  bool,
@@ -125,7 +126,10 @@ Drop_Tally :: struct {
 
 Launcher :: struct {
 	discs:      [dynamic]Library_Disc,
-	sel, top:   int,
+	games:      []Game, // the list's rows (games.odin), over discs
+	game:       int, // the selected row of games
+	sel:        int, // the selected game's chosen disc, its index in discs
+	top:        int, // the list's first row shown
 	screen:     Screen,
 	row:        int, // the settings screen's selected row
 	row_top:    int, // the settings screen's first row shown
@@ -161,23 +165,53 @@ launcher_destroy :: proc(l: ^Launcher) {
 launcher_reload :: proc(l: ^Launcher, path: string) -> bool {
 	keep := library_path(path) if path != "" else ""
 	free_all(virtual.arena_allocator(&l.lib_arena))
-	l.discs = {}
+	l.discs, l.games = {}, {}
 	discs, ok := library_load(virtual.arena_allocator(&l.lib_arena))
 	if !ok {
 		return false
 	}
 	l.discs = discs
+	l.games = library_games(l.discs[:], virtual.arena_allocator(&l.lib_arena))
+	l.game = clamp(l.game, 0, max(len(l.games) - 1, 0))
+	if len(l.games) > 0 {
+		l.sel = l.games[l.game].discs[l.games[l.game].disc]
+	}
 	for d, i in l.discs {
 		if keep != "" && d.info[.Path] == keep {
-			l.sel = i
+			launcher_pick(l, i)
 		}
 	}
-	l.sel = clamp(l.sel, 0, max(len(l.discs) - 1, 0))
 	if len(l.discs) == 0 || l.discs[l.sel].missing {
 		l.screen = .List
 	}
 	launcher_select(l)
 	return true
+}
+
+// Select library disc i: its game's row, that disc chosen (an image of
+// the same disc id stands for it). Then load its settings.
+launcher_select_disc :: proc(l: ^Launcher, i: int) {
+	if launcher_pick(l, i) {
+		launcher_select(l)
+	}
+}
+
+// Point the row and the chosen disc at library disc i, without loading
+// anything. False when no game holds its disc id.
+@(private = "file")
+launcher_pick :: proc(l: ^Launcher, i: int) -> bool {
+	if i < 0 || i >= len(l.discs) {
+		return false
+	}
+	for &g, r in l.games {
+		for k, at in g.discs {
+			if l.discs[k].id == l.discs[i].id {
+				l.game, g.disc, l.sel = r, at, k
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // The picture size each integer scale is a multiple of; the window is never
@@ -245,6 +279,14 @@ launcher_step :: proc(l: ^Launcher, a: Action) -> Command {
 			move = -l.layout.rows
 		case .Page_Down:
 			move = l.layout.rows
+		case .Left, .Right:
+			// Another disc of the set: the next or the one before, round.
+			g := &l.games[l.game]
+			if n := len(g.discs); n > 1 {
+				g.disc = (g.disc + (1 if a == .Right else n - 1)) % n
+				l.sel = g.discs[g.disc]
+				launcher_select(l)
+			}
 		case .Menu:
 			if d.missing {
 				launcher_toast(l, "This disc image is missing; Delete or Y removes it.")
@@ -265,7 +307,7 @@ launcher_step :: proc(l: ^Launcher, a: Action) -> Command {
 			}
 		}
 		if move != 0 {
-			launcher_select_row(l, l.sel + move)
+			launcher_select_row(l, l.game + move)
 		}
 	case .Settings:
 		n := len(launcher_choices(l))
@@ -372,7 +414,7 @@ launcher_add :: proc(l: ^Launcher, path: string) {
 			t.first = before
 		}
 		if t.first >= 0 {
-			launcher_select_row(l, t.first)
+			launcher_select_disc(l, t.first)
 		}
 	}
 	launcher_toast(l, drop_text(t^))
@@ -424,11 +466,13 @@ launcher_toast :: proc(l: ^Launcher, t: string) {
 	l.toast = string(l.toast_buf[:n])
 }
 
-// Select list row i, kept within the list.
+// Select list row i, kept within the list, with the disc its game has
+// chosen.
 launcher_select_row :: proc(l: ^Launcher, row: int) {
-	i := clamp(row, 0, max(len(l.discs) - 1, 0))
-	if i != l.sel {
-		l.sel = i
+	i := clamp(row, 0, max(len(l.games) - 1, 0))
+	if i != l.game && i < len(l.games) {
+		l.game = i
+		l.sel = l.games[i].discs[l.games[i].disc]
 		launcher_select(l)
 	}
 }
@@ -448,7 +492,7 @@ launcher_row_at :: proc(l: ^Launcher, x, y: int) -> int {
 	if l.screen == .Settings {
 		return l.row_top + r if l.row_top + r < len(launcher_choices(l)) else -1
 	}
-	if l.top + r >= len(l.discs) {
+	if l.top + r >= len(l.games) {
 		return -1
 	}
 	return l.top + r
@@ -479,8 +523,8 @@ launcher_select :: proc(l: ^Launcher) {
 @(private = "file")
 keep_visible :: proc(l: ^Launcher) {
 	rows := max(l.layout.rows, 1)
-	l.top = clamp(l.top, max(l.sel - rows + 1, 0), l.sel)
-	l.top = clamp(l.top, 0, max(len(l.discs) - rows, 0))
+	l.top = clamp(l.top, max(l.game - rows + 1, 0), l.game)
+	l.top = clamp(l.top, 0, max(len(l.games) - rows, 0))
 	l.row_top = clamp(l.row_top, max(l.row - rows + 1, 0), l.row)
 	l.row_top = clamp(l.row_top, 0, max(len(launcher_choices(l)) - rows, 0))
 }
@@ -652,19 +696,34 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 		d := l.discs[l.sel]
 		switch l.screen {
 		case .List:
-			text(px, lo, m, m, fmt.tprintf("Library: %d disc%s", len(l.discs), "" if len(l.discs) == 1 else "s"), .Dim, chars)
-			for i in l.top ..< min(l.top + lo.rows, len(l.discs)) {
+			text(px, lo, m, m, fmt.tprintf("Library: %d game%s", len(l.games), "" if len(l.games) == 1 else "s"), .Dim, chars)
+			for i in l.top ..< min(l.top + lo.rows, len(l.games)) {
 				ry := lo.list_y + (i - l.top) * line
-				if i == l.sel {
+				if i == l.game {
 					fill(px, lo.w, m, ry - s, lo.list_w, line, .Select)
 				}
-				e := l.discs[i]
-				name := e.info[.Title] if e.info[.Title] != "" else e.info[.Serial] if e.info[.Serial] != "" else e.id
-				text(px, lo, m + s, ry, name, .Missing if e.missing else .Text, chars - 1)
+				// The title, and at the row's end its system and, for a
+				// set, the disc chosen of how many.
+				g := l.games[i]
+				tag := game_tag(g)
+				tc := utf8.rune_count_in_string(tag)
+				room := max(chars - 2 - tc, 0)
+				text(px, lo, m + s, ry, launcher_fit(g.title, room), .Missing if l.discs[g.discs[g.disc]].missing else .Text, room)
+				text(px, lo, m + s + (chars - 1 - tc) * core.FONT_GLYPH * s, ry, tag, .Dim, tc)
 			}
-			text(px, lo, m, lo.footer_y, "Enter/A play  Tab/X settings  X/Y export  Del/Y remove", .Dim, lo.w / (core.FONT_GLYPH * s) - 2)
+			keys := "Enter/A play  Tab/X settings  X/Y export  Del/Y remove"
+			if len(l.games[l.game].discs) > 1 {
+				keys = "Enter/A play  Left/Right disc  Tab/X settings  X/Y export  Del/Y remove"
+			}
+			text(px, lo, m, lo.footer_y, keys, .Dim, lo.w / (core.FONT_GLYPH * s) - 2)
 		case .Settings:
-			title := "all discs" if l.scope == .Global else d.info[.Title] if d.info[.Title] != "" else d.id
+			g := l.games[l.game]
+			title := g.title
+			if l.scope == .Global {
+				title = "all discs"
+			} else if len(g.discs) > 1 {
+				title = fmt.tprintf("%s, disc %d", g.title, g.disc + 1)
+			}
 			// The rows take the panel's width too, so a value and where it
 			// comes from fit in the smallest window.
 			wide := lo.wide_w / (core.FONT_GLYPH * s)
@@ -684,7 +743,7 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 			text(px, lo, m, lo.footer_y, fmt.tprintf("Left/Right set  Del/Y clear  Tab/X %s  Esc/B back", other), .Dim, lo.w / (core.FONT_GLYPH * s) - 2)
 		}
 		if l.screen == .List {
-			draw_details(l, px, d)
+			draw_details(l, px, l.games[l.game], d)
 		}
 	}
 	if l.toast != "" {
@@ -694,9 +753,21 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 	}
 }
 
-// The details panel: the thumbnail, then what the library knows of disc d.
+// A list row's end: the system, and for a set the disc chosen of how many
+// ("PS1  Disc 1/3").
 @(private = "file")
-draw_details :: proc(l: ^Launcher, px: []u32, d: Library_Disc) {
+game_tag :: proc(g: Game) -> string {
+	sys := "PS2" if g.system == "ps2" else "PS1"
+	if len(g.discs) > 1 {
+		return fmt.tprintf("Disc %d/%d  %s", g.disc + 1, len(g.discs), sys)
+	}
+	return sys
+}
+
+// The details panel: the thumbnail, then what the library knows of game g's
+// chosen disc d.
+@(private = "file")
+draw_details :: proc(l: ^Launcher, px: []u32, g: Game, d: Library_Disc) {
 	lo := l.layout
 	s, x0, top := lo.scale, lo.panel_x, lo.list_y
 	if x0 < lo.margin {
@@ -716,7 +787,8 @@ draw_details :: proc(l: ^Launcher, px: []u32, d: Library_Disc) {
 	}
 	chars := tw / (core.FONT_GLYPH * s)
 	lines := [?]string {
-		d.info[.Title],
+		g.title,
+		fmt.tprintf("Disc %d of %d", g.disc + 1, len(g.discs)) if len(g.discs) > 1 else "",
 		fmt.tprintf("%s  %s", d.info[.System], d.info[.Serial] if d.info[.Serial] != "" else d.id),
 		compat_text(d.compat),
 		"missing" if d.missing else "",
