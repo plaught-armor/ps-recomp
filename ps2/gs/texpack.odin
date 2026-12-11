@@ -546,7 +546,7 @@ tpack_decode :: proc(data: []u8) -> (px: []u32, w, h: u32, ok: bool) {
 	if err != nil {return}
 	defer png.destroy(img)
 	if img.depth != 8 || img.channels != 4 || img.width <= 0 || img.height <= 0 {return}
-	b := img.pixels.buf[:]
+	b := img.pixels[:]
 	if len(b) != img.width * img.height * 4 {return}
 	px = make([]u32, img.width * img.height)
 	copy(slice.to_bytes(px), b)

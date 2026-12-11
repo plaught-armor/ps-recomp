@@ -421,7 +421,7 @@ fix_branches :: proc(pairs: []Pair, ext: []bool, target, delayed: []bool, labell
 	walk :: proc(pairs: []Pair, i: int, n: u32) -> (from: int, ok: bool) {
 		from = -1
 		if n == 0 {return from, true}
-		if after, ok := after_slot(pairs, i); after || !ok {return from, ok}
+		if after, known := after_slot(pairs, i); after || !known {return from, known}
 		for k in 0 ..< 4 {
 			j := i - 1 - k
 			e := vih_entry(pairs[j].uw, pairs[j].lw)
@@ -1998,7 +1998,6 @@ native_program :: proc(a: ^native.Asm, words: []u32, ext: []bool, entries: []u32
 			switch p.lap {
 			case .None:
 			case .Back:
-				vf := IMPORTS[u][.Vf]
 				lap := native.new_label(a)
 				native.imp_load(a, .A, run_pc)
 				native.br_cmp_imm(a, .Ne, .A, p.head | PARK_BIT, lap)

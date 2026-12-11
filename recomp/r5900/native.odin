@@ -1886,7 +1886,7 @@ cache_choice :: proc(steps: []Step) -> (c: Cache_Choice) {
 	// three times) would be the bar the others must pass.
 	count[0] = 0
 	regs: [native.CACHE_MAX]u32
-	for k in 0 ..< native.CACHE_MAX {
+	for _ in 0 ..< native.CACHE_MAX {
 		best := 0
 		for r in 1 ..< 32 {
 			if !vec[r] && count[r] > count[best] {best = r}

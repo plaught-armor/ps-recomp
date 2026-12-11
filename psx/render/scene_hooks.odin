@@ -76,8 +76,15 @@ Scene_Hooks :: struct {
 
 scene: Scene_Hooks
 
+// The packet being walked is kept to the wide picture's margins: the game's
+// `packet` hook sets it, for a polygon that must not change the console's
+// columns (a tile only the wide picture shows), which is then drawn only into
+// the wide target's margins, not VRAM or the shown target.
+packet_margin: bool
+
 // The walk reaches the packet at address a.
 packet_at :: proc(a: u32) {
+	packet_margin = false
 	if scene.packet != nil {
 		scene.packet(a)
 	}
@@ -86,6 +93,7 @@ packet_at :: proc(a: u32) {
 
 // End a walk.
 walk_end :: proc() {
+	packet_margin = false
 	if scene.walk_end != nil {
 		scene.walk_end()
 	}

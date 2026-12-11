@@ -160,6 +160,9 @@ pad_buttons :: proc() -> (held: u16) {
 		held |= STICK_SECTORS[stick_sector(left)]
 	}
 	held |= mouse_held()
+	if touch_ui {
+		held |= touch_held()
+	}
 	held |= auto_pad
 	record_pad(held)
 	return held
@@ -214,6 +217,9 @@ sticks :: proc() -> (s: Sticks) {
 	s.right = core.dead_zone(p.right)
 	if auto_stick != {} {
 		s.left = core.stronger(s.left, auto_stick)
+	}
+	if touch_ui {
+		s.left = core.stronger(s.left, touch_tilt())
 	}
 	rl, rr := core.replay_sticks(0, cpu.presents)
 	s.left = core.stronger(s.left, rl)

@@ -704,7 +704,20 @@ rumble_send :: proc(k: int, lo, hi: u16, ms: u32) {
 	if p == nil || input.no_rumble[k] {
 		return
 	}
-	if sdl.GameControllerRumble(p, lo, hi, ms) != 0 {
+	// A phone's controller rumbles through Java, and the game drives the
+	// motors from its own threads.
+	Call :: struct {
+		p:      ^sdl.GameController,
+		lo, hi: u16,
+		ms:     u32,
+		failed: bool,
+	}
+	call := Call{p, lo, hi, ms, false}
+	on_host_stack(proc(data: rawptr) {
+			call := (^Call)(data)
+			call.failed = sdl.GameControllerRumble(call.p, call.lo, call.hi, call.ms) != 0
+		}, &call)
+	if call.failed {
 		input.no_rumble[k] = true
 		fmt.eprintln("gamepad: no rumble on", sdl.GameControllerName(p), "-", sdl.GetError())
 	}

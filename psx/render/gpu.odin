@@ -96,8 +96,8 @@ live_targets :: #force_inline proc() -> []Target {
 }
 
 // While an in-between pass draws (hi_only_begin): its picture is taken
-// from the hi-res target alone and VRAM is put back after it, so VRAM's
-// draws (polygons, rectangles, lines, ghost and picture lays) are left out.
+// from the hi-res or the wide target alone and VRAM is put back after it, so
+// VRAM's draws (polygons, rectangles, lines, ghost and picture lays) are left out.
 // The draw areas they would have drawn into are noted (`cells`); a texture,
 // image move or VRAM read from one of those (the frame drawing into a
 // texture it then reads) marks the pass `missed`, to be drawn again in full.
@@ -110,7 +110,8 @@ hi_only: struct {
 	cells:      Cells,
 }
 
-// Targets a draw goes to: both, or in a hi-only pass the hi-res one alone.
+// Targets a draw goes to: all, or in a hi-only pass those but VRAM (the wide
+// target takes its draws apart from these).
 @(private)
 drawn_targets :: #force_inline proc() -> []Target {
 	if !hi_only.on {
@@ -122,13 +123,14 @@ drawn_targets :: #force_inline proc() -> []Target {
 			cells_add(&hi_only.cells, gpu.x1, gpu.y1, gpu.x2 - gpu.x1 + 1, gpu.y2 - gpu.y1 + 1)
 		}
 	}
-	return targets[1:2]
+	return targets[1:target_count]
 }
 
-// Draw only the hi-res target until hi_only_end; inside a pass, with one.
-// False when it does not apply (nothing changes).
-hi_only_begin :: proc() -> bool {
-	if target_count != 2 || !io.events_frozen {
+// Leave VRAM undrawn until hi_only_end; inside a pass whose picture comes from
+// the hi-res target, or from the wide one (wide_picture). False when it does
+// not apply (nothing changes).
+hi_only_begin :: proc(wide_picture: bool) -> bool {
+	if !io.events_frozen || target_count != 2 && !(wide_picture && wide.margin > 0) {
 		return false
 	}
 	hi_only = {on = true}
@@ -247,6 +249,12 @@ SHARP_MAX :: 64 << 8
 @(private)
 hi_pixel :: #force_inline proc(c: u16) -> u32 {
 	return u32(c & 31) << 19 | u32(c >> 5 & 31) << 11 | u32(c >> 10 & 31) << 3 | u32(c & 0x8000) << 16
+}
+
+// The VRAM pixel of hi-res target pixel c, each channel cut to 5 bits.
+@(private)
+lo_pixel :: #force_inline proc(c: u32) -> u16 {
+	return u16(c >> 19 & 31) | u16(c >> 11 & 31) << 5 | u16(c >> 3 & 31) << 10 | u16(c >> 16 & 0x8000)
 }
 
 // What a filed sprite's additive texels lose on each channel (8 bits), for
@@ -450,6 +458,11 @@ Raster :: struct {
 	band, bands: i32,
 	lo, hi:      [2]i32,
 	tm:          Texel_Map,
+	// While tri_span draws a row under a mask: the row's pixels the mask's
+	// shape holds (mask_row), so plot need not test each against it.
+	mask_row:    bool,
+	mask_lo:     i32,
+	mask_hi:     i32,
 }
 
 BAND_SHIFT :: 3
@@ -485,6 +498,9 @@ Vertex :: struct {
 }
 
 Prim_Mode :: struct {
+	// Its texture page is a frame buffer, read from the wide picture
+	// (wide_feedback).
+	from_wide:  bool,
 	textured:   bool,
 	raw:        bool,
 	semi:       bool,
@@ -528,6 +544,15 @@ Prim_Mode :: struct {
 }
 
 vram_at :: #force_inline proc(x, y: i32) -> ^u16 #no_bounds_check {
+	// The CPU's way in (the game's tools, the port's): read or written, it
+	// waits for a batch in flight that meets the pixel (raster_fly).
+	raster_fly_write(x, y, 1, 1)
+	return vram_pixel(x, y)
+}
+
+// VRAM pixel x, y (wrapping), for the drawing itself.
+@(private)
+vram_pixel :: #force_inline proc(x, y: i32) -> ^u16 #no_bounds_check {
 	return &vram[(y & (VRAM_H - 1)) * VRAM_W + (x & (VRAM_W - 1))]
 }
 
@@ -553,6 +578,9 @@ Texel_Map :: struct {
 	tex_x, tex_y:             i32,
 	tp:                       u32,
 	clut_x, clut_y:           i32,
+	// Where a 15-bit page's texels are: VRAM, or the wide picture's buffers,
+	// laid out as VRAM is (Prim_Mode.from_wide).
+	src:                      [^]u16,
 }
 
 @(private)
@@ -567,6 +595,7 @@ texel_map :: #force_inline proc(st: ^Draw_State, m: ^Prim_Mode) -> Texel_Map {
 		tp = st.tp,
 		clut_x = m.clut_x,
 		clut_y = m.clut_y,
+		src = m.from_wide ? raw_data(wide.t.pix) : raw_data(vram[:]),
 	}
 }
 
@@ -583,13 +612,13 @@ tp_texel :: #force_inline proc(tm: ^Texel_Map, $TP: u32, row: i32, u: u32) -> u1
 	when TP == 0 {
 		w := vram[row + ((tm.tex_x + i32(u >> 2)) & (VRAM_W - 1))]
 		idx := i32((w >> ((u & 3) * 4)) & 0xf)
-		return vram_at(tm.clut_x + idx, tm.clut_y)^
+		return vram_pixel(tm.clut_x + idx, tm.clut_y)^
 	} else when TP == 1 {
 		w := vram[row + ((tm.tex_x + i32(u >> 1)) & (VRAM_W - 1))]
 		idx := i32((w >> ((u & 1) * 8)) & 0xff)
-		return vram_at(tm.clut_x + idx, tm.clut_y)^
+		return vram_pixel(tm.clut_x + idx, tm.clut_y)^
 	} else {
-		return vram[row + ((tm.tex_x + i32(u)) & (VRAM_W - 1))]
+		return tm.src[row + ((tm.tex_x + i32(u)) & (VRAM_W - 1))]
 	}
 }
 
@@ -848,7 +877,7 @@ gpu_ghost_flush :: proc() {
 		if gpu_vk.on {
 			raster_native_run()
 		} else {
-			raster_sync()
+			raster_sync_ghosts()
 		}
 		sync_cause = .Other
 	}
@@ -860,6 +889,8 @@ gpu_ghost_flush :: proc() {
 		} else if streamed && t.shift == 0 {
 			stream_ghost_flush(&t)
 			continue
+		} else if g.lo.x >= g.hi.x || g.lo.y >= g.hi.y {
+			// None to lay: the pool may draw on (raster_fly).
 		} else if t.shift > 0 {
 			k := t.shift
 			hi_touch(g.lo.x >> k, g.lo.y >> k, ((g.hi.x - 1) >> k) - (g.lo.x >> k) + 1, ((g.hi.y - 1) >> k) - (g.lo.y >> k) + 1)
@@ -869,10 +900,12 @@ gpu_ghost_flush :: proc() {
 					ghost_rows(u32, t, y0, y1, t.ghost.lo.x, t.ghost.hi.x)
 				}, &t)
 		} else {
+			raster_wait()
 			ghost_rows(u16, &t, g.lo.y, g.hi.y, g.lo.x, g.hi.x)
 		}
 		g.lo, g.hi = {t.w, t.h}, {0, 0}
 	}
+	wide_ghost_flush()
 }
 
 // Lay target t's ghost layer over it in rows y0 ..< y1, columns x0 ..< x1.
@@ -1013,8 +1046,11 @@ plot :: #force_inline proc($P: typeid, $F: Plot_Flags, ra: ^Raster, m: ^Prim_Mod
 	// Where the pixel samples the scene, as packets hold positions.
 	px := f32(x) * t.unit - f32(e.st.off_x)
 	py := f32(y) * t.unit - f32(e.st.off_y)
-	if e.portal != nil && !mask_lets(e.portal, px + 0.5 * t.unit, py + 0.5 * t.unit) {
-		return
+	if p := e.portal; p != nil {
+		lets := (ra.mask_lo <= x && x <= ra.mask_hi) == p.inside if ra.mask_row else mask_lets(p, px + 0.5 * t.unit, py + 0.5 * t.unit)
+		if !lets {
+			return
+		}
 	}
 	// The depth the depth buffer tests (depth_buffer.odin), 0 for none.
 	when P == u32 {
@@ -1330,7 +1366,12 @@ tri_setup :: proc(tri: ^Tri, t: ^Target, st: ^Draw_State, m: ^Prim_Mode, va, vb,
 	// in VRAM. A sprite whose corners carry its anchor's sub-pixel part
 	// reaches such texels at the VRAM scale too.
 	off_pixel := (v0.sx | v1.sx | v2.sx | v0.sy | v1.sy | v2.sy) & (gte.SUB_PIXEL - 1) != 0
-	if (k > 0 || off_pixel) && m.textured {
+	// At the VRAM scale this target samples the very pixels texels_read
+	// would, so on its pixels the bounds clamp nothing but what texels_cell
+	// keeps out of a straight mapping. Working them out is a good part of a
+	// frame on a phone, so only those get them.
+	reaches := k > 0 || off_pixel && (t.vk || !tri.persp && straight_map(v0, v1, v2).straight)
+	if reaches && m.textured {
 		tri.read = texels_read(
 			{v0, v1, v2},
 			area,
@@ -1361,15 +1402,8 @@ texels_cell :: proc(read: ^Texels_Read, v0, v1, v2: Vertex) {
 	if !read.ok {
 		return
 	}
-	x1, y1 := i64(v1.sx - v0.sx), i64(v1.sy - v0.sy)
-	x2, y2 := i64(v2.sx - v0.sx), i64(v2.sy - v0.sy)
-	area := x1 * y2 - x2 * y1
-	u1, u2 := i64(v1.u - v0.u), i64(v2.u - v0.u)
-	t1, t2 := i64(v1.v - v0.v), i64(v2.v - v0.v)
-	// Each coordinate's change across and down, times area.
-	du_x, du_y := u1 * y2 - u2 * y1, u2 * x1 - u1 * x2
-	dv_x, dv_y := t1 * y2 - t2 * y1, t2 * x1 - t1 * x2
-	if area == 0 || du_y != 0 || dv_x != 0 || du_x == 0 || dv_y == 0 {
+	m := straight_map(v0, v1, v2)
+	if !m.straight {
 		return
 	}
 	cell_end :: proc(r: ^[2]i32, lo, hi: i32, up: bool) {
@@ -1379,8 +1413,30 @@ texels_cell :: proc(read: ^Texels_Read, v0, v1, v2: Vertex) {
 			r.x = lo + 1
 		}
 	}
-	cell_end(&read.u, min(v0.u, v1.u, v2.u), max(v0.u, v1.u, v2.u), (du_x > 0) == (area > 0))
-	cell_end(&read.tv, min(v0.v, v1.v, v2.v), max(v0.v, v1.v, v2.v), (dv_y > 0) == (area > 0))
+	cell_end(&read.u, min(v0.u, v1.u, v2.u), max(v0.u, v1.u, v2.u), (m.du_x > 0) == (m.area > 0))
+	cell_end(&read.tv, min(v0.v, v1.v, v2.v), max(v0.v, v1.v, v2.v), (m.dv_y > 0) == (m.area > 0))
+}
+
+// How a triangle's texture lies on the screen: u's change across and v's
+// down, times its area, and whether it is mapped straight onto it (u along x,
+// v along y).
+@(private)
+Straight_Map :: struct {
+	straight:        bool,
+	du_x, dv_y, area: i64,
+}
+
+@(private)
+straight_map :: proc(v0, v1, v2: Vertex) -> Straight_Map #no_bounds_check {
+	x1, y1 := i64(v1.sx - v0.sx), i64(v1.sy - v0.sy)
+	x2, y2 := i64(v2.sx - v0.sx), i64(v2.sy - v0.sy)
+	area := x1 * y2 - x2 * y1
+	u1, u2 := i64(v1.u - v0.u), i64(v2.u - v0.u)
+	t1, t2 := i64(v1.v - v0.v), i64(v2.v - v0.v)
+	// Each coordinate's change across and down, times area.
+	du_x, du_y := u1 * y2 - u2 * y1, u2 * x1 - u1 * x2
+	dv_x, dv_y := t1 * y2 - t2 * y1, t2 * x1 - t1 * x2
+	return {area != 0 && du_y == 0 && dv_x == 0 && du_x != 0 && dv_y != 0, du_x, dv_y, area}
 }
 
 // What only tri_rows needs of a set-up triangle (the host GPU works these
@@ -1430,6 +1486,8 @@ tri_rows :: proc($P: typeid, ra: ^Raster, m: ^Prim_Mode, tri: ^Tri) #no_bounds_c
 	step := i32(gte.SUB_PIXEL) >> ra.t.shift
 	for y := tri.min_y; y <= tri.max_y; y += 1 {
 		if !raster_mine(ra, y) {
+			// The rest of the band's rows are another pass's too.
+			y |= 1 << BAND_SHIFT - 1
 			continue
 		}
 		w0 := edge(v1, v2, min_x * step, y * step)
@@ -1545,6 +1603,12 @@ Tri_Span :: struct {
 // setup's.
 @(private)
 tri_span :: proc($P: typeid, $PERSP: bool, $F: Plot_Flags, ra: ^Raster, m: ^Prim_Mode, tri: ^Tri, span: Tri_Span) #no_bounds_check {
+	when P == u16 && .Generic not_in F {
+		if ra.e.portal == nil && !ra.e.see_active {
+			tri_span_plain(PERSP, F, ra, m, tri, span)
+			return
+		}
+	}
 	sp := span
 	v0, area := tri.v0, tri.area
 	when PERSP {
@@ -1562,8 +1626,20 @@ tri_span :: proc($P: typeid, $PERSP: bool, $F: Plot_Flags, ra: ^Raster, m: ^Prim
 	if read.ok {
 		su, sv = read.u, read.tv
 	}
+	// A mask's test is one per row here rather than one per pixel.
+	if p := ra.e.portal; p != nil {
+		ra.mask_lo, ra.mask_hi = mask_row(p, ra.t, ra.e, sp.y, sp.x, sp.x_end)
+		ra.mask_row = true
+	}
+	defer ra.mask_row = false
+	// A 16-bit target reads a pixel's depth for see-through alone, so the
+	// divide is left out without it.
+	depth := P == u32 || ra.e.see_active
 	for x := sp.x; x <= sp.x_end; x += 1 {
-		z := sp.iz > 0 ? 1 / sp.iz : 0
+		z: f32
+		if depth && sp.iz > 0 {
+			z = 1 / sp.iz
+		}
 		tu, tv := i32(sp.u.q), i32(sp.v.q)
 		sm: Smooth
 		smp: ^Smooth
@@ -1609,6 +1685,106 @@ tri_span :: proc($P: typeid, $PERSP: bool, $F: Plot_Flags, ra: ^Raster, m: ^Prim
 			attr_next(&sp.b, area)
 		}
 		if linear {
+			attr_next(&sp.u, area)
+			attr_next(&sp.v, area)
+		}
+	}
+}
+
+// tri_span for a row of VRAM's kind of pixel (VRAM, the wide target at the
+// console's resolution) that plot would only colour: no mask shape, no
+// see-through, flags F specialized. What plot reads through ra, m and the
+// target is copied out before the loop: a store through the target's pixels
+// may alias any of it, so plot reloads all of it at every pixel. On a phone,
+// Fou-Lu's scenes spent about half the CPU in this loop through plot.
+@(private)
+tri_span_plain :: proc($PERSP: bool, $F: Plot_Flags, ra: ^Raster, m: ^Prim_Mode, tri: ^Tri, span: Tri_Span) #no_bounds_check {
+	TEXTURED :: .Textured in F
+	GOURAUD :: .Gouraud in F
+	LINEAR :: TEXTURED && !PERSP
+	sp := span
+	v0 := tri.v0
+	// Only what the flags use: `when` blocks share the procedure's scope.
+	when GOURAUD || LINEAR {
+		area := tri.area
+	}
+	when PERSP {
+		v1, v2 := tri.v1, tri.v2
+		d0, d1, d2 := tri.d0, tri.d1, tri.d2
+		pw := tri.pw
+		u_lo, u_hi, v_lo, v_hi := tri.u_lo, tri.u_hi, tri.v_lo, tri.v_hi
+	}
+	when TEXTURED {
+		tm := ra.tm
+	}
+	read := tri.read
+	t := ra.t
+	pix := raw_data(t.pix)
+	row, wrap := (sp.y & (t.h - 1)) * t.w, t.w - 1
+	abr := ra.e.st.abr
+	dither := m.dither
+	ds := DITHER[sp.y & 3]
+	doors := ra.e.depth_on
+	door, walk := m.door, depth_walk.now
+	door_pix, walk_pix := raw_data(t.door), raw_data(t.walk)
+	for x := sp.x; x <= sp.x_end; x += 1 {
+		tu, tv: i32
+		when LINEAR {
+			tu, tv = i32(sp.u.q), i32(sp.v.q)
+		}
+		when PERSP {
+			if pw.shift > 0 {
+				sp.pu, sp.pv, sp.pd = persp_sums(sp.a0, sp.a1, sp.a2, v0, v1, v2, pw)
+				sp.a0 += d0
+				sp.a1 += d1
+				sp.a2 += d2
+			}
+			// Nearest texel, kept within the corners' coordinates.
+			tu = clamp((persp_coord(sp.pu, sp.pd) + 128) >> 8, u_lo, u_hi)
+			tv = clamp((persp_coord(sp.pv, sp.pd) + 128) >> 8, v_lo, v_hi)
+			sp.pu += sp.dpu
+			sp.pv += sp.dpv
+			sp.pd += sp.dpd
+		}
+		if read.ok {
+			tu = clamp(tu, read.u.x, read.u.y)
+			tv = clamp(tv, read.tv.x, read.tv.y)
+		}
+		r, g, b := v0.r, v0.g, v0.b
+		when GOURAUD {
+			r, g, b = i32(sp.r.q), i32(sp.g.q), i32(sp.b.q)
+		}
+		// plot's u16 colour, blend and mask bit, as it does them.
+		tx := u16(0)
+		semi := .Semi in F
+		when TEXTURED {
+			tx = map_texel(&tm, tu, tv)
+			semi = semi && tx & 0x8000 != 0
+		}
+		if !TEXTURED || tx != 0 {
+			i := row + (x & wrap)
+			d := dither ? ds[x & 3] : 0
+			c: u16
+			when TEXTURED {
+				c = to5(i32(tx & 31) * r >> 4, d) | to5(i32((tx >> 5) & 31) * g >> 4, d) << 5 | to5(i32((tx >> 10) & 31) * b >> 4, d) << 10 | (tx & 0x8000)
+			} else {
+				c = to5(r, d) | to5(g, d) << 5 | to5(b, d) << 10
+			}
+			if semi {
+				c = blend5(abr, pix[i], c)
+			}
+			if doors {
+				door_pix[i] = door
+				walk_pix[i] = walk
+			}
+			pix[i] = c | 0x8000
+		}
+		when GOURAUD {
+			attr_next(&sp.r, area)
+			attr_next(&sp.g, area)
+			attr_next(&sp.b, area)
+		}
+		when LINEAR {
 			attr_next(&sp.u, area)
 			attr_next(&sp.v, area)
 		}
@@ -1881,23 +2057,30 @@ fill_rect :: proc(x, y, w, h: i32, c: u16) {
 	hi_cover(x, y, w, h)
 	f := Fill{x = x, y = y, w = w, h = h, c = c}
 	for &t in live_targets() {
-		f.t = &t
-		f.rows = nil
-		if t.shift > 0 && c == 0 && backdrop_hook != nil && h <= 512 {
-			rows := backdrop_rows[:h << t.shift]
-			if backdrop_hook(x, y, w, h, t.shift, rows) {
-				f.rows = rows
-			}
+		fill_target(&f, &t)
+	}
+	wide_fill(x, y, w, h, c)
+}
+
+// Fill f's area in target t.
+@(private)
+fill_target :: proc(f: ^Fill, t: ^Target) {
+	f.t = t
+	f.rows = nil
+	if t.shift > 0 && f.c == 0 && backdrop_hook != nil && f.h <= 512 {
+		rows := backdrop_rows[:f.h << t.shift]
+		if backdrop_hook(f.x, f.y, f.w, f.h, t.shift, rows) {
+			f.rows = rows
 		}
-		if t.shift > 0 {
-			raster_parallel(proc(band, bands: i32, data: rawptr) {
-					f := (^Fill)(data)
-					y0, y1 := band_run(0, f.h << f.t.shift, band, bands)
-					fill_rows(u32, f, y0, y1)
-				}, &f)
-		} else {
-			fill_rows(u16, &f, 0, h)
-		}
+	}
+	if t.shift > 0 {
+		raster_parallel(proc(band, bands: i32, data: rawptr) {
+				f := (^Fill)(data)
+				y0, y1 := band_run(0, f.h << f.t.shift, band, bands)
+				fill_rows(u32, f, y0, y1)
+			}, f)
+	} else {
+		fill_rows(u16, f, 0, f.h)
 	}
 }
 
@@ -2208,6 +2391,13 @@ exec_polygon :: proc(words: []u32) {
 		}
 	}
 	e := plot_env()
+	if packet_margin {
+		// Only the wide picture's margins take it (packet_margin).
+		if wide_takes(&e.st) {
+			wide_polygon(&e, &m, vs[:verts], shape.kind == .World ? shape.fan[:shape.n] : nil, true)
+		}
+		return
+	}
 	for &t in drawn_targets() {
 		if shape.kind == .World {
 			// A fan over a convex polygon: its triangles cover distinct
@@ -2229,6 +2419,10 @@ exec_polygon :: proc(words: []u32) {
 			draw_triangle(&t, &e, &m, vs[1], vs[2], vs[3])
 		}
 		level_group(false)
+	}
+	if wide_takes(&e.st) {
+		fan := shape.kind == .World ? shape.fan[:shape.n] : nil
+		wide_polygon(&e, &m, vs[:verts], fan)
 	}
 }
 
@@ -2275,6 +2469,9 @@ exec_rect :: proc(words: []u32) {
 	for &t in drawn_targets() {
 		rect_issue(&t, &e, &m, x, y, w, h, r, g, b, u, v)
 	}
+	if wide_takes(&e.st) {
+		wide_rect(&e, &m, x, y, w, h, r, g, b, u, v)
+	}
 }
 
 @(private)
@@ -2304,6 +2501,18 @@ exec_env :: proc(w: u32) {
 	case 0xe6:
 		gpu.set_mask = w & 1 != 0
 		gpu.check_mask = w & 2 != 0
+	}
+}
+
+// Draw a line into every target drawn into.
+@(private = "file")
+line_all :: proc(m: ^Prim_Mode, a, b: Vertex) {
+	e := plot_env()
+	for &t in drawn_targets() {
+		line_issue(&t, &e, m, a, b)
+	}
+	if wide_takes(&e.st) {
+		wide_line(&e, m, a, b)
 	}
 }
 
@@ -2338,10 +2547,7 @@ gp0_exec :: proc(words: []u32) {
 				depth_fill(([^]Vertex)(&v)[:1])
 				j = k
 				if have {
-					e := plot_env()
-					for &t in drawn_targets() {
-						line_issue(&t, &e, &m, prev, v)
-					}
+					line_all(&m, prev, v)
 				}
 				prev = v
 				have = true
@@ -2372,17 +2578,21 @@ gp0_exec :: proc(words: []u32) {
 			}
 			b := read_vertex(cmd, &k, c2, false, &m, true)
 			depth_fill(([^]Vertex)(&b)[:1])
-			e := plot_env()
-			for &t in drawn_targets() {
-				line_issue(&t, &e, &m, a, b)
-			}
+			line_all(&m, a, b)
 		case 3:
 			exec_rect(cmd)
 		case 4:
 			sx, sy := i32(cmd[1] & 0x3ff), i32((cmd[1] >> 16) & 0x1ff)
 			dx, dy := i32(cmd[2] & 0x3ff), i32((cmd[2] >> 16) & 0x1ff)
 			cw, ch := i32(cmd[3] & 0x3ff), i32((cmd[3] >> 16) & 0x1ff)
-			move_image(sx, sy, dx, dy, cw, ch)
+			column := i32(i16(u16(cmd[1]))) // sx, signed
+			grab := wide_grabs(column, sy, dx)
+			// In a pass that leaves VRAM undrawn, the wide buffers hold
+			// all a grab takes: it is no read of VRAM.
+			move_image(sx, sy, dx, dy, cw, ch, !(grab && hi_only.on))
+			if grab {
+				wide_grab(column, sy, dx, dy, cw, ch)
+			}
 		case 7:
 			exec_env(w)
 		case 0:
@@ -2398,15 +2608,20 @@ gp0_exec :: proc(words: []u32) {
 	}
 }
 
-move_image :: proc(sx, sy, dx, dy, w, h: i32) #no_bounds_check {
+// VRAM's area sx, sy, w x h copied to dx, dy; `reads` false when a hi-only
+// pass need not count the source as read (wide_grab replaces it).
+move_image :: proc(sx, sy, dx, dy, w, h: i32, reads := true) #no_bounds_check {
 	// The game moves an area onto itself every frame: no pixel changes.
 	if sx == dx && sy == dy {
 		return
 	}
 	raster_sync()
-	hi_only_read(sx, sy, w, h)
+	if reads {
+		hi_only_read(sx, sy, w, h)
+	}
 	hi_touch(sx, sy, w, h)
 	hi_touch(dx, dy, w, h)
+	wide_move(sx, sy, dx, dy, w, h)
 	for &t in live_targets() {
 		if t.shift > 0 {
 			move_pixels(&t, t.rgb, sx, sy, dx, dy, w, h)
@@ -2471,6 +2686,9 @@ vram_replace :: proc(src: ^[VRAM_W * VRAM_H]u16, keep := [4]i32{}) #no_bounds_ch
 			}
 		}
 	}
+	// The wide buffers take the new rows outside the kept area.
+	wide_mirror(0, 0, WIDE_COLS, y0)
+	wide_mirror(0, y1, WIDE_COLS, VRAM_H - y1)
 	// Extra pictures drawn from the VRAM replaced are of another world.
 	extra.ready = false
 }
@@ -2478,9 +2696,10 @@ vram_replace :: proc(src: ^[VRAM_W * VRAM_H]u16, keep := [4]i32{}) #no_bounds_ch
 // Write VRAM pixel x, y as the CPU does (uploads, game code poking
 // textures): the hi-res target takes it as a block.
 vram_put :: proc(x, y: i32, c: u16) #no_bounds_check {
-	raster_sync()
+	raster_sync_write(x, y, 1, 1)
 	hi_touch(x, y, 1, 1)
-	vram_at(x, y)^ = c
+	vram_pixel(x, y)^ = c
+	wide_mirror(x & (VRAM_W - 1), y & (VRAM_H - 1), 1, 1)
 	if target_count == 2 {
 		t := &targets[1]
 		n := i32(1) << t.shift
@@ -2500,7 +2719,7 @@ vram_put_run :: proc(x0, y: i32, px: []u16) #no_bounds_check {
 	n := i32(len(px))
 	x := x0 & (VRAM_W - 1)
 	assert(x + n <= VRAM_W, "a VRAM run leaves its row")
-	raster_sync()
+	raster_sync_write(x, y, n, 1)
 	hi_touch(x, y, n, 1)
 	row := vram[(y & (VRAM_H - 1)) * VRAM_W + x:][:n]
 	set: u16 = gpu.set_mask ? 0x8000 : 0
@@ -2521,6 +2740,7 @@ vram_put_run :: proc(x0, y: i32, px: []u16) #no_bounds_check {
 			h := hi_pixel(c)
 			top[2 * i], top[2 * i + 1], bottom[2 * i], bottom[2 * i + 1] = h, h, h, h
 		}
+		wide_mirror(x, y & (VRAM_H - 1), n, 1)
 		return
 	}
 	for p, i in px {
@@ -2535,6 +2755,7 @@ vram_put_run :: proc(x0, y: i32, px: []u16) #no_bounds_check {
 			}
 		}
 	}
+	wide_mirror(x, y & (VRAM_H - 1), n, 1)
 }
 
 // Most extra pictures between two game frames: one per repeated vblank of a

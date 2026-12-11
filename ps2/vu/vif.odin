@@ -515,6 +515,7 @@ vif_unpack_fast :: proc(v: ^Vif, addr, num, qmask: u32, bytes: [^]u8, $VN, $VL: 
 	vm := ([^]u8)(raw_data(v.vu.mem))
 	wl, skip := v.wl, v.cl - v.wl
 	row := v.row
+	_ = row // MODE 0 unmasked never reads it
 	when MASKED {
 		// Per cycle (MASK's byte min(cycle, 3)): the lanes that take the
 		// data, the row or the old value, and the column value in the

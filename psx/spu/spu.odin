@@ -88,6 +88,8 @@ Voice :: struct {
 	last:       i16,
 	phase:      Adsr_Phase,
 	env:        Envelope,
+	// The cycle of the last key-on, for envelope_now.
+	keyed:      u64,
 	// Output after the envelope, before volume: drives pitch modulation.
 	out:        i32,
 	vol:        [2]Envelope,
@@ -140,12 +142,46 @@ spu_read :: proc(off: u32) -> u32 {
 		v := &spu.voices[off >> 4]
 		switch off & 0xf {
 		case 0xc:
-			return u32(v.env.level)
+			return u32(envelope_now(u32(off >> 4)))
 		case 0xe:
 			return v.repeat >> 3
 		}
 	}
 	return reg(off)
+}
+
+// The level a voice's envelope has reached now, which the mixer has not
+// run to: it runs whole batches, and a key-on takes hold in the next one. A
+// read in the first samples after it saw the level at the key-on, 0, where the
+// chip's has risen. A game polls this to find the voices that have ended, and
+// Breath of Fire IV frees one that reads 0 (volume off, key off), so the sound
+// it had just started was cut: the cursor's on the title menu, for the
+// presses whose poll came before the batch ended.
+// The envelope is run on a copy for the samples since the last batch was
+// mixed, or since the key-on when that came after.
+@(private)
+envelope_now :: proc(n: u32) -> i32 {
+	v := spu.voices[n]
+	if v.phase == .Off {
+		return v.env.level
+	}
+	sample := u64(SAMPLE_CYCLES) * io.clock_mul
+	next := io.events[.Spu]
+	from := v.keyed
+	if next != io.EVENT_OFF && next >= sample * SPU_BATCH {
+		from = max(from, next - sample * SPU_BATCH)
+	}
+	now := cpu.state.cycles
+	if now <= from {
+		return v.env.level
+	}
+	// A release that ends sets a bit of ENDX: the copy must not.
+	endx := spu.endx
+	for _ in 0 ..< min((now - from) / sample, SPU_BATCH) {
+		adsr_tick(&v, n)
+	}
+	spu.endx = endx
+	return v.env.level
 }
 
 spu_write :: proc(off, v: u32) {
@@ -206,6 +242,7 @@ keys :: proc(mask: u32, on: bool) {
 			}
 			continue
 		}
+		v.keyed = cpu.state.cycles
 		v.addr = reg(u32(n) * 0x10 + 6) * 8
 		v.repeat_set = false
 		v.counter = 0

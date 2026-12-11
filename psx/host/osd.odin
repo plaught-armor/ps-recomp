@@ -73,10 +73,13 @@ OSD_INSET :: 112
 
 // The inset picture, ARGB; the feature that owns it paints it and calls
 // osd_inset_changed. Shown at osd_inset_at (canvas top-left) while
-// osd_inset_shown, at osd_inset_opacity (0..1).
+// osd_inset_shown, at osd_inset_opacity (0..1). With osd_inset_corner the
+// spot is measured from the whole canvas's left edge, past a wide picture's
+// 4:3 middle: the corner of a phone's screen.
 osd_inset_pixels: [OSD_INSET * OSD_INSET]u32
 osd_inset_at: [2]int
 osd_inset_shown := false
+osd_inset_corner := false
 osd_inset_opacity: f32 = 1
 
 @(private)
@@ -102,6 +105,76 @@ overlay: struct {
 osd_panel_pages := 0
 osd_panel_shown := false
 osd_panel_page := 0 // the page shown while osd_panel_shown
+
+// How opaque the phone's pad is drawn, 0..1.
+pad_opacity: f32 = 1
+
+// Show, at the top right, how many frames reach the screen a second.
+show_fps := false
+
+// Real time the frames are counted over.
+@(private = "file")
+FPS_SPAN_MS :: 500
+
+// The counter's picture: eight characters on their box.
+@(private = "file")
+FPS_W :: 8 * GLYPH + 2 * OSD_PAD
+@(private = "file")
+FPS_H :: GLYPH + 2 * OSD_PAD
+
+// A texture of its own, as it sits at the whole canvas's corner, beyond the
+// 4:3 picture the rest of the display keeps to.
+@(private = "file")
+fps: struct {
+	since:  u32, // SDL ticks
+	frames: u32,
+	line:   Osd_Line,
+	tex:    ^sdl.Texture,
+	failed: bool,
+	dirty:  bool,
+}
+
+// A frame reached the screen (draw).
+@(private)
+fps_frame :: proc() {
+	fps.frames += 1
+	now := sdl.GetTicks()
+	span := now - fps.since
+	if span < FPS_SPAN_MS {
+		return
+	}
+	fps.dirty |= osd_line_set(&fps.line, fmt.tprintf("FPS %d", (fps.frames * 1000 + span / 2) / span))
+	fps.since, fps.frames = now, 0
+}
+
+@(private = "file")
+fps_draw :: proc() {
+	if !show_fps || fps.line.len == 0 || fps.failed {
+		return
+	}
+	if fps.tex == nil {
+		fps.tex = sdl.CreateTexture(host.renderer, .ARGB8888, .STREAMING, FPS_W, FPS_H)
+		if fps.tex == nil || sdl.SetTextureBlendMode(fps.tex, .BLEND) != 0 {
+			fmt.eprintln("osd: cannot create texture, FPS counter disabled:", sdl.GetError())
+			fps.failed = true
+			return
+		}
+		fps.dirty = true
+	}
+	chars := min(fps.line.len, (FPS_W - 2 * OSD_PAD) / GLYPH)
+	w := i32(chars * GLYPH + 2 * OSD_PAD)
+	if fps.dirty {
+		pixels: [FPS_W * FPS_H]u32 = OSD_BACK
+		for k in 0 ..< chars {
+			osd_put_glyph(pixels[:], FPS_W, fps.line.text[k], OSD_PAD + k * GLYPH, OSD_PAD, OSD_TEXT)
+		}
+		sdl.UpdateTexture(fps.tex, nil, &pixels[0], FPS_W * 4)
+		fps.dirty = false
+	}
+	src := sdl.Rect{0, 0, w, FPS_H}
+	dst := sdl.Rect{canvas_width() - w - OSD_MARGIN + OSD_PAD, OSD_MARGIN - OSD_PAD, w, FPS_H}
+	sdl.RenderCopy(host.renderer, fps.tex, &src, &dst)
+}
 
 // Show one line with its text's top-left corner at canvas (x, y); empty text
 // hides it. Cheap when nothing changed.
@@ -196,11 +269,17 @@ osd_expire :: proc() {
 	osd.toast_count = kept
 }
 
-// Draw the label and toasts over the canvas; called by draw().
+// Draw the inset and the overlay, the features' own pictures.
 @(private)
-osd_draw :: proc() {
+osd_pictures_draw :: proc() {
 	inset_draw()
 	overlay_draw()
+}
+
+// Draw the counter, label and toasts over the canvas; called by draw().
+@(private)
+osd_draw :: proc() {
+	fps_draw()
 	osd_expire()
 	shown := osd.toast_count > 0 || osd.label.len > 0
 	if !shown || osd.failed {
@@ -214,7 +293,8 @@ osd_draw :: proc() {
 		sdl.UpdateTexture(osd.tex, nil, &osd.pixels[0], WINDOW_W * 4)
 		osd.dirty = false
 	}
-	sdl.RenderCopy(host.renderer, osd.tex, nil, nil)
+	whole := canvas_4x3()
+	sdl.RenderCopy(host.renderer, osd.tex, nil, &whole)
 }
 
 @(private)
@@ -235,9 +315,16 @@ inset_draw :: proc() {
 		sdl.UpdateTexture(inset.tex, nil, &osd_inset_pixels[0], OSD_INSET * 4)
 		inset.dirty = false
 	}
-	dst := sdl.Rect{i32(osd_inset_at.x), i32(osd_inset_at.y), OSD_INSET, OSD_INSET}
+	dst := inset_canvas_rect()
 	sdl.SetTextureAlphaMod(inset.tex, u8(255 * clamp(osd_inset_opacity, 0, 1)))
 	sdl.RenderCopy(host.renderer, inset.tex, nil, &dst)
+}
+
+// Where the inset lies on the canvas.
+@(private)
+inset_canvas_rect :: proc() -> sdl.Rect {
+	left := osd_inset_corner ? 0 : canvas_4x3().x
+	return {left + i32(osd_inset_at.x), i32(osd_inset_at.y), OSD_INSET, OSD_INSET}
 }
 
 @(private)
@@ -258,7 +345,8 @@ overlay_draw :: proc() {
 		sdl.UpdateTexture(overlay.tex, nil, &osd_overlay_pixels[0], WINDOW_W * 4)
 		overlay.dirty = false
 	}
-	sdl.RenderCopy(host.renderer, overlay.tex, nil, nil)
+	whole := canvas_4x3()
+	sdl.RenderCopy(host.renderer, overlay.tex, nil, &whole)
 }
 
 @(private)

@@ -62,6 +62,7 @@ vk_check :: proc(r: vk.Result, what: string, loc := #caller_location) {
 // nothing left made (vk_release).
 vk_instance :: proc(extensions: []cstring) -> bool {
 	ok: bool
+	vk_loader_pick()
 	vkc.lib, ok = dynlib.load_library(VK_LOADER)
 	if !ok {
 		fmt.eprintln("vulkan:", VK_LOADER, "not found")
@@ -79,11 +80,25 @@ vk_instance :: proc(extensions: []cstring) -> bool {
 		pApplicationName = "ps-recomp",
 		apiVersion       = vk.API_VERSION_1_3,
 	}
+	// A portability driver (MoltenVK on macOS) is not seen without this bit set
+	// and the portability extension enabled. Headless callers pass no
+	// extensions at all, so enable it here rather than keying off that list:
+	// without it the loader reports ERROR_INCOMPATIBLE_DRIVER with no driver.
+	exts := make([]cstring, len(extensions) + 1, context.temp_allocator)
+	copy(exts, extensions)
 	info := vk.InstanceCreateInfo {
 		sType                   = .INSTANCE_CREATE_INFO,
 		pApplicationInfo        = &app,
 		enabledExtensionCount   = u32(len(extensions)),
 		ppEnabledExtensionNames = raw_data(extensions),
+	}
+	when ODIN_OS == .Darwin {
+		n_exts := len(extensions)
+		exts[n_exts] = vk.KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME
+		n_exts += 1
+		info.flags += {.ENUMERATE_PORTABILITY_KHR}
+		info.enabledExtensionCount = u32(n_exts)
+		info.ppEnabledExtensionNames = raw_data(exts)
 	}
 	if !vk_ok(vk.CreateInstance(&info, nil, &vkc.instance), "vkCreateInstance") {
 		vk_release()
@@ -176,7 +191,10 @@ vk_device :: proc(pixel_interlock: bool, want_interlock := false) -> bool {
 	read.pNext = nil
 	have: vk.PhysicalDeviceFeatures
 	vk.GetPhysicalDeviceFeatures(vkc.phys, &have)
-	vkc.wide = bool(have.shaderInt64 && have.shaderFloat64)
+	// shaderInt64 alone: the shaders' only 64-bit floating point was the
+	// floor division in hi_draw.glsl, now exact integer arithmetic (floordiv),
+	// so a device with int64 but no float64 (Apple's MoltenVK) draws hi-res.
+	vkc.wide = bool(have.shaderInt64)
 	vkc.interlock = pixel_interlock
 	if want_interlock && !pixel_interlock && have.shaderStorageImageExtendedFormats {
 		lock := vk.PhysicalDeviceFragmentShaderInterlockFeaturesEXT {
@@ -217,7 +235,6 @@ vk_device :: proc(pixel_interlock: bool, want_interlock := false) -> bool {
 			independentBlend         = true,
 			fragmentStoresAndAtomics = true,
 			shaderInt64              = b32(vkc.wide),
-			shaderFloat64            = b32(vkc.wide),
 			shaderStorageImageExtendedFormats = b32(vkc.interlock && want_interlock),
 		},
 	}

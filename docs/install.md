@@ -4,7 +4,7 @@
 
 | Need | Notes |
 |---|---|
-| [Odin](https://odin-lang.org) `dev-2026-10` | The compiler. Other versions may not build. |
+| [Odin](https://odin-lang.org) `dev-2026-12` | The compiler. Other versions may not build. |
 | SDL2 | The window, input and sound. |
 | Vulkan 1.3 | Graphics. Both consoles can draw in software instead; see [Settings](settings.md#graphics). |
 | A disc image | Made from a PS1 or PS2 disc you own: a `.cue` sheet, or a single-track `.bin` or `.iso`. |

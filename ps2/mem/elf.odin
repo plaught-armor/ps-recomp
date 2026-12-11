@@ -5,7 +5,6 @@
 // written, so a bad ELF leaves memory untouched and returns false.
 package ps2_mem
 
-import "core:bytes"
 import "core:compress"
 import "core:compress/zlib"
 
@@ -104,16 +103,14 @@ unpack :: proc(t: []u8, elf_entry: u32, segs: []$S) {
 	if unpacked_code != nil || len(t) < 16 || t[4] != 0x78 || (u32(t[4]) << 8 | u32(t[5])) % 31 != 0 {return}
 	size := le32(t, 0)
 	if size == 0 || size >= RAM_SIZE {return}
-	buf: bytes.Buffer
-	ctx := compress.Context_Memory_Input {
-		input_data = t[4:],
-		output     = &buf,
-	}
-	if zlib.inflate_from_context(&ctx, false, int(size)) != nil || bytes.buffer_length(&buf) != int(size) {
-		bytes.buffer_destroy(&buf)
+	buf: [dynamic]u8
+	input := t[4:]
+	ctx := compress.init_context_from_slice(&input, &buf)
+	if zlib.inflate_from_context(&ctx, false, int(size)) != nil || len(buf) != int(size) {
+		delete(buf)
 		return
 	}
-	end := len(t) - len(ctx.input_data) - int(ctx.num_bits / 8)
+	end := len(t) - compress.input_size(&ctx) - int(ctx.num_bits / 8)
 	fits := end + 8 <= len(t)
 	dest, at: u32
 	if fits {dest, at = le32(t, end), le32(t, end + 4)}
@@ -123,10 +120,10 @@ unpack :: proc(t: []u8, elf_entry: u32, segs: []$S) {
 		fits &&= dest + size <= o.vaddr || o.vaddr + u32(len(o.dst)) <= dest
 	}
 	if !fits {
-		bytes.buffer_destroy(&buf)
+		delete(buf)
 		return
 	}
-	unpacked_at, unpacked_code = dest, bytes.buffer_to_bytes(&buf)
+	unpacked_at, unpacked_code = dest, buf[:]
 }
 
 // The host bytes of guest [a, a+n) in RAM or the scratchpad, as ram_slice

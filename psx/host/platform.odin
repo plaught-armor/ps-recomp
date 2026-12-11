@@ -52,6 +52,25 @@ host: struct {
 	// Size of the picture last put in `texture`.
 	shown_w:     i32,
 	shown_h:     i32,
+	// Whether the pictures in `texture` and `held`, and the extra pictures,
+	// are wide ones (widescreen_on), which fill the canvas; others keep the
+	// console's 4:3 in its middle.
+	shown_wide:  bool,
+	held_wide:   bool,
+	extra_wide:  bool,
+	// The edges of those pictures when they are not wide (side_fill).
+	shown_edges: Side_Edges,
+	held_edges:  Side_Edges,
+	// Whether the display was in 24-bit colour at the last present; after it
+	// leaves it (movie_end_hold), presents the picture before may still stay
+	// up, the display start it left at, and the present it left at.
+	depth24:     bool,
+	end_hold:    int,
+	end_at:      [2]i32,
+	left_24:     u64,
+	// Columns each side the wide picture is forced to (WIDE=<n>, a debug
+	// aid for another screen's shape); 0 follows the window.
+	wide_forced: i32,
 	// Displayed area converted to XRGB8888, at the shown target's
 	// resolution (render_scale_apply).
 	converted:   []u32,
@@ -75,6 +94,12 @@ host: struct {
 	// vblank are timed from here (.Perf "late vblank" lines; not with vsync,
 	// whose wait is in the present).
 	work_mark:   time.Tick,
+	// The stretch running_late judges: its start in real and emulated time,
+	// the vblanks in it so far, and the last one's verdict.
+	late_from:   time.Tick,
+	late_cycles: u64,
+	late_n:      int,
+	late:        bool,
 	unpaced:     bool,
 	// Whether RenderPresent waits for the display's vblank (see vsync_update),
 	// and how many display refreshes each emulated vblank is shown for.
@@ -93,6 +118,10 @@ host: struct {
 	fast_start:  time.Tick,
 	fast_vblank: u64,
 	fast_cycles: u64,
+	// The present whose mix last had sound in it (see keep_sound), and the
+	// frames of such sound mixed in the current fast-forward.
+	sound_at:    u64,
+	fast_heard:  int,
 	quit:        bool,
 	// Display area (x, y, w, h) at the previous present, to tell a repeated
 	// game frame from a new one.
@@ -237,14 +266,16 @@ platform_init :: proc(title: cstring) -> bool {
 		return false
 	}
 	input_init()
-	host.window = sdl.CreateWindow(
-		title,
-		sdl.WINDOWPOS_CENTERED,
-		sdl.WINDOWPOS_CENTERED,
-		WINDOW_W * 2,
-		WINDOW_H * 2,
-		core.headless ? {.RESIZABLE, .HIDDEN} : {.RESIZABLE},
-	)
+	flags: sdl.WindowFlags = core.headless ? {.RESIZABLE, .HIDDEN} : {.RESIZABLE}
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		// The whole screen, without the status and navigation bars.
+		flags += {.FULLSCREEN}
+	}
+	touch_env()
+	if touch_ui {
+		touch_init()
+	}
+	host.window = sdl.CreateWindow(title, sdl.WINDOWPOS_CENTERED, sdl.WINDOWPOS_CENTERED, WINDOW_W * 2, WINDOW_H * 2, flags)
 	if host.window == nil {
 		fmt.eprintln("SDL_CreateWindow:", sdl.GetError())
 		return false
@@ -259,10 +290,14 @@ platform_init :: proc(title: cstring) -> bool {
 		fmt.eprintln("SDL_CreateRenderer:", sdl.GetError())
 		return false
 	}
+	// The console's canvas, wider with a wide picture (logical_size_sync).
+	// The frame is scaled from its own size straight to the window, so the
+	// canvas's size costs no sharpness at any detail.
 	sdl.RenderSetLogicalSize(host.renderer, WINDOW_W, WINDOW_H)
-	if lib := sdl.LoadObject(SDL_LIBRARY); lib != nil {
-		render_set_vsync = auto_cast sdl.LoadFunction(lib, "SDL_RenderSetVSync")
+	if n, ok := strconv.parse_int(core.env("WIDE")); ok && n > 0 {
+		host.wide_forced = i32(n)
 	}
+	render_set_vsync_load()
 	render.gpu_init()
 	if !render_scale_apply() {
 		return false
@@ -302,7 +337,10 @@ platform_init :: proc(title: cstring) -> bool {
 		parse_drag_script(spec)
 	}
 	if spec := core.env("POINT"); spec != "" {
-		parse_point_script(spec)
+		parse_point_script(spec, "POINT", &host.point_script)
+	}
+	if spec := core.env("TAP"); spec != "" {
+		parse_point_script(spec, "TAP", &taps.script)
 	}
 	if !record_init() || !core.audio_init(AUDIO_HZ, core.env("AUDIO_DUMP"), !core.headless) {
 		return false
@@ -314,13 +352,37 @@ platform_init :: proc(title: cstring) -> bool {
 
 // A batch of mixed SPU output.
 platform_audio :: proc(frames: [][2]i16) {
+	if batch_audible(frames) {
+		host.sound_at = cpu.presents
+		if host.fast {
+			host.fast_heard += len(frames)
+		}
+	}
 	pace := core.Audio_Pace.Paced
 	if host.unpaced || skipping {
 		pace = .Off
 	} else if host.fast {
-		pace = .Fast
+		// A phone gets through a skipped stretch only a few times faster than
+		// real time, and the pieces of sound Fast keeps of it are heard as
+		// stutter: it is silent there.
+		pace = ODIN_PLATFORM_SUBTARGET == .Android ? .Off : .Fast
 	}
 	core.audio_push(frames, host.speed, pace)
+}
+
+// Peak sample, either channel, from which mixed sound counts as heard:
+// -48 dBFS, over the SPU's hiss and the last of a reverb's tail.
+@(private = "file")
+AUDIBLE_PEAK :: 128
+
+@(private = "file")
+batch_audible :: proc(frames: [][2]i16) -> bool {
+	for f in frames {
+		if abs(i32(f.x)) >= AUDIBLE_PEAK || abs(i32(f.y)) >= AUDIBLE_PEAK {
+			return true
+		}
+	}
+	return false
 }
 
 platform_shutdown :: proc() {
@@ -366,6 +428,10 @@ poll_events :: proc() {
 		case .WINDOWEVENT:
 			window_event(ev.window)
 		}
+	}
+	// The fingers on a phone's pad come by their own way (touch.odin).
+	if touch_ui {
+		touch_pump()
 	}
 }
 
@@ -419,7 +485,19 @@ VSYNC_SHOWS_MAX :: 4
 render_set_vsync: proc "c" (renderer: ^sdl.Renderer, vsync: sdl.bool) -> i32
 
 @(private)
-SDL_LIBRARY :: "SDL2.dll" when ODIN_OS == .Windows else "libSDL2-2.0.so.0"
+SDL_LIBRARY :: "SDL2.dll" when ODIN_OS == .Windows else "libSDL2-2.0.0.dylib" when ODIN_OS == .Darwin else "libSDL2.so" when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET == .Android else "libSDL2-2.0.so.0"
+
+// Find SDL_RenderSetVSync, an SDL 2.0.18 addition that the bindings do not
+// declare, so a build runs against an older runtime too. Each host has its own
+// way to reach the symbol (render_set_vsync_darwin.odin and
+// render_set_vsync_unix.odin).
+render_set_vsync_load :: proc() {
+	handle := render_set_vsync_handle()
+	if handle == nil {
+		return
+	}
+	render_set_vsync = auto_cast sdl.LoadFunction(handle, "SDL_RenderSetVSync")
+}
 
 @(private)
 vsync_update :: proc(paced: bool) {
@@ -528,6 +606,7 @@ frame_rgb :: proc(px: []u32) -> []u8 {
 // VRAM as RGB888 read as 15-bit color, in temp memory.
 @(private)
 vram_rgb :: proc() -> []u8 {
+	render.raster_sync()
 	out := make([]u8, render.VRAM_W * render.VRAM_H * 3, context.temp_allocator)
 	for c, i in render.vram {
 		out[i * 3] = u8(c & 0x1f) << 3
@@ -543,15 +622,25 @@ vram_rgb :: proc() -> []u8 {
 // its pixels. 24-bit areas are read from VRAM and widened as blocks.
 // `extra_step` names the extra picture being converted, if one is.
 @(private)
-convert_area :: proc(x, y, w, h: i32, depth24: bool, dst: []u32, extra_step := -1) {
-	c := Convert{x = x, y = y, w = w, h = h, depth24 = depth24, dst = dst}
+convert_area :: proc(x, y, w, h: i32, depth24: bool, dst: []u32, extra_step := -1, wider := false) {
+	c := Convert{x = x, y = y, w = w, h = h, depth24 = depth24, dst = dst, wider = wider}
 	k := render.shown_target().shift
+	if wider {
+		// The wide target's draws may still be queued, at any resolution.
+		render.raster_sync_wide_rows(y, h)
+	}
 	assert(len(dst) >= int((w << k) * (h << k)), "conversion target too small")
 	if k == 0 {
+		if !wider {
+			// A walk's batch may still be drawn (raster_fly), into the
+			// buffer the game draws next, as a rule: not the one shown. A
+			// 24-bit pixel is a VRAM pixel and a half.
+			render.raster_fly_read(x, y, depth24 ? (w * 3 + 1) / 2 : w, h)
+		}
 		convert_rows(&c, 0, h)
 		return
 	}
-	if !depth24 && render.gpu_frames() {
+	if !depth24 && !wider && render.gpu_frames() {
 		// The GPU converts into its own buffer, which is shown as is
 		// (convert_display, extra_due); dst is left alone.
 		slot := extra_step >= 0 ? extra_step : render.EXTRA_FRAMES
@@ -562,6 +651,11 @@ convert_area :: proc(x, y, w, h: i32, depth24: bool, dst: []u32, extra_step := -
 	c.bloom = render.bloom_effects && !depth24 && render.bloom_prepare(x, y, w, h)
 	if !depth24 {
 		c.post = render.post_now()
+	}
+	if wider {
+		// The glow and depth of field are worked out for the hi-res target's
+		// pixels, which the wide one does not share.
+		c.bloom, c.post.focus = false, 0
 	}
 	if c.post.focus > 0 {
 		render.dof_prepare(x, y, w, h)
@@ -580,6 +674,8 @@ Convert :: struct {
 	x, y, w, h: i32,
 	depth24:    bool,
 	dst:        []u32,
+	// From the wide target, not the shown one.
+	wider:      bool,
 	// Add the glow worked out for the area (bloom_prepare); the effects
 	// (post.odin); whether either has anything to do.
 	bloom:      bool,
@@ -591,7 +687,7 @@ Convert :: struct {
 @(private)
 convert_rows :: proc(c: ^Convert, r0, r1: i32) #no_bounds_check {
 	x, y, depth24, dst := c.x, c.y, c.depth24, c.dst
-	t := render.shown_target()
+	t := c.wider ? render.wide_target() : render.shown_target()
 	k := t.shift
 	fw := c.w << k
 	o := int(r0) * int(fw)
@@ -652,6 +748,17 @@ convert_rows :: proc(c: ^Convert, r0, r1: i32) #no_bounds_check {
 			continue
 		}
 		line := t.pix[vy * t.w:][:t.w]
+		if x << k + fw <= t.w {
+			// No wrap: a straight run the compiler can widen. At the
+			// console's resolution this runs on the main thread alone, for
+			// every picture a phone shows.
+			for c, i in line[x << k:][:fw] {
+				p := u32(c)
+				dst[o + i] = (p & 0x1f) << 19 | (p >> 5 & 0x1f) << 11 | (p >> 10 & 0x1f) << 3
+			}
+			o += int(fw)
+			continue
+		}
 		for px in 0 ..< fw {
 			c := u32(line[(x << k + px) & (t.w - 1)])
 			dst[o] = (c & 0x1f) << 19 | (c >> 5 & 0x1f) << 11 | (c >> 10 & 0x1f) << 3
@@ -660,9 +767,51 @@ convert_rows :: proc(c: ^Convert, r0, r1: i32) #no_bounds_check {
 	}
 }
 
+// The columns the wide picture adds on each side: enough to fill the window's
+// own shape, 0 with widescreen off or a window no wider than 4:3.
+@(private)
+wide_columns :: proc() -> i32 {
+	if !window.opts.widescreen {
+		return 0
+	}
+	if host.wide_forced > 0 {
+		return host.wide_forced
+	}
+	w, h: i32
+	if sdl.GetRendererOutputSize(host.renderer, &w, &h) != 0 || h <= 0 {
+		return 0
+	}
+	// The console's 320 columns make a 4:3 picture, so a window h high holds
+	// 240 * w / h of them.
+	return max((render.WIDE_COLS * 3 / 4 * w / h - render.WIDE_COLS) / 2, 0)
+}
+
+// Whether the picture this vblank shows is a wide one: the wide target is on
+// and the display shows one of the console's 320-column frame buffers. Movies
+// in 24 bits and the 640-column screens keep the console's 4:3.
+widescreen_on :: proc() -> bool {
+	return render.wide_margin() > 0 && gpu.display.w == render.WIDE_COLS && gpu.display.x == 0 && !gpu.display.depth24
+}
+
+// Whether a pass's picture of the frame buffer at column x is taken from the
+// wide target (capture_extra_frame).
+extra_frame_wide :: proc(x: i32) -> bool {
+	return widescreen_on() && x & (render.VRAM_W - 1) == 0
+}
+
+// The wide target's area a wide picture of the frame buffer at row y shows.
+@(private)
+widescreen_area :: proc(y, h: i32) -> (i32, i32, i32, i32) {
+	return 0, y, render.WIDE_COLS + 2 * render.wide_margin(), h
+}
+
 // Size of the displayed area as converted (convert_area).
 frame_size :: proc() -> (w, h: i32) {
 	k := render.shown_target().shift
+	if widescreen_on() {
+		_, _, w, h = widescreen_area(gpu.display.y, gpu.display.h)
+		return w << k, h << k
+	}
 	return gpu.display.w << k, gpu.display.h << k
 }
 
@@ -683,8 +832,13 @@ convert_display :: proc() {
 		host.frame, host.frame_slot = picture, slot
 	} else {
 		host.frame, host.frame_slot = host.converted, -1
-		convert_area(gpu.display.x, gpu.display.y, gpu.display.w, gpu.display.h, gpu.display.depth24, host.frame)
-		if render.gpu_frames() && !gpu.display.depth24 && render.shown_target().shift > 0 {
+		x, y, w, h := gpu.display.x, gpu.display.y, gpu.display.w, gpu.display.h
+		wider := widescreen_on()
+		if wider {
+			x, y, w, h = widescreen_area(y, h)
+		}
+		convert_area(x, y, w, h, gpu.display.depth24, host.frame, wider = wider)
+		if render.gpu_frames() && !wider && !gpu.display.depth24 && render.shown_target().shift > 0 {
 			host.frame, host.frame_slot = nil, render.EXTRA_FRAMES
 		}
 	}
@@ -773,10 +927,14 @@ present :: proc() {
 	run_poke_script()
 	run_drag_script()
 	run_point_script()
+	run_tap_script()
+	run_finger_script()
 	if .Perf in core.trace.active {
 		perf_report()
 	}
 	render_scale_apply()
+	render.wide_set(wide_columns())
+	cpu.host_wide = u32(render.wide_margin())
 	host.last_mark, host.frame_mark = host.frame_mark, -1
 	if gpu.display.w > 0 && gpu.display.h > 0 {
 		convert_display()
@@ -790,6 +948,7 @@ present :: proc() {
 		host.still = 0
 	}
 	dump_frame()
+	movie_end_hold()
 	if hold_picture > 0 {
 		// The picture on screen stays in its texture; the next live one
 		// goes to the other.
@@ -797,20 +956,39 @@ present :: proc() {
 			host.holding = true
 			host.held, host.texture = host.texture, host.held
 			host.held_area = {0, 0, host.shown_w, host.shown_h}
+			host.held_wide = host.shown_wide
+			host.held_edges = host.shown_edges
 		}
 		hold_picture -= 1
 	} else {
 		if host.holding {
 			host.holding = false
-			host.fade = HOLD_FADE
+			host.fade = hold_cut ? 0 : HOLD_FADE
+			hold_cut = false
 		} else if host.fade > 0 {
 			host.fade -= 1
 		}
 		if gpu.display.enabled && gpu.display.w > 0 && gpu.display.h > 0 {
 			fw, fh := frame_size()
+			// The frame is a compact picture of the area, put into the
+			// texture at its top left (convert_area reads VRAM with VRAM's
+			// own wrap, so the area needs no place in the texture).
 			src := sdl.Rect{0, 0, fw, fh}
+			host.shown_wide = widescreen_on()
 			sdl.UpdateTexture(host.texture, &src, &frame_pixels()[0], fw * 4)
 			host.shown_w, host.shown_h = fw, fh
+			host.shown_wide = widescreen_on()
+			if touch_ui && !host.shown_wide {
+				// A movie's sides are mirrored throughout: judged for each
+				// picture, they changed with its content (the opening
+				// movie's 57 times in 3600 presents, a side every few
+				// presents, one carried while the other was mirrored).
+				// A movie is over once the display leaves 24-bit colour,
+				// though movie_playing still holds for its grace: the
+				// title after a skip had its own logo mirrored beside it.
+				movie := mdec.movie_playing() && mdec.decoded_at() > host.left_24
+				host.shown_edges = movie ? {} : side_edges(frame_pixels(), fw, fh, host.shown_edges)
+			}
 		}
 	}
 	draw()
@@ -820,6 +998,45 @@ present :: proc() {
 // of the displayed area: the game sets it while the game draws
 // something not meant to be seen (a section change's set-up frame).
 hold_picture := 0
+
+// Set while a hold is under way, it ends in a cut to the live picture rather
+// than the held one fading out over it: for when the two do not line up, and
+// the fade would show one through the other.
+hold_cut := false
+
+// The most presents movie_end_hold keeps the picture before up.
+@(private = "file")
+END_HOLD :: 8
+
+// The display leaves 24-bit colour, at a movie's end or when it is skipped,
+// before the game has drawn the frame buffer it now shows: VRAM there still
+// holds the movie's last picture, which read as 15-bit colour is a screen of
+// noise (two presents of it when the opening was skipped). The picture
+// before stays up, and is cut from rather than faded, until the game shows a
+// buffer it has drawn, which it does by moving the display start.
+@(private = "file")
+movie_end_hold :: proc() {
+	if !gpu.display.enabled {
+		return
+	}
+	start := [2]i32{gpu.display.x, gpu.display.y}
+	if host.depth24 && !gpu.display.depth24 {
+		host.end_hold, host.end_at, host.left_24 = END_HOLD, start, cpu.presents
+	}
+	host.depth24 = gpu.display.depth24
+	if host.end_hold <= 0 {
+		return
+	}
+	if start != host.end_at {
+		host.end_hold = 0
+		return
+	}
+	host.end_hold -= 1
+	if hold_picture == 0 && !host.holding {
+		hold_cut = true
+	}
+	hold_picture = max(hold_picture, 1)
+}
 
 // While set, emulated time runs as fast as the host allows with the sound
 // muted: the game sets it to hurry through a scene the player chose
@@ -862,10 +1079,25 @@ STILL_PRESENTS :: 8
 // Black screens: while the picture shown is all black (the game holding a
 // blank screen between scenes, with only music playing), pacing is off. The
 // game still counts every tick of the wait; only the wall-clock wait goes
-// away. Music queued during the skip is dropped, as in any fast-forward.
-// Sound from the disc (a CD-DA track or an XA stream: a voice over black)
-// keeps real time. On unless a port turns it off.
+// away. Music queued during the skip is dropped, as in any fast-forward
+// (keep_sound spares what is playing). Sound from the disc (a CD-DA track or
+// an XA stream: a voice over black) keeps real time whether or not keep_sound
+// is on. On unless a port turns it off.
 skip_black := true
+
+// Sound plays through its own time: while sound has been heard in the last
+// half second, a load (instant_loading) or a black screen (skip_black) keeps
+// real time instead of being hurried, since the music goes on in emulated
+// time and would be dropped, then be seconds further on when pacing
+// resumes. Silent stretches are still hurried, and pacing returns the
+// present sound starts. Picture holds and skipped scenes are the port's own
+// and stay hurried.
+keep_sound := false
+
+// Presents after the last sound that still count as sound playing, so a
+// rest between two notes does not read as silence.
+@(private = "file")
+SOUND_HOLD :: 30
 
 // Brightest channel value still counted as black: the dither of a fade's
 // last steps leaves values this low.
@@ -890,7 +1122,7 @@ frame_black :: proc() -> bool {
 	}
 	fw, fh := frame_size()
 	s := Frame_Scan{bytes = slice.to_bytes(frame_pixels()[:fw * fh])}
-	render.raster_parallel(proc(band, bands: i32, data: rawptr) {
+	render.raster_spare(proc(band, bands: i32, data: rawptr) {
 			s := (^Frame_Scan)(data)
 			lo, hi := render.band_run(0, i32(len(s.bytes)), band, bands)
 			for b in s.bytes[lo:hi] {
@@ -922,7 +1154,7 @@ Frame_Scan :: struct {
 picture_still :: proc() {
 	fw, fh := frame_size()
 	s := Frame_Scan{bytes = slice.to_bytes(frame_pixels()[:max(fw * fh, 0)])}
-	render.raster_parallel(proc(band, bands: i32, data: rawptr) {
+	render.raster_spare(proc(band, bands: i32, data: rawptr) {
 			s := (^Frame_Scan)(data)
 			lo, hi := render.band_run(0, i32(len(s.bytes)), band, bands)
 			s.hash[band] = xxhash.XXH3_64(s.bytes[lo:hi])
@@ -938,13 +1170,17 @@ picture_still :: proc() {
 // waiting out the skipped time.
 @(private)
 fast_forward :: proc() -> bool {
-	loading := instant_loading && spu.cd_loading() && host.still >= STILL_PRESENTS
-	if (loading || skip_black && host.black && !spu.cd_audio() || skipping || hold_picture > 0) && !mdec.movie_playing() {
-		if !host.fast && .Perf in core.trace.active {
-			core.tracef(.Perf, "fast-forward on")
-			host.fast_start = time.tick_now()
-			host.fast_vblank = cpu.presents
-			host.fast_cycles = io.video.elapsed
+	heard := keep_sound && host.sound_at != 0 && cpu.presents - host.sound_at <= SOUND_HOLD
+	loading := instant_loading && spu.cd_loading() && host.still >= STILL_PRESENTS && !heard
+	if (loading || skip_black && host.black && !heard && !spu.cd_audio() || skipping || hold_picture > 0) && !mdec.movie_playing() {
+		if !host.fast {
+			host.fast_heard = 0
+			if .Perf in core.trace.active {
+				core.tracef(.Perf, "fast-forward on")
+				host.fast_start = time.tick_now()
+				host.fast_vblank = cpu.presents
+				host.fast_cycles = io.video.elapsed
+			}
 		}
 		host.fast = true
 		return true
@@ -953,7 +1189,7 @@ fast_forward :: proc() -> bool {
 		if .Perf in core.trace.active {
 			ms := time.duration_milliseconds(time.tick_since(host.fast_start))
 			n := cpu.presents - host.fast_vblank
-			core.tracef(.Perf, "fast-forward off: %d vblanks in %.1f ms (%.1f ms at console speed), audio queued %.1f ms", n, ms, f64(io.cycles_ns(io.video.elapsed - host.fast_cycles)) / 1e6, core.audio_queued_ms())
+			core.tracef(.Perf, "fast-forward off: %d vblanks in %.1f ms (%.1f ms at console speed), audio queued %.1f ms, %.1f ms of sound went by", n, ms, f64(io.cycles_ns(io.video.elapsed - host.fast_cycles)) / 1e6, core.audio_queued_ms(), f64(host.fast_heard) * 1000 / f64(AUDIO_HZ))
 		}
 		host.fast = false
 		pacing_rebase()
@@ -965,6 +1201,14 @@ fast_forward :: proc() -> bool {
 // Called at every emulated vblank: show the frame, read input, and keep
 // emulated time from running ahead of real time. FAST=1 disables pacing.
 platform_frame :: proc() {
+	// All of it on the thread's own stack (core.on_host_stack): SDL calls into
+	// Java from under the events, the renderer and the controllers, and
+	// vblank_hook reaches the audio device and the window.
+	core.on_host_stack(proc(_: rawptr) {vblank_work()})
+}
+
+@(private = "file")
+vblank_work :: proc() {
 	// Temp memory made during a vblank is dropped at its end; nothing in the
 	// program frees the temp allocator otherwise, and frame dumps put
 	// megabytes in it per dump.
@@ -1012,6 +1256,7 @@ platform_frame :: proc() {
 		vblank_hook()
 	}
 	unpaced := fast_forward() || host.unpaced
+	late_judge(unpaced)
 	vsync_update(!unpaced)
 	defer host.work_mark = time.tick_now()
 	if unpaced {
@@ -1040,6 +1285,30 @@ platform_frame :: proc() {
 	}
 }
 
+// Vblanks running_late judges at a time.
+@(private = "file")
+LATE_WINDOW :: 30
+
+// Whether the machine fell behind the console's pace over the last
+// LATE_WINDOW vblanks: work a port can do without should wait.
+running_late :: proc() -> bool {
+	return host.late
+}
+
+@(private = "file")
+late_judge :: proc(unpaced: bool) {
+	host.late_n += 1
+	if host.late_n < LATE_WINDOW && !unpaced {
+		return
+	}
+	real := time.tick_since(host.late_from)
+	due := time.Duration(f64(io.cycles_ns(io.video.elapsed - host.late_cycles)) / host.speed)
+	// Over 7% slow, but not by so much that it was a stall (a pause, a load,
+	// the app set aside), which says nothing of the pace.
+	host.late = !unpaced && real > due * 15 / 14 && real < due * 4
+	host.late_from, host.late_cycles, host.late_n = time.tick_now(), io.video.elapsed, 0
+}
+
 // Copy the display-sized area at VRAM (x, y) as extra picture `step`, shown
 // at the step+1'th repeat of the frame on screen; step 0 starts a new set.
 // Call inside a pass, after drawing it.
@@ -1056,7 +1325,12 @@ capture_extra_frame :: proc(x, y: i32, step: int) {
 	render.extra.x, render.extra.y = x & (render.VRAM_W - 1), y & (render.VRAM_H - 1)
 	render.extra.w, render.extra.h = gpu.display.w, gpu.display.h
 	render.hi_touch(render.extra.x, render.extra.y, render.extra.w, render.extra.h)
-	convert_area(render.extra.x, render.extra.y, render.extra.w, render.extra.h, false, render.extra.frames[step][:], step)
+	vx, vy, w, h := render.extra.x, render.extra.y, render.extra.w, render.extra.h
+	host.extra_wide = extra_frame_wide(vx)
+	if host.extra_wide {
+		vx, vy, w, h = widescreen_area(vy, h)
+	}
+	convert_area(vx, vy, w, h, false, render.extra.frames[step][:], step, wider = host.extra_wide)
 	render.extra.count += 1
 	render.extra.ready = true
 	if .Gpu in core.trace.active {
@@ -1090,7 +1364,7 @@ extra_due :: proc(repeat: bool) -> (picture: []u32, slot: int, due: bool) {
 	k := min(render.extra.shown, render.extra.count - 1)
 	render.extra.shown += 1
 	fw, fh := frame_size()
-	if render.gpu_frames() {
+	if render.gpu_frames() && !host.extra_wide {
 		return nil, k, true
 	}
 	return render.extra.frames[k][:fw * fh], -1, true

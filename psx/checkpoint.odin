@@ -148,6 +148,7 @@ checkpoint_save :: proc(cp: ^Checkpoint) -> bool {
 	}
 	copy(cp.mods, cpu.mod_ram)
 	cp.vram = render.vram
+	render.wide_pass_save(&cp.pass)
 	cp.pass.hi_tiles = 0
 	cp.pass.hi_swapped = false
 	if render.target_count == 2 {
@@ -207,6 +208,7 @@ checkpoint_restore :: proc(cp: ^Checkpoint) {
 	cpu.scratch = cp.scratch
 	copy(cpu.mod_ram, cp.mods)
 	render.vram = cp.vram
+	render.wide_pass_restore(&cp.pass)
 	if cp.pass.hi_swapped && render.hi_saved(&cp.pass) {
 		render.targets[1].rgb, cp.pass.hi = cp.pass.hi, render.targets[1].rgb
 	}

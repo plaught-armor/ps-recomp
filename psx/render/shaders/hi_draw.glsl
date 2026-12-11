@@ -18,6 +18,19 @@ uint z_step(float z) {
 }
 
 
+// floor(n / area) for int64 of either sign, without floating point: GLSL's /
+// truncates toward zero, so a negative quotient needs one step down when the
+// remainder is nonzero. The renderer targets devices without 64-bit shader
+// floating point (Apple's MoltenVK has shaderInt64 but not shaderFloat64), and
+// this is exact for the whole int64 range where the double form was not.
+int64_t floordiv(int64_t n, int64_t area) {
+	int64_t q = n / area;
+	if ((n % area != 0) && ((n < 0) != (area < 0))) {
+		q -= 1;
+	}
+	return q;
+}
+
 int64_t edge(ivec2 a, ivec2 b, int64_t px, int64_t py) {
 	return int64_t(b.x - a.x) * (py - int64_t(a.y)) - int64_t(b.y - a.y) * (px - int64_t(a.x));
 }
@@ -25,7 +38,7 @@ int64_t edge(ivec2 a, ivec2 b, int64_t px, int64_t py) {
 // floor((w0 a0 + w1 a1 + w2 a2 + area / 2) / area), as attr_start.
 int attr(int64_t w0, int64_t w1, int64_t w2, int a0, int a1, int a2, int64_t area) {
 	int64_t n = w0 * int64_t(a0) + w1 * int64_t(a1) + w2 * int64_t(a2) + (area >> 1);
-	int64_t q = int64_t(floor(double(n) / double(area)));
+	int64_t q = floordiv(n, area);
 	int64_t r = n - q * area;
 	if (r < 0) {
 		q -= 1;
@@ -40,7 +53,7 @@ int attr(int64_t w0, int64_t w1, int64_t w2, int a0, int a1, int a2, int64_t are
 // in 256ths.
 ivec3 attr_split(int64_t w0, int64_t w1, int64_t w2, int a0, int a1, int a2, int64_t area, int lo, int hi) {
 	int64_t n = w0 * int64_t(a0) + w1 * int64_t(a1) + w2 * int64_t(a2) + (area >> 1);
-	int64_t q = int64_t(floor(double(n) / double(area)));
+	int64_t q = floordiv(n, area);
 	int64_t r = n - q * area;
 	if (r < 0) {
 		q -= 1;
@@ -55,7 +68,7 @@ ivec3 attr_split(int64_t w0, int64_t w1, int64_t w2, int a0, int a1, int a2, int
 		h += 2l * area;
 	}
 	int64_t fn = h * 128l;
-	int64_t f = int64_t(floor(double(fn) / double(area)));
+	int64_t f = floordiv(fn, area);
 	int64_t fr = fn - f * area;
 	if (fr < 0) {
 		f -= 1;
@@ -77,7 +90,7 @@ int persp_coord(int64_t n, int64_t d) {
 	if (n < -(d << 16)) {
 		return -(1 << 16);
 	}
-	int64_t q = int64_t(floor(double(n) / double(d)));
+	int64_t q = floordiv(n, d);
 	int64_t r = n - q * d;
 	if (r < 0l) {
 		q -= 1l;

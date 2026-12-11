@@ -264,18 +264,16 @@ unpacked :: proc(sections: []Section, elf_entry: u32) -> (u: Section, entry: u32
 		if size == 0 || size >= 0x02000000 {
 			continue
 		}
-		buf: bytes.Buffer
-		ctx := compress.Context_Memory_Input {
-			input_data = t[4:],
-			output     = &buf,
-		}
-		if zlib.inflate_from_context(&ctx, false, int(size)) != nil || bytes.buffer_length(&buf) != int(size) {
-			bytes.buffer_destroy(&buf)
+		buf: [dynamic]u8
+		input := t[4:]
+		ctx := compress.init_context_from_slice(&input, &buf)
+		if zlib.inflate_from_context(&ctx, false, int(size)) != nil || len(buf) != int(size) {
+			delete(buf)
 			continue
 		}
-		end := len(t) - len(ctx.input_data) - int(ctx.num_bits / 8)
+		end := len(t) - compress.input_size(&ctx) - int(ctx.num_bits / 8)
 		if end + 8 > len(t) {
-			bytes.buffer_destroy(&buf)
+			delete(buf)
 			continue
 		}
 		dest, at := u32le(t, end), u32le(t, end + 4)
@@ -285,10 +283,10 @@ unpacked :: proc(sections: []Section, elf_entry: u32) -> (u: Section, entry: u32
 			fits &&= dest + size <= o.addr || o.addr + o.size <= dest
 		}
 		if !fits {
-			bytes.buffer_destroy(&buf)
+			delete(buf)
 			continue
 		}
-		u = {".unpacked", dest, size, bytes.buffer_to_bytes(&buf), SHF_ALLOC | SHF_EXEC | SHF_WRITE}
+		u = {".unpacked", dest, size, buf[:], SHF_ALLOC | SHF_EXEC | SHF_WRITE}
 		return u, at, true
 	}
 	return

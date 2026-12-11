@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: laytan/setup-odin@v2
         with:
-          release: dev-2026-10
+          release: dev-2026-12
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: odin check
         run: |
@@ -28,7 +28,7 @@ jobs:
             odin check recomp -collection:ps=. -target:$t -vet -strict-style
             echo "== $t play"
             odin check play -collection:ps=. -target:$t -vet -strict-style
-            for p in tests/core tests/native tests/blob_arch tests/psx_cover tests/ee_native tests/wasm_sigs tests/wasm_ctx_only tests/vu_capture_delta tests/ee_spin tests/fpu tests/lower tests/discover tests/names tests/vu tests/gs tests/gs_tex tests/ipu tests/gs_pixel tests/gs_span tests/gs_swizzle tests/gs_clut tests/gs_decode tests/gs_hw tests/vu_macro tests/vu_micro tests/vu_native tests/vu_text tests/ee_emit tests/spu tests/psx_fallback tests/psx_codewatch tests/psx_learned tests/iop_learned tests/ee_learned tests/psx_unaligned tests/psx_gte tests/psx_timer tests/psx_access_cycles tests/psx_gpu_upload tests/ps2_kernel tests/ee_flush tests/ps2_iop tests/iop_thread_grow tests/ps2_interp tests/ee_syscall_handler tests/psx_bios tests/psx_bios_libc tests/disc tests/host_frames tests/data tests/mod tests/psx_mod tests/psx_mod_region tests/psx_mod_native tests/ps2_mod tests/ps2_mod_elf tests/mod_api tests/read_dir tests/psx_interp tests/psx_jr tests/psx_flat_switch tests/compat tests/learn tests/gamedata tests/play tests/ee_flat_learn tests/ee_spin_flat tests/ee_unwind tests/gs_band tests/gs_scanout tests/gs_upload tests/libm_wasi tests/psx_flat_learn tests/rollback tests/state_flat tests/wasm_asm tests/ee_access_cycles; do
+            for p in tests/core tests/native tests/blob_arch tests/psx_cover tests/ee_native tests/wasm_sigs tests/wasm_ctx_only tests/vu_capture_delta tests/ee_spin tests/fpu tests/lower tests/discover tests/names tests/vu tests/gs tests/gs_tex tests/ipu tests/gs_pixel tests/gs_span tests/gs_swizzle tests/gs_clut tests/gs_decode tests/gs_hw tests/vu_macro tests/vu_micro tests/vu_native tests/vu_text tests/ee_emit tests/spu tests/psx_fallback tests/psx_codewatch tests/psx_learned tests/iop_learned tests/ee_learned tests/psx_unaligned tests/psx_gte tests/psx_timer tests/psx_pass_irq tests/psx_access_cycles tests/psx_gpu_upload tests/psx_wide_grab tests/psx_wide_margin tests/ps2_kernel tests/ee_flush tests/ps2_iop tests/iop_thread_grow tests/ps2_interp tests/ee_syscall_handler tests/psx_bios tests/psx_bios_libc tests/disc tests/host_frames tests/data tests/mod tests/psx_mod tests/psx_mod_region tests/psx_mod_native tests/ps2_mod tests/ps2_mod_elf tests/mod_api tests/read_dir tests/psx_interp tests/psx_jr tests/psx_flat_switch tests/compat tests/learn tests/gamedata tests/play tests/ee_flat_learn tests/ee_spin_flat tests/ee_unwind tests/gs_band tests/gs_scanout tests/gs_upload tests/libm_wasi tests/psx_flat_learn tests/rollback tests/state_flat tests/wasm_asm tests/ee_access_cycles; do
               echo "== $t $p"
               odin check $p -collection:ps=. -target:$t -vet -strict-style
             done
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: laytan/setup-odin@v2
         with:
-          release: dev-2026-10
+          release: dev-2026-12
           token: ${{ secrets.GITHUB_TOKEN }}
       # SDL2 for the tests that call it (tests/host_frames, tests/data,
       # tests/psx_interp, tests/compat, tests/play); Windows uses Odin's
@@ -110,10 +110,13 @@ jobs:
           odin run tests/psx_gte -collection:ps=. -out:psx_gte_test${{ runner.os == 'Windows' && '.exe' || '' }}
           odin run tests/psx_cover -collection:ps=. -out:psx_cover_test${{ runner.os == 'Windows' && '.exe' || '' }}
           odin run tests/psx_timer -collection:ps=. -out:psx_timer_test${{ runner.os == 'Windows' && '.exe' || '' }}
+          odin run tests/psx_pass_irq -collection:ps=. -out:psx_pass_irq_test${{ runner.os == 'Windows' && '.exe' || '' }}
           odin run tests/psx_access_cycles -collection:ps=. -out:psx_access_cycles_test${{ runner.os == 'Windows' && '.exe' || '' }}
           odin run tests/psx_access_cycles -collection:ps=. -define:PS_FLAT=true -out:psx_access_cycles_flat_test${{ runner.os == 'Windows' && '.exe' || '' }}
           odin run tests/ee_access_cycles -collection:ps=. -out:ee_access_cycles_test${{ runner.os == 'Windows' && '.exe' || '' }}
           odin run tests/psx_gpu_upload -collection:ps=. -out:psx_gpu_upload_test${{ runner.os == 'Windows' && '.exe' || '' }}
+          odin run tests/psx_wide_grab -collection:ps=. -out:psx_wide_grab_test${{ runner.os == 'Windows' && '.exe' || '' }}
+          odin run tests/psx_wide_margin -collection:ps=. -out:psx_wide_margin_test${{ runner.os == 'Windows' && '.exe' || '' }}
           odin run tests/ps2_kernel -collection:ps=. -out:ps2_kernel_test${{ runner.os == 'Windows' && '.exe' || '' }}
           odin run tests/ee_flush -collection:ps=. -out:ee_flush_test${{ runner.os == 'Windows' && '.exe' || '' }}
           odin run tests/ps2_iop -collection:ps=. -out:ps2_iop_test${{ runner.os == 'Windows' && '.exe' || '' }}
