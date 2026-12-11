@@ -1091,8 +1091,10 @@ skip_black := true
 // time and would be dropped, then be seconds further on when pacing
 // resumes. Silent stretches are still hurried, and pacing returns the
 // present sound starts. Picture holds and skipped scenes are the port's own
-// and stay hurried.
-keep_sound := false
+// and stay hurried. On unless a port turns it off: without it a menu tune
+// that plays on over the black between two menus (Crash Bandicoot) comes
+// back cut or seconds further on.
+keep_sound := true
 
 // Presents after the last sound that still count as sound playing, so a
 // rest between two notes does not read as silence.
