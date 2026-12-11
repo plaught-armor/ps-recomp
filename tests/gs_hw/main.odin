@@ -233,11 +233,25 @@ CASES := [?]Case {
 	{"clut run prior", clut_run_prior},
 	{"clut run cap", clut_run_cap},
 	{"clut run list", clut_run_list},
+	{"mid stream", mid_stream},
 }
 
 // Local memory after each case of each software round.
 @(private = "file")
 want: [ROUNDS][len(CASES)][]u32
+
+// The bytes mid_stream read back, and those of each software round.
+@(private = "file")
+mid_rb: []u8
+
+@(private = "file")
+mid_want: [ROUNDS][]u8
+
+// With the GS back end on its own thread (the gst children), the test reads
+// back-end state only after the ring drains, as the emulator does at a
+// vblank, a snapshot or a readback.
+@(private = "file")
+sync :: proc() {gs.gst_join(.Probe)}
 
 // A picture of w x h pixels at block bp, PSMCT32, PSMCT16 or PSMT8 (psm),
 // every pixel a different colour, alpha kept; another salt, another picture.
@@ -257,7 +271,28 @@ picture :: proc(bp, bw, w, h: u64, psm: u64 = 0, salt: u32 = 0) {
 	gs.gs_write(0x51, 0) // TRXPOS
 	gs.gs_write(0x52, w | h << 32) // TRXREG
 	gs.gs_write(0x53, 0) // TRXDIR: host to local
-	gs.transfer(slice.to_bytes(px))
+	gs.gs_image(slice.to_bytes(px))
+}
+
+// A local-to-host readback between draws, then a snapshot saved between
+// draws and loaded back: the readback holds every draw before it and none
+// after, on the GS's thread or off it.
+@(private = "file")
+mid_stream :: proc() {
+	picture(0, 4, W, 256)
+	setup(4 << 16, 0x100 | ZMSK, 0, 0, tex0(0, 4, 10, 9))
+	sprites(8, 1 << 4 + 8, 16)
+	gs.gs_write(0x50, 4 << 16) // BITBLTBUF: source block 0, width 4, PSMCT32
+	gs.gs_write(0x51, 0) // TRXPOS
+	gs.gs_write(0x52, W | 16 << 32) // TRXREG: W x 16
+	gs.gs_write(0x53, 1) // TRXDIR: local to host
+	mid_rb = make([]u8, W * 16 * 4)
+	gs.readback(mid_rb)
+	sprites(24, 2 << 4 + 8, 16)
+	snap_save()
+	sprites(40, 3 << 4 + 8, 16)
+	snap_load()
+	sprites(56, 4 << 4 + 8, 16)
 }
 
 // Context 1's registers for a case: DECAL, point sampled, UV.
@@ -1662,9 +1697,9 @@ own_copied :: proc(scale: u32, name: string, draw: proc(), copied: u64, prims: u
 }
 
 main :: proc() {
-	if len(os.args) == 2 {
+	if len(os.args) >= 2 {
 		scale, _ := strconv.parse_uint(os.args[1])
-		child(u32(scale))
+		child(u32(scale), len(os.args) == 3)
 	}
 	span_tests()
 	self, err := os.get_executable_path(context.temp_allocator)
@@ -1672,19 +1707,24 @@ main :: proc() {
 		fmt.eprintfln("FAIL gs_hw: cannot find the test: %v", err)
 		os.exit(1)
 	}
-	// The three scales run at once; each one's output is printed in scale
-	// order once all have ended.
+	// The three scales run at once, then again with the GS back end on its
+	// own thread (PS_GST); each one's output is printed in order once all
+	// have ended.
 	Child :: struct {
 		state:     os.Process_State,
 		out, errs: []byte,
 		perr:      os.Error,
 	}
-	runs: [3]capture.Run
-	started: [3]os.Error
+	runs: [6]capture.Run
+	started: [6]os.Error
 	for &r, i in runs {
-		r, started[i] = capture.start({command = {self, fmt.tprint(i + 1)}})
+		if i < 3 {
+			r, started[i] = capture.start({command = {self, fmt.tprint(i + 1)}})
+		} else {
+			r, started[i] = capture.start({command = {self, fmt.tprint(i - 2), "gst"}})
+		}
 	}
-	children: [3]Child
+	children: [6]Child
 	for &c, i in children {
 		c.perr = started[i]
 		if c.perr == nil {
@@ -1692,18 +1732,20 @@ main :: proc() {
 		}
 	}
 	for c, i in children {
-		scale := i + 1
+		scale := i % 3 + 1
+		thread := i < 3 ? "" : ", GS thread"
 		state, out, errs, perr := c.state, c.out, c.errs, c.perr
+		if i >= 3 && len(errs) > 0 {fmt.eprintfln("gs_hw scale %d, GS thread:", scale)}
 		os.write(os.stdout, out)
 		os.write(os.stderr, errs)
 		switch {
 		case perr != nil:
-			fail("FAIL gs_hw scale %d: cannot run the child: %v", scale, perr)
+			fail("FAIL gs_hw scale %d%s: cannot run the child: %v", scale, thread, perr)
 		case state.exited && state.exit_code == 2:
 			os.exit(0) // no Vulkan device, said on stderr
 		case state.exited && state.exit_code == 0:
 		case:
-			fail("FAIL gs_hw scale %d: status %d", scale, state.exit_code)
+			fail("FAIL gs_hw scale %d%s: status %d", scale, thread, state.exit_code)
 		}
 	}
 	if failed != 0 {
@@ -1712,10 +1754,11 @@ main :: proc() {
 	fmt.println("ok gs_hw")
 }
 
-// One scale: the software rounds, then the GPU rounds against them. Exits
-// 0 when every case matches, 1 when one does not, 2 with no Vulkan device.
+// One scale: the software rounds, then the GPU rounds against them, with
+// the GPU's back end on its own thread for gst. Exits 0 when every case
+// matches, 1 when one does not, 2 with no Vulkan device.
 @(private = "file")
-child :: proc(scale: u32) -> ! {
+child :: proc(scale: u32, gst: bool) -> ! {
 	gs.state.write = gs.write
 	gs.state.transfer = gs.transfer
 
@@ -1723,6 +1766,7 @@ child :: proc(scale: u32) -> ! {
 		for c, i in CASES {
 			c.draw()
 			want[r][i] = slice.clone(gs.vram[:])
+			if c.draw == mid_stream {mid_want[r] = mid_rb}
 		}
 	}
 	// The GPU rounds compare against the software ones: a case both
@@ -1741,10 +1785,18 @@ child :: proc(scale: u32) -> ! {
 		fmt.eprintln("gs_hw: skip, no Vulkan device")
 		os.exit(2)
 	}
+	if gst && !gs.gst_start() {
+		fmt.eprintfln("FAIL gs_hw scale %d: cannot start the GS thread", scale)
+		os.exit(1)
+	}
 	for r in 0 ..< ROUNDS {
 		for c, i in CASES {
 			c.draw()
+			sync()
 			gs.hw_download()
+			if c.draw == mid_stream && !slice.equal(mid_rb, mid_want[r]) {
+				fail("FAIL gs_hw scale %d, round %d, mid stream: the readback differs from software's", scale, r + 1)
+			}
 			// Layer 0's sample point lies off the pixel's centre at scale >
 			// 1, which moves a bilinear sample's weights: drawn (the next
 			// case starts from what it leaves), compared at scale 1 only.
@@ -1800,8 +1852,10 @@ screen_overflow :: proc(scale: u32) {
 	set_priv(0x70, W / 64 << 9) // DISPFB1: block 0, PSMCT32
 	set_priv(0x80, (W - 1) << 32 | (H - 1) << 44) // DISPLAY1
 	picture(0, W / 64, W, H, 0, 1)
+	sync()
 	gs.scanout()
 	picture(0, W / 64, W, H, 0, 2)
+	sync()
 	gs.scanout()
 	px, _, _ := gs.hw_screen()
 	shown := slice.clone(px, context.temp_allocator)
@@ -1817,6 +1871,7 @@ screen_overflow :: proc(scale: u32) {
 		gs.gs_write(0x05, (x << 4) | (y << 4) << 16) // XYZ2
 		gs.gs_write(0x05, (x + 1) << 4 | ((y + 1) << 4) << 16)
 	}
+	sync()
 	px, _, _ = gs.hw_screen()
 	if !slice.equal(px, shown) {
 		fail("FAIL gs_hw scale %d, screen after overflow: not the last frame put out", scale)
@@ -1974,6 +2029,7 @@ SNAP_ID :: 7
 
 @(private = "file")
 snap_save :: proc() {
+	sync()
 	clear(&snap_parts)
 	clear(&snap_saved)
 	gs.snap_regions(proc(b: []u8, _: string, _: ^runtime.Type_Info) {append(&snap_parts, b)})
@@ -1983,6 +2039,7 @@ snap_save :: proc() {
 
 @(private = "file")
 snap_load :: proc() {
+	sync()
 	for b, i in snap_parts {copy(b, snap_saved[i])}
 	// What the GS snap hook does on a load (gs_snap, regs.odin): the texture
 	// cache drops its entries. Its ctx_gen bump is left to the TEX0 write of
@@ -1999,6 +2056,7 @@ state_file: [dynamic]u8
 
 @(private = "file")
 state_save :: proc() {
+	sync()
 	clear(&snap_parts)
 	clear(&snap_saved)
 	gs.snap_regions(proc(b: []u8, _: string, _: ^runtime.Type_Info) {append(&snap_parts, b)})
@@ -2009,6 +2067,7 @@ state_save :: proc() {
 
 @(private = "file")
 state_load :: proc() {
+	sync()
 	for b, i in snap_parts {copy(b, snap_saved[i])}
 	gs.tc_flush()
 	if gs.hw_on {
@@ -2046,9 +2105,11 @@ clut_frame :: proc() {
 	t := clut_tex(CBP)
 	setup(4 << 16, 0x100 | ZMSK, 0, 0, t)
 	clut_band(0, t)
+	sync()
 	gs.scanout()
 	picture(CBP, 1, 16, 16, 0, 8)
 	clut_band(1, t)
+	sync()
 	gs.scanout()
 	clut_band(2, no_load(t))
 }
@@ -2347,6 +2408,7 @@ clut_pass_frame :: proc() {
 	gs.gs_write(0x06, clut_tex(H4B, true, 2)) // a hit, pending
 	gs.gs_write(0x06, clut_tex(H4, true, 1)) // queued behind band 2
 	gs.gs_write(0x06, clut_tex(H4B, true, 2)) // a hit, pending at the end
+	sync()
 	gs.scanout()
 	clut_band(3, no_load(clut_tex(HA)))
 }
