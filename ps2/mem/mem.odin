@@ -157,18 +157,19 @@ load :: #force_inline proc(a: u32, $T: typeid) -> T #no_bounds_check {
 	return T(hw_read(a, size_of(T)))
 }
 
+// Card 134 probe: told the hw address (low bits: 1 rd128, 2 hw store, 3
+// memory store changed) that marked SPIN_SIDE while the probe is armed.
+spin_side_hook: proc(a: u32)
+
 // A register read is a side effect to the spin probe, but these: reading
 // one changes nothing, the value read lands in the state the probe
 // compares, and only an event (run_events) or an EE write changes it.
 // INTC_STAT; the CHCR of each DMA channel but the IPU's two, whose read
 // pumps the IPU; and D_STAT, whose read pumps the IPU too, so hw_read
-// marks that read itself when the pump has work.
-// Card 134 probe: told the hw address (low bits: 1 rd128, 2 hw store, 3
-// memory store changed) that marked SPIN_SIDE while the probe is armed.
-spin_side_hook: proc(a: u32)
-
+// marks that read itself when the pump has work. A VIF1 CHCR or D_STAT read
+// that ends a chain (dma.dma_timed_poll) is marked by hw_read as well.
 @(private)
-spin_clean_read ::#force_inline proc(a: u32) -> bool {
+spin_clean_read :: #force_inline proc(a: u32) -> bool {
 	switch (a & 0x1fffffff) &~ 3 {
 	case INTC_STAT, D_STAT, 0x10008000, 0x10009000, 0x1000a000, 0x1000c000, 0x1000c400, 0x1000c800, 0x1000d000, 0x1000d400:
 		return true
