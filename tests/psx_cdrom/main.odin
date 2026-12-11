@@ -1,9 +1,12 @@
-// CD-ROM controller command timing, run on every target in CI. Pause's
-// second response (INT2) comes at psx-spx's measured delay: long when the
-// drive was reading, longer at single speed than at double, and at once when
-// it was already paused. Breath of Fire IV's sound stream restarts with Pause
-// then Setloc and ReadN; a flat Pause delay put its sectors at the wrong
-// point against its two-vblank main loop and the stream restarted forever.
+// CD-ROM controller command timing, run on every target in CI. Each
+// command's second response (INT2) comes its full delay after the first
+// response's acknowledge: psx-spx's measured values for GetID, Stop and
+// Pause, PCSX-Redux's for Init, ReadTOC, Standby and the seeks, whose seek
+// time grows with the distance. Pause is long when the drive was reading,
+// longer at single speed than at double, and at once when it was already
+// paused. Breath of Fire IV's sound stream restarts with Pause then Setloc
+// and ReadN; a flat Pause delay put its sectors at the wrong point against
+// its two-vblank main loop and the stream restarted forever.
 package main
 
 import "core:fmt"
@@ -70,19 +73,26 @@ command :: proc(c: u8, params: ..u8) -> u64 {
 	return at
 }
 
-// The cycles from Pause's INT3 acknowledge to its INT2, after `before`
+// The cycles from command c's INT3 acknowledge to its INT2, after `before`
 // (commands that set the drive's state) ran.
 @(private = "file")
-pause_gap :: proc(before: proc()) -> u64 {
+gap :: proc(before: proc(), c: u8) -> u64 {
 	before()
-	acked := command(0x09)
+	acked := command(c)
 	kind, at := wait_int()
 	if kind != 2 {
-		fail("pause: second response int%d, want int2", kind)
+		fail("command %02x: second response int%d, want int2", c, kind)
 	}
 	ack()
 	return at - acked
 }
+
+@(private = "file")
+ms :: proc(n: u64) -> u64 {return io.CPU_HZ * n / 1000}
+
+// A seek over n sectors: 3 us a sector, then settle_ms.
+@(private = "file")
+seek :: proc(n, settle_ms: u64) -> u64 {return n * 3 * io.CPU_HZ / 1_000_000 + ms(settle_ms)}
 
 main :: proc() {
 	io.events_init()
@@ -93,26 +103,38 @@ main :: proc() {
 	io.event_handlers[.Cdrom_Read] = spu.cdrom_read_event
 	cpu.state.cycles = 1000
 
-	// cdrom_ack schedules a queued second response at a quarter of its
-	// delay, never under 500 cycles.
-	quarter :: proc(d: u64) -> u64 {return max(d / 4, 500)}
+	// The cases run in order on one drive, each from the state the last
+	// left: it starts stopped, at LBA 0, at single speed.
+	none :: proc() {}
 	cases := [?]struct {
 		name:   string,
 		before: proc(),
+		cmd:    u8,
 		want:   u64,
 	} {
-		{"paused", proc() {}, quarter(0x1df2)},
-		{"reading double speed", proc() {command(0x0e, 0x80); command(0x06)}, quarter(0x10bd93)},
-		{"reading single speed", proc() {command(0x0e, 0x00); command(0x06)}, quarter(0x21181c)},
-		{"paused after a read", proc() {}, quarter(0x1df2)},
+		{"standby, stopped", none, 0x07, ms(2000)},
+		{"standby, spinning", none, 0x07, 0x1d7b},
+		{"getid", none, 0x1a, 0x4a00},
+		{"readtoc", none, 0x1e, ms(760)},
+		{"init", none, 0x0a, ms(120)},
+		{"stop, single speed", none, 0x08, 0xd38aca},
+		{"stop, stopped", none, 0x08, 0x1d7b},
+		// Setloc 10:00:00 is LBA 44850, past the 2 s pregap.
+		{"seekl to 10:00:00", proc() {command(0x02, 0x10, 0x00, 0x00)}, 0x15, ms(15) + seek(44850, 167)},
+		{"seekp back to 00:02:00", proc() {command(0x02, 0x00, 0x02, 0x00)}, 0x16, ms(15) + seek(44850, 167)},
+		{"stop, double speed", proc() {command(0x0e, 0x80)}, 0x08, 0x18a6076},
+		{"pause, paused", none, 0x09, 0x1df2},
+		{"pause, reading double speed", proc() {command(0x06)}, 0x09, 0x10bd93},
+		{"pause, reading single speed", proc() {command(0x0e, 0x00); command(0x06)}, 0x09, 0x21181c},
+		{"pause, paused after a read", none, 0x09, 0x1df2},
 	}
 	for c in cases {
-		if got := pause_gap(c.before); got != c.want {
-			fail("%s: pause INT2 %d cycles after the INT3 acknowledge, want %d", c.name, got, c.want)
+		if got := gap(c.before, c.cmd); got != c.want {
+			fail("%s: INT2 %d cycles after the INT3 acknowledge, want %d", c.name, got, c.want)
 		}
 	}
 	if failed > 0 {
 		os.exit(1)
 	}
-	fmt.println("ok psx_cdrom: pause timing, paused / reading at double and single speed")
+	fmt.println("ok psx_cdrom: second response times of Standby, GetID, ReadTOC, Init, Stop, SeekL/P and Pause")
 }

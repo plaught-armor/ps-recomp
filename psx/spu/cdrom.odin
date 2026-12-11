@@ -18,11 +18,35 @@ PREGAP :: 150
 @(private)
 ACK_DELAY :: 25_000
 @(private)
-DONE_DELAY :: 120_000
-@(private)
-SEEK_DELAY :: 250_000
-@(private)
 READ_RETRY :: 2_000
+
+// Second response (INT2) times, counted from the first response's
+// acknowledge. psx-spx's measured values where it has them; for commands
+// that seek or spin the motor up psx-spx measured none, and PCSX-Redux's
+// values stand in.
+@(private)
+GETID_DELAY :: 0x4a00
+// Stop: the disc spins down, longer from double speed; a stopped drive
+// answers at once.
+@(private)
+STOP_SINGLE_DELAY :: 0xd38aca
+@(private)
+STOP_DOUBLE_DELAY :: 0x18a6076
+@(private)
+STOPPED_DELAY :: 0x1d7b
+
+// Milliseconds in CPU cycles.
+@(private)
+ms_cycles :: #force_inline proc(ms: u64) -> u64 {return io.CPU_HZ * ms / 1000}
+
+// The head's move from LBA from to LBA to, PCSX-Redux's model: 3 us a
+// sector of distance, plus 1 ms to settle for a read, or 167 ms for SeekL
+// and SeekP, which settle and then read the position from the disc.
+@(private)
+seek_cycles :: proc(from, to: u32, reading: bool) -> u64 {
+	distance := u64(from > to ? from - to : to - from)
+	return distance * 3 * io.CPU_HZ / 1_000_000 + ms_cycles(1 if reading else 167)
+}
 
 @(private)
 Cd_Int :: struct {
@@ -175,6 +199,8 @@ dma_cdrom_hook: proc(addr, size: u32)
 
 @(private)
 start_read :: proc() {
+	// The first sector comes after the seek and one sector's read.
+	first := seek_cycles(cd.lba, cd.setloc, true) + sector_cycles()
 	cd.lba = cd.setloc
 	if read_start_hook != nil {
 		read_start_hook(cd.lba)
@@ -182,7 +208,7 @@ start_read :: proc() {
 	cd.reading = true
 	cd.playing = false
 	io.unschedule(.Cdrom_Read)
-	io.schedule(.Cdrom_Read, SEEK_DELAY)
+	io.schedule(.Cdrom_Read, first)
 }
 
 // The drive is reading data for the CPU. Real-time XA audio does not count.
@@ -202,11 +228,10 @@ sector_cycles :: proc() -> u64 {
 
 // Pause's second response time, psx-spx's measured values: a drive that
 // reads or plays takes far longer to stop at single speed than at double,
-// and one already paused answers at once. (cdrom_ack schedules a queued
-// second response at a quarter of its delay, as for every command.)
+// and one already paused answers at once.
 // Breath of Fire IV restarts its sound stream with Pause, Setloc and ReadN
 // and runs its main loop every two vblanks, so this delay sets where the
-// stream's sectors land against that loop. With the flat DONE_DELAY the
+// stream's sectors land against that loop. With a flat 30000 cycles the
 // last body sector of a VAB arrived just after the loop had sent the ring
 // to the SPU; the next VAB opened while that transfer was still unchecked,
 // failed, and the stream restarted forever behind a white screen.
@@ -278,14 +303,21 @@ cdrom_command :: proc(c: u8) {
 		queue_int(3, ACK_DELAY, stat_byte())
 		start_read()
 	case 0x07:
+		// Spinning up from stopped takes PCSX-Redux's 2 s; a drive already
+		// spinning has nothing to do and answers as a stopped drive's Stop.
+		done: u64 = STOPPED_DELAY if cd.motor else ms_cycles(2000)
 		cd.motor = true
 		queue_int(3, ACK_DELAY, stat_byte())
-		queue_int(2, DONE_DELAY, stat_byte())
+		queue_int(2, done, stat_byte())
 	case 0x08:
+		done: u64 = STOPPED_DELAY
+		if cd.motor {
+			done = STOP_DOUBLE_DELAY if cd.mode & 0x80 != 0 else STOP_SINGLE_DELAY
+		}
 		cd.reading, cd.playing = false, false
 		queue_int(3, ACK_DELAY, stat_byte())
 		cd.motor = false
-		queue_int(2, DONE_DELAY, stat_byte())
+		queue_int(2, done, stat_byte())
 	case 0x09:
 		queue_int(3, ACK_DELAY, stat_byte())
 		done := pause_cycles()
@@ -296,7 +328,7 @@ cdrom_command :: proc(c: u8) {
 		cd.reading, cd.playing = false, false
 		cd.motor = true
 		queue_int(3, ACK_DELAY, stat_byte())
-		queue_int(2, DONE_DELAY, stat_byte())
+		queue_int(2, ms_cycles(120), stat_byte())
 	case 0x0b, 0x0c:
 		xa_set_muted(c == 0x0b)
 		queue_int(3, ACK_DELAY, stat_byte())
@@ -324,9 +356,11 @@ cdrom_command :: proc(c: u8) {
 	case 0x15, 0x16:
 		cd.reading, cd.playing = false, false
 		cd.motor = true
+		// PCSX-Redux waits 15 ms before the seek starts.
+		done := ms_cycles(15) + seek_cycles(cd.lba, cd.setloc, false)
 		cd.lba = cd.setloc
 		queue_int(3, ACK_DELAY, stat_byte())
-		queue_int(2, SEEK_DELAY, stat_byte())
+		queue_int(2, done, stat_byte())
 	case 0x19:
 		sub := p[0] if len(p) > 0 else 0x20
 		switch sub {
@@ -345,12 +379,12 @@ cdrom_command :: proc(c: u8) {
 		}
 	case 0x1a:
 		queue_int(3, ACK_DELAY, stat_byte())
-		queue_int(2, DONE_DELAY, 0x02, 0x00, 0x20, 0x00, 'S', 'C', 'E', 'A')
+		queue_int(2, GETID_DELAY, 0x02, 0x00, 0x20, 0x00, 'S', 'C', 'E', 'A')
 	case 0x1c:
 		queue_int(3, ACK_DELAY, stat_byte())
 	case 0x1e:
 		queue_int(3, ACK_DELAY, stat_byte())
-		queue_int(2, DONE_DELAY, stat_byte())
+		queue_int(2, ms_cycles(760), stat_byte())
 	case:
 		fmt.eprintfln("cdrom: unknown command %#02x", c)
 		queue_int(5, ACK_DELAY, stat_byte() | 0x01, 0x40)
@@ -517,8 +551,10 @@ cdrom_ack :: proc(b: u8) {
 	if b & 0x40 != 0 {
 		clear(&cd.params)
 	}
+	// A queued response comes its own delay after the acknowledge; one
+	// queued without a delay (a sector's INT1) still waits 500 cycles.
 	if cd.int_flag == 0 && len(cd.queue) > 0 {
-		io.schedule(.Cdrom, max(cd.queue[0].delay / 4, 500))
+		io.schedule(.Cdrom, max(cd.queue[0].delay, 500))
 	}
 }
 
