@@ -92,11 +92,11 @@ gs_packed_decode :: #force_inline proc(r: u8, lo, hi: u64) -> (reg: u8, v: u64, 
 	case GS_UV:
 		return GS_UV, lo & 0x3fff | (lo >> 16) & 0x3fff0000, true
 	case GS_XYZF2:
-		v := lo & 0xffff | (lo >> 16) & 0xffff0000 | ((hi >> 4) & 0xffffff) << 32 | ((hi >> 36) & 0xff) << 56
-		return hi & (1 << 47) != 0 ? GS_XYZF3 : GS_XYZF2, v, true
+		xyz := lo & 0xffff | (lo >> 16) & 0xffff0000 | ((hi >> 4) & 0xffffff) << 32 | ((hi >> 36) & 0xff) << 56
+		return hi & (1 << 47) != 0 ? GS_XYZF3 : GS_XYZF2, xyz, true
 	case GS_XYZ2:
-		v := lo & 0xffff | (lo >> 16) & 0xffff0000 | (hi & 0xffffffff) << 32
-		return hi & (1 << 47) != 0 ? GS_XYZ3 : GS_XYZ2, v, true
+		xyz := lo & 0xffff | (lo >> 16) & 0xffff0000 | (hi & 0xffffffff) << 32
+		return hi & (1 << 47) != 0 ? GS_XYZ3 : GS_XYZ2, xyz, true
 	case GS_FOG:
 		return GS_FOG, ((hi >> 36) & 0xff) << 56, true
 	case 0xe: // A+D
