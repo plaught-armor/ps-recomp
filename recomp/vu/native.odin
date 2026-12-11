@@ -1299,6 +1299,10 @@ add_near :: proc(a: ^native.Asm, done: native.Label) {add_body(a, false)}
 // ps2_add's code, for the rounding rz says.
 @(private = "file")
 add_body :: proc(a: ^native.Asm, rz: bool) {
+	if rz {
+		add_cut_rz(a)
+		return
+	}
 	// The exponent fields in place (V2 of V0, V3 of V1), and where V1's
 	// field is the larger (V4). big in V0, small in V1: swapped there. By
 	// field, not by magnitude as ps2/vu ps2_add, with the same cut: where
@@ -1357,6 +1361,50 @@ add_body :: proc(a: ^native.Asm, rz: bool) {
 	native.vec_op(a, .Andn, .V3, .V2)
 	native.vec_op(a, .Add32, .V1, .V3)
 	native.vec_copy(a, .V0, .V1)
+}
+
+// ps2_add in round toward zero, 24 ops: each operand cut where its exponent
+// field is the smaller, then addps. The cut of x, under RZ: |x| + C - C,
+// C the f32 of the other operand's field (2^E with no mantissa), then x's
+// sign put back. Where x's field is below C's, |x| < C, so |x| + C stays in
+// C's binade and rounds toward zero to a multiple of C's last mantissa bit,
+// big's: the bits below it go (all of them where the fields differ by more
+// than 23: then the sum is C, and x is cut to its sign); taking C back off
+// is exact (Sterbenz). x64 only (round_zero): the vec_op_field temps are
+// live registers, which only arm64 and wasm would load through. Where x's field is not the smaller C is 0 and x stays, -0
+// too (the cut is of |x|, the sign put back after). An infinite V0 (a
+// product) makes V1's C FMAX (minps): |x| + FMAX rounds to a multiple of
+// 2^104 or saturates, and inf + the cut V1 is inf as before. The cut sum
+// is ps2/vu ps2_add's, as add_body's int cut (tests/vu_native ADD_CUT).
+@(private = "file")
+add_cut_rz :: proc(a: ^native.Asm) {
+	// V2 = V0's field, V3 = V1's; V4 = V0's C (V1's field where larger)
+	native.vec_copy(a, .V2, .V0)
+	native.vec_op_field(a, .Andf, .V2, .V4, VU_EXP, K)
+	native.vec_copy(a, .V3, .V1)
+	native.vec_op_field(a, .Andf, .V3, .V4, VU_EXP, K)
+	native.vec_copy(a, .V4, .V3)
+	native.vec_op(a, .Gt32, .V4, .V2)
+	native.vec_op(a, .And, .V4, .V3)
+	// V2 = V1's C: V0's field where larger, FMAX at most
+	native.vec_op(a, .Gt32, .V2, .V3)
+	native.vec_op(a, .And, .V2, .V0)
+	native.vec_op_field(a, .Andf, .V2, .V3, VU_EXP, K)
+	native.vec_op_field(a, .Min32p, .V2, .V3, VU_MAX, K)
+	// V0 = sign | (|V0| + C - C), then V1 likewise
+	native.vec_copy(a, .V3, .V0)
+	native.vec_op_field(a, .Andf, .V3, .V1, VU_ABS, K)
+	native.vec_op(a, .Fadd, .V3, .V4)
+	native.vec_op(a, .Fsub, .V3, .V4)
+	native.vec_op_field(a, .Andf, .V0, .V4, VU_SIGN, K)
+	native.vec_op(a, .Or, .V0, .V3)
+	native.vec_copy(a, .V4, .V1)
+	native.vec_op_field(a, .Andf, .V4, .V3, VU_ABS, K)
+	native.vec_op(a, .Fadd, .V4, .V2)
+	native.vec_op(a, .Fsub, .V4, .V2)
+	native.vec_op_field(a, .Andf, .V1, .V3, VU_SIGN, K)
+	native.vec_op(a, .Or, .V1, .V4)
+	native.vec_op(a, .Fadd, .V0, .V1)
 }
 
 // ---------------------------------------------------------------- micro mode
