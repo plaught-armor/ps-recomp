@@ -866,9 +866,7 @@ clut_load :: proc(tex0: u64) #no_bounds_check {
 	// tiles while ctx_gen holds. Here: the copy named (a hit or a dispatch
 	// moves clut_off); in software, the entries.
 	if hw_on {
-		off, ok, exact := hw.clut_off, hw.clut_ok, hw.clut_exact
-		hw_clut(cpsm, cbp, cbw, cou, cov, csm2, n, base)
-		ctx_gen += u64(hw.clut_off != off || hw.clut_ok != ok || hw.clut_exact != exact)
+		ctx_gen += u64(hw_clut_moved(cpsm, cbp, cbw, cou, cov, csm2, n, base))
 		// The texture dump and pack (texdump.odin) note where the load read
 		// from, and fill clut from their copy of local memory only for a
 		// texture they hash: games load CLUTs thousands of times a frame.

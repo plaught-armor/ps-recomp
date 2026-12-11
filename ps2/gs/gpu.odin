@@ -1040,6 +1040,14 @@ Clut_Key :: struct {
 	csm2:                              bool,
 }
 
+// hw_clut, and whether the copy it names changed (a hit or a dispatch moves
+// clut_off): clut_load moves ctx_gen on it.
+hw_clut_moved :: proc(cpsm, cbp, cbw, cou, cov: u32, csm2: bool, n, base: u32) -> bool {
+	off, ok, exact := hw.clut_off, hw.clut_ok, hw.clut_exact
+	hw_clut(cpsm, cbp, cbw, cou, cov, csm2, n, base)
+	return hw.clut_off != off || hw.clut_ok != ok || hw.clut_exact != exact
+}
+
 // CLUT load: entries base..base+n from local memory, as `clut_load` reads
 // them, then the whole CLUT into the slot's ring for the primitives after.
 // n = 0 only brings the CLUT into a new slot.
@@ -1066,6 +1074,7 @@ Clut_Key :: struct {
 // most: a hit past that dispatches), so clut_cur ends as if every load ran:
 // each entry from the last load over it. hw_submit dispatches the ones left
 // at a slot's end, a save brings them in first and a restore drops them.
+// clut_load calls it through hw_clut_moved.
 @(private)
 hw_clut :: proc(cpsm, cbp, cbw, cou, cov: u32, csm2: bool, n, base: u32) {
 	hw_flush_upload()
