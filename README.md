@@ -25,7 +25,7 @@ Linux x86-64, no build: download the newest
 and run `./ps-recomp path/to/game.cue`. It needs glibc 2.34 or newer, SDL2
 and a Vulkan 1.3 driver.
 
-To build it yourself, you need Odin `dev-2026-10` or `dev-2026-12`, SDL2, Vulkan 1.3, and a disc image (`.cue`,
+To build it yourself, you need Odin `dev-2026-12` (`dev-2026-10` still builds), SDL2, Vulkan 1.3, and a disc image (`.cue`,
 `.iso` or `.bin`) made from a disc you own.
 
 ```sh
