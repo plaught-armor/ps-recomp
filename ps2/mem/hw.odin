@@ -32,6 +32,7 @@ hwregs: [0x10000]u8 // 0x10000000..0x1000ffff
 gsregs: [0x2000]u8 // 0x12000000..0x12001fff
 
 INTC_STAT :: u32(0x1000f000)
+D_STAT :: u32(0x1000e010)
 intc_stat, intc_mask: u32
 // Raised but not yet delivered to kernel handlers. Kept apart from
 // INTC_STAT, which only software clears: libraries poll it for VBLANK
