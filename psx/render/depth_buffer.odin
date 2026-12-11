@@ -79,6 +79,7 @@ z_walk_begin :: proc() -> u32 {
 		for &t in live_targets() {
 			slice.fill(t.zbuf, Z_EMPTY)
 		}
+		slice.fill(wide.t.zbuf, Z_EMPTY)
 	}
 	return (0xffff - z_walk) << 16
 }

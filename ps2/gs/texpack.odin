@@ -30,7 +30,9 @@
 // size is read from the PNG header before anything is decoded.
 package ps2_gs
 
+import "base:intrinsics"
 import "core:fmt"
+import "core:image"
 import "core:image/png"
 import "core:mem"
 import "core:os"
@@ -546,7 +548,12 @@ tpack_decode :: proc(data: []u8) -> (px: []u32, w, h: u32, ok: bool) {
 	if err != nil {return}
 	defer png.destroy(img)
 	if img.depth != 8 || img.channels != 4 || img.width <= 0 || img.height <= 0 {return}
-	b := img.pixels.buf[:]
+	// img.pixels: a [dynamic]u8 on Odin dev-2026-12, a bytes.Buffer before
+	when intrinsics.type_is_dynamic_array(type_of(image.Image{}.pixels)) {
+		b := img.pixels[:]
+	} else {
+		b := img.pixels.buf[:]
+	}
 	if len(b) != img.width * img.height * 4 {return}
 	px = make([]u32, img.width * img.height)
 	copy(slice.to_bytes(px), b)

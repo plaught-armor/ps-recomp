@@ -112,6 +112,7 @@ picture_walk_begin :: proc() {
 			for &t in live_targets() {
 				slice.zero(t.walk)
 			}
+			slice.zero(wide.t.walk)
 			depth_walk.now = 1
 		}
 	}
@@ -145,6 +146,7 @@ lay_picture :: proc(p: ^Lay, door: u8, outside: Maybe(u8) = nil) {
 	for &t in drawn_targets() {
 		picture_lay(&t, p, door, outside)
 	}
+	wide_lay(p, door, outside)
 }
 
 // Lay picture p over target t's pixels its door back drew, and a cover also

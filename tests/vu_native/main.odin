@@ -1426,5 +1426,9 @@ clobber :: proc() {
 			clobber_code = transmute(proc "c" ())raw_data(page)
 		}
 		clobber_code()
+	} else {
+		// The import is for the branch above; -vet counts it unused on the
+		// other targets.
+		_ = virtual.protect
 	}
 }

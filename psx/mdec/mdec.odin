@@ -218,8 +218,16 @@ mdec_block :: proc(rd: ^Mdec_Reader, blk: ^[64]i32, qt: ^[64]u8) -> bool {
 	return true
 }
 
+// Every index here is within its 64 by construction. With the checks on,
+// each of a block's 1024 products called the bounds check twice, and a movie
+// spent most of its time there.
 @(private)
-mdec_idct :: proc(blk: ^[64]i32) {
+mdec_idct :: proc(blk: ^[64]i32) #no_bounds_check {
+	// The scale table's terms, worked out once a block, not once a product.
+	c: [64]i32
+	for &t, i in c {
+		t = i32(mdec.scale[i]) / 8
+	}
 	tmp: [64]i32
 	src, dst := blk, &tmp
 	for _ in 0 ..< 2 {
@@ -227,7 +235,7 @@ mdec_idct :: proc(blk: ^[64]i32) {
 			for y in 0 ..< 8 {
 				sum: i32 = 0
 				for z in 0 ..< 8 {
-					sum += src[y + z * 8] * (i32(mdec.scale[x + z * 8]) / 8)
+					sum += src[y + z * 8] * c[x + z * 8]
 				}
 				dst[x + y * 8] = (sum + 0xfff) >> 13
 			}
@@ -277,8 +285,9 @@ mdec_color_block :: proc(rd: ^Mdec_Reader, depth: u32) -> bool {
 	return true
 }
 
+// xx and yy are 0 or 8 (mdec_color_block), which keeps every index in range.
 @(private)
-mdec_yuv :: proc(rgb: ^[256][3]u8, cr, cb, yb: ^[64]i32, xx, yy: int) {
+mdec_yuv :: proc(rgb: ^[256][3]u8, cr, cb, yb: ^[64]i32, xx, yy: int) #no_bounds_check {
 	unsigned := mdec.cmd & (1 << 26) == 0
 	for y in 0 ..< 8 {
 		for x in 0 ..< 8 {
@@ -351,4 +360,9 @@ mdec_mono_block :: proc(rd: ^Mdec_Reader, depth: u32) -> bool {
 // must play in real time.
 movie_playing :: proc() -> bool {
 	return mdec.last_decode != 0 && cpu.presents - mdec.last_decode < MOVIE_GRACE
+}
+
+// The present at which the last movie frame began to decode; 0 before any.
+decoded_at :: proc() -> u64 {
+	return mdec.last_decode
 }

@@ -134,6 +134,32 @@ register_overlay_funcs :: proc(entries: []Ovl_Entry) {
 // for the PS1 camera.
 host_camera: bool
 
+// Columns a wide picture adds on each side of the console's 320
+// (render.wide_set), 0 while the picture is the console's. A game's screen
+// tests miss what shows only there; they ask host_wide_shows as well.
+host_wide: u32
+
+// Whether a corner of a quad, as projected (x low, y high), lies on the wide
+// picture's screen, with the 16 pixels a game's tests allow round the
+// console's; false while the picture is the console's.
+host_wide_shows :: proc "contextless" (corners: [4]u32) -> bool {
+	if host_wide == 0 {
+		return false
+	}
+	for s in corners {
+		if u16(s) + u16(16 + host_wide) < u16(352 + 2 * host_wide) && u16(s >> 16) + 16 < 272 {
+			return true
+		}
+	}
+	return false
+}
+
+// host_wide_shows for the four corner words at `at`: the form a recompiled
+// patch point can name as its condition.
+host_wide_shows_at :: proc(at: u32) -> bool {
+	return host_wide != 0 && host_wide_shows({r32(at), r32(at + 4), r32(at + 8), r32(at + 12)})
+}
+
 // Average R3000A cost per instruction including memory stalls, what the
 // interpreter charges; matches the recompiler's cycles_per_insn option.
 CYCLES_PER_INSN :: 2

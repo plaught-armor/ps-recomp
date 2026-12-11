@@ -48,6 +48,9 @@ dma_gpu :: proc(c: ^io.Dma_Channel) {
 	case 2:
 		// Linked list: walk packets from MADR.
 		a := c.madr & 0x1ffffc
+		// The last walk's batch, drawn while the game ran on (raster_fly),
+		// is done before this walk sets the state its draws read.
+		render.raster_wait()
 		render.see_begin()
 		defer render.see_end()
 		render.gpu_big_triangles = render.see.active

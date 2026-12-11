@@ -153,6 +153,11 @@ mouse_wheel :: proc(ev: sdl.MouseWheelEvent) {
 
 @(private)
 mouse_button :: proc(ev: sdl.MouseButtonEvent) {
+	// The mouse is the touch pad's finger (touch_filter): its presses are
+	// taps there, not the mouse's own bindings.
+	if touch_from_mouse {
+		return
+	}
 	// SDL numbers the buttons 1..5 in Mouse_Source order.
 	if ev.button < 1 || ev.button > u8(Mouse_Source.X2) + 1 {
 		return
@@ -207,8 +212,10 @@ mouse_motion :: proc(ev: sdl.MouseMotionEvent) {
 	if !mouse.focused || gpu.display.w <= 0 || gpu.display.h <= 0 || cpu.presents <= replay_end {
 		return
 	}
-	// Events come in the 640x480 logical canvas, which holds the display area.
-	mouse.pointer = {f32(ev.x) * f32(gpu.display.w) / WINDOW_W, f32(ev.y) * f32(gpu.display.h) / WINDOW_H}
+	// Events come in the logical canvas, whose 4:3 middle holds the display
+	// area.
+	x := ev.x - canvas_4x3().x
+	mouse.pointer = {f32(x) * f32(gpu.display.w) / WINDOW_W, f32(ev.y) * f32(gpu.display.h) / WINDOW_H}
 	mouse.pointed = true
 }
 
@@ -235,6 +242,15 @@ mouse_drag_take :: proc() -> [2]f32 {
 	mouse.drag = 0
 	record_drag(d)
 	return d
+}
+
+// Add to the drag, as a right-button drag does: a finger drawn across the
+// picture (touch.odin).
+@(private)
+mouse_drag_add :: proc(pixels: [2]f32) {
+	if mouse_drag {
+		mouse.drag += pixels
+	}
 }
 
 // Release the drag capture, e.g. when the game pauses.
@@ -297,17 +313,18 @@ Scripted_Point :: struct {
 	pos: [2]f32,
 }
 
+// "<present>:<x>/<y>,..." in display pixels, for the setting `name`.
 @(private)
-parse_point_script :: proc(spec: string) {
+parse_point_script :: proc(spec, name: string, out: ^[dynamic]Scripted_Point) {
 	for item in strings.split(spec, ",", context.temp_allocator) {
 		at_text, _, pos_text := strings.partition(item, ":")
 		at, at_ok := strconv.parse_u64(at_text)
 		pos, pos_ok := parse_drag_pixels(pos_text)
 		if !at_ok || !pos_ok || !strings.contains(pos_text, "/") {
-			fmt.eprintln(core.ENV_PREFIX + "POINT: bad entry", item)
+			fmt.eprintf("%s%s: bad entry %s\n", core.ENV_PREFIX, name, item)
 			continue
 		}
-		append(&host.point_script, Scripted_Point{at = at, pos = pos})
+		append(out, Scripted_Point{at = at, pos = pos})
 	}
 }
 

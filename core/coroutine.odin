@@ -31,6 +31,27 @@ when !(ODIN_ARCH == .amd64 && (ODIN_OS == .Linux || ODIN_OS == .Windows || ODIN_
 // Host stack of a coroutine, reserved whole and committed as it is used.
 CO_STACK :: 8 << 20
 
+// Whether on_host_stack leaves a coroutine's stack: on Android, whose runtime
+// knows only the thread's own. -define:HOST_STACK=true tries it elsewhere.
+HOST_STACK :: #config(HOST_STACK, ODIN_PLATFORM_SUBTARGET == .Android)
+
+// Run job where the host's runtime may be called into. On Android a call into
+// Java from a coroutine's stack reads as a stack overflow and aborts the app,
+// and SDL makes such calls from under its hints, renderer, events and
+// controllers. So from a coroutine the main thread is switched to, runs job,
+// and switches back: job must not switch coroutines itself. Elsewhere job
+// just runs.
+on_host_stack :: proc(job: proc(data: rawptr), data: rawptr = nil) {
+	when HOST_STACK && !FLAT {
+		if co_current != &co_main_thread {
+			co_errand = {job, data, co_current}
+			co_switch(&co_main_thread)
+			return
+		}
+	}
+	job(data)
+}
+
 Co_Context :: struct {
 	sp:    rawptr, // saved stack pointer while suspended
 	stack: rawptr, // lowest address; the stack is CO_STACK bytes
@@ -112,6 +133,30 @@ when !FLAT {
 		}
 		co_current = to
 		co_swap(from, to)
+		when HOST_STACK {co_errands()}
+	}
+
+	// A job a coroutine left for the main thread's stack (on_host_stack), and
+	// the coroutine to go back to.
+	@(private)
+	co_errand: struct {
+		job:  proc(data: rawptr),
+		data: rawptr,
+		from: ^Coroutine,
+	}
+
+	// The main thread, resumed for an errand: run it and hand the thread
+	// straight back, so the switch the main thread is suspended in returns
+	// only when it is really its turn.
+	@(private)
+	co_errands :: proc() {
+		for co_errand.job != nil && co_current == &co_main_thread {
+			errand := co_errand
+			co_errand = {}
+			errand.job(errand.data)
+			co_current = errand.from
+			co_swap(&co_main_thread, errand.from)
+		}
 	}
 
 	// Discard a coroutine that is not running, with its stack.

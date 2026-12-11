@@ -284,8 +284,13 @@ irq_raise :: proc(i: Irq) {
 	}
 }
 
+// Take a pending interrupt, if the mask and the CPU allow one. None inside a
+// frozen-time pass: one pending at its save (a present's vblank) would run the
+// game's handler in the pass as soon as the drawing turns interrupts back on,
+// as libgpu's send does, and whatever the handler draws would go into the
+// pass's picture. The restore leaves it pending, for after the pass.
 irq_check :: proc() {
-	if irq_regs.stat & irq_regs.mask == 0 || irq_regs.in_handler {
+	if events_frozen || irq_regs.stat & irq_regs.mask == 0 || irq_regs.in_handler {
 		return
 	}
 	if cpu.cop0.sr & 0x401 != 0x401 {

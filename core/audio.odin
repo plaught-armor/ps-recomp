@@ -199,16 +199,20 @@ audio_apply :: proc(latency_ms: int) {
 	if !audio.ok {
 		return
 	}
-	if audio.dev != 0 {
-		sdl.CloseAudioDevice(audio.dev)
-	}
 	want := sdl.AudioSpec {
 		freq     = i32(audio.rate),
 		format   = sdl.AUDIO_S16LSB,
 		channels = 2,
 		samples  = u16(samples),
 	}
-	audio.dev = sdl.OpenAudioDevice(nil, false, &want, nil, {})
+	// Opening and closing a device call into Java on Android, and the game's
+	// own menu applies the latency from a game thread.
+	on_host_stack(proc(data: rawptr) {
+			if audio.dev != 0 {
+				sdl.CloseAudioDevice(audio.dev)
+			}
+			audio.dev = sdl.OpenAudioDevice(nil, false, (^sdl.AudioSpec)(data), nil, {})
+		}, &want)
 	if audio.dev == 0 {
 		fmt.eprintln("audio disabled: SDL_OpenAudioDevice:", sdl.GetError())
 		return
@@ -331,7 +335,7 @@ audio_queue :: proc(frames: [][2]i16) {
 	bytes := len(frames) * size_of([2]i16)
 	if sdl.QueueAudio(audio.dev, raw_data(frames), u32(bytes)) != 0 {
 		fmt.eprintln("audio disabled: SDL_QueueAudio:", sdl.GetError())
-		sdl.CloseAudioDevice(audio.dev)
+		on_host_stack(proc(_: rawptr) {sdl.CloseAudioDevice(audio.dev)})
 		audio.dev = 0
 	}
 }

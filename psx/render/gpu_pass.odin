@@ -13,6 +13,8 @@ Pass :: struct {
 	hi:         []u32,
 	hi_tiles:   u128,
 	hi_swapped: bool,
+	// The wide buffers as they were (wide_pass_save).
+	wide:       [dynamic]u8,
 	depths:     Depth_Undo,
 	// The pass this one runs inside, nil for one saved from the running
 	// machine.

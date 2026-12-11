@@ -16,6 +16,7 @@ PR_SET_PDEATHSIG :: 1
 // false when the fork failed. Inside a frozen-time pass the child ends the
 // pass too; it has no hi-res target, so it never reads the pass's saved
 // picture (on Vulkan, a mapping it shares with the parent).
+when ODIN_PLATFORM_SUBTARGET != .Android {
 preload_fork :: proc() -> (pid: i32, ok: bool) {
 	render.raster_sync()
 	// The child mixes on its own thread alone, from where the parent's mix
@@ -71,4 +72,5 @@ preload_kill :: proc(pid: i32) {
 preload_shared :: proc(size: int) -> rawptr {
 	p, err := linux.mmap(0, uint(size), {.READ, .WRITE}, {.SHARED, .ANONYMOUS})
 	return err == .NONE ? p : nil
+}
 }
