@@ -547,6 +547,19 @@ print_stats :: proc() {
 	haz0 = gs.band_stats
 	xfer0 = gs.xfer_stats
 	fault0, patch0 = core.fastmem_faults, core.fastmem_patched
+	{
+		@(static) d0: [len(mem.dbg133)]u64
+		w: [len(mem.dbg133)]u64
+		for v, i in mem.dbg133 {w[i] = v - d0[i]}
+		d0 = mem.dbg133
+		fmt.eprintfln("DBG133 frame %d wr %v sq %v sd %v unal %v  arms %d skips %d giveups %d armed-stores %d", frame, w[0:6], w[6:12], w[12:18], w[18:24], w[24], w[25], w[27], w[28])
+		for ad, n in mem.dbg133_hw {
+			if n > 3000 {fmt.eprintfln("DBG133 hw %08x %d", ad, n)}
+		}
+		for site, s in mem.dbg133_site {
+			if s[0] > 50 {fmt.eprintfln("DBG133 site %08x arms %d skips %d stores %d", site, s[0], s[1], s[2])}
+		}
+	}
 	t0, cyc0, idle0, spin0, tsc0, prof0 = now, cpu.state.cycles, kernel.idle_cycles, cpu.spin_cycles, tsc, cpu.prof
 	top0, pace0, rb0 = cpu.prof_top, stats_pace, rb
 	audio_total0, audio_samples0 = audio_speed_total, audio_speed_samples

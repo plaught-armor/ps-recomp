@@ -104,11 +104,11 @@ rd16s :: proc(a: u32) -> u32 {return u32(i32(i16(mem.rd16(a))))}
 @(private = "file")
 rd32 :: proc(a: u32) -> u32 {return mem.rd32(a)}
 @(private = "file")
-wr8 :: proc(a, v: u32) {mem.wr8(a, u8(v))}
+wr8 :: proc(a, v: u32) {mem.dbg133_why(a, 0); mem.wr8(a, u8(v))}
 @(private = "file")
-wr16 :: proc(a, v: u32) {mem.wr16(a, u16(v))}
+wr16 :: proc(a, v: u32) {mem.dbg133_why(a, 0); mem.wr16(a, u16(v))}
 @(private = "file")
-wr32 :: proc(a, v: u32) {mem.wr32(a, v)}
+wr32 :: proc(a, v: u32) {mem.dbg133_why(a, 0); mem.wr32(a, v)}
 
 // Host pointer for a plain RAM or scratchpad address, else nil: the fast
 // path of recompiled code (recomp/r5900/gen.odin FAST_HELPERS fast), as a
@@ -140,6 +140,7 @@ ld :: proc(a, n: u32) {
 }
 @(private = "file")
 sd :: proc(a, n: u32) {
+	mem.dbg133_why(a, 2)
 	if p := fast_store(a); p != nil {
 		intrinsics.unaligned_store((^u64)(p), cpu.reg(&cpu.state.r, n).d[0])
 	} else {
@@ -154,6 +155,7 @@ lq :: proc(a, n: u32) {
 @(private = "file")
 sq :: proc(a, n: u32) {
 	v := n == 0 ? 0 : cpu.reg(&cpu.state.r, n).q
+	mem.dbg133_why(a, 1)
 	if p := fast_store(a &~ 15); p != nil {
 		intrinsics.unaligned_store((^u128)(p), v)
 	} else {
@@ -168,6 +170,7 @@ lqc2 :: proc(a, n: u32) {
 @(private = "file")
 sqc2 :: proc(a, n: u32) {
 	v := vu.vu0.vf[n].q
+	mem.dbg133_why(a, 1)
 	if p := fast_store(a &~ 15); p != nil {
 		intrinsics.unaligned_store((^u128)(p), v)
 	} else {
@@ -186,13 +189,13 @@ ldl :: proc(a, n: u32) {cpu.reg(&cpu.state.r, n).d[0] = mem.LDL(a, cpu.reg(&cpu.
 @(private = "file")
 ldr :: proc(a, n: u32) {cpu.reg(&cpu.state.r, n).d[0] = mem.LDR(a, cpu.reg(&cpu.state.r, n).d[0])}
 @(private = "file")
-swl :: proc(a, n: u32) {mem.SWL(a, cpu.reg(&cpu.state.r, n).d[0])}
+swl :: proc(a, n: u32) {mem.dbg133_why(a, 3); mem.SWL(a, cpu.reg(&cpu.state.r, n).d[0])}
 @(private = "file")
-swr :: proc(a, n: u32) {mem.SWR(a, cpu.reg(&cpu.state.r, n).d[0])}
+swr :: proc(a, n: u32) {mem.dbg133_why(a, 3); mem.SWR(a, cpu.reg(&cpu.state.r, n).d[0])}
 @(private = "file")
-sdl :: proc(a, n: u32) {mem.SDL(a, cpu.reg(&cpu.state.r, n).d[0])}
+sdl :: proc(a, n: u32) {mem.dbg133_why(a, 3); mem.SDL(a, cpu.reg(&cpu.state.r, n).d[0])}
 @(private = "file")
-sdr :: proc(a, n: u32) {mem.SDR(a, cpu.reg(&cpu.state.r, n).d[0])}
+sdr :: proc(a, n: u32) {mem.dbg133_why(a, 3); mem.SDR(a, cpu.reg(&cpu.state.r, n).d[0])}
 
 // exec for an instruction the recompiler decoded, which passes its op; the
 // fields come straight from the word, without decoding it again.

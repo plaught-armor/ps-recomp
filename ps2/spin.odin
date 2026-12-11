@@ -119,6 +119,7 @@ spin_probe :: proc(site: u32) {
 			return
 		}
 		spin_disarm()
+		if !own {mem.dbg133[27] += 1}
 		dirty := cpu.spin_dirty
 		same :=
 			own &&
@@ -134,6 +135,8 @@ spin_probe :: proc(site: u32) {
 			// Every pass skipped ends at or before now + n*d <= next - 1,
 			// below next_event; see the top of the file.
 			n := (next - 1 - now) / d
+			mem.dbg133[25] += 1
+			if s, ok := &mem.dbg133_site[spin.site]; ok {s[1] += 1}
 			cpu.state.cycles = now + n * d
 			cpu.spin_cycles += n * d
 			if rotated {kernel.spin_threads_skip(n, d)}
@@ -158,6 +161,13 @@ spin_probe :: proc(site: u32) {
 	spin.site, spin.cycles, spin.passed, spin.thread, spin.depth = site, cpu.state.cycles, 0, kernel.current_id(), cpu.wasm_depth
 	spin.cpu, spin.vu0 = cpu.state, vu.vu0
 	cpu.spin_dirty = 0
+	mem.dbg133[24] += 1
+	mem.dbg133_site_cur = site
+	{
+		s := mem.dbg133_site[site]
+		s[0] += 1
+		mem.dbg133_site[site] = s
+	}
 	mem.spin_armed = true
 	mem.watch_on, mem.fast_lim = 1, 0
 	spin_tick = 1

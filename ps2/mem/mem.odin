@@ -38,6 +38,35 @@ watch_on: u8 // 1 while watch_len is not 0: the one byte native code tests
 // all come here.
 spin_armed: bool
 
+// DBG133 probe: native slow stores by helper (0 wr8/16/32, 1 sq/sqc2, 2 sd,
+// 3 unaligned) x reason (0 spin armed, 1 watch, 2 code page, 3 spr, 4 hw/vu,
+// 5 other); then spin arms, skips, compare fails, foreign give-ups, stores
+// while armed. Per site: arms, skips, stores.
+dbg133: [24 + 5]u64
+dbg133_site: map[u32][3]u64
+dbg133_site_cur: u32
+dbg133_hw: map[u32]u64
+dbg133_why :: proc(a: u32, k: int) {
+	r := 5
+	if spin_armed {
+		r = 0
+	} else if watch_len != 0 {
+		r = 1
+	} else {
+		switch a >> 28 {
+		case 0x0, 0x2, 0x3, 0x8, 0xa:
+			p := a & 0x0fffffff
+			if p < RAM_SIZE && code_pages[p >> CODE_PAGE_SHIFT] != 0 {r = 2}
+		case 0x7:
+			r = 3
+		case 0x1, 0xb:
+			r = a >> 24 == 0x10 ? 4 : 5
+		}
+	}
+	dbg133[k * 6 + r] += 1
+	if r == 4 || r == 5 {dbg133_hw[a] += 1}
+}
+
 // Code pages: a byte per 4 KiB page of RAM, set (armed) while learned code
 // whose words were compared against RAM lies in it (ps2/learned.odin). A
 // write to an armed page clears it and moves code_writes, so a function
@@ -212,6 +241,8 @@ wr128 :: proc(addr: u32, v: u128) #no_bounds_check {
 // that changes memory, or reaches a register, is a side effect.
 @(private)
 spin_store :: proc(a: u32, v: u128, n: int) {
+	dbg133[28] += 1
+	if s, ok := &dbg133_site[dbg133_site_cur]; ok {s[2] += 1}
 	p := ([^]u8)(slow_addr(a))
 	if p == nil {
 		cpu.spin_dirty |= cpu.SPIN_SIDE
