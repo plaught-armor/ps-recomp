@@ -150,11 +150,26 @@ if [ -n "$odin" ]; then
 		exit 1
 	}
 	odin_ir speed -use-single-module
+	# The single module's file: ".ll" from dev-2026-10, "<package>.ll"
+	# from dev-2026-12.
+	ll=""
+	for f in "$obj"/speed/.ll "$obj"/speed/*.ll; do
+		[ -f "$f" ] || continue
+		[ -z "$ll" ] || {
+			echo "mods/build.sh: odin wrote more than one IR file in $obj/speed" >&2
+			exit 1
+		}
+		ll=$f
+	done
+	[ -f "$ll" ] || {
+		echo "mods/build.sh: odin wrote no IR file in $obj/speed" >&2
+		exit 1
+	}
 	sed -e 's/^target datalayout = .*/target datalayout = "e-m:m-p:32:32-i8:8:32-i16:16:32-i64:64-n32-S64"/' \
 		-e 's/^target triple = .*/target triple = "mipsel-unknown-none-elf"/' \
 		-e 's/"target-cpu"="[^"]*"//g' -e 's/"target-features"="[^"]*"//g' \
 		-e '/^@[^ ]* = private unnamed_addr constant \[/s/, section "[^"]*"//' \
-		"$obj/speed/.ll" >"$obj/mod.ll"
+		"$ll" >"$obj/mod.ll"
 	llc -O2 -mtriple=mipsel-unknown-none-elf -mcpu=mips1 -mattr=+soft-float,+noabicalls \
 		-relocation-model=static -mips-ssection-threshold=0 -function-sections -data-sections \
 		-filetype=obj "$obj/mod.ll" -o "$obj/odin.o"
