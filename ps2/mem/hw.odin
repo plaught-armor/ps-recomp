@@ -86,6 +86,12 @@ dma_finish :: proc(ch: u32) {
 	if !cpu.in_interrupt {cpu.state.next_event = cpu.state.cycles}
 }
 
+// PS_DMA_TIMED=1 (set by dma.dma_timed_init): the EE cycle the next end of
+// a transfer that has already run falls at, max(u64) for none, and the
+// ends due by now. nil when off.
+dma_next_hook: proc() -> u64
+dma_events_hook: proc(now: u64)
+
 // T_MODE bits.
 T_ZRET :: 0x40 // the count goes back to 0 when it reaches T_COMP
 T_CUE :: 0x80

@@ -34,6 +34,14 @@ Vif :: struct {
 	// (vif_direct_rest): the words it still owes and its code.
 	direct_left: int,
 	direct_code: u32,
+	// PS_DMA_TIMED=1 (ps2/dma vif_end), the DMA chain feeding this VIF: the
+	// EE cycle it started at, the bytes the VIF has taken from it, VU1's
+	// cycle count (Vu.cycle) at its start, and the EE cycle its end is due
+	// at once its walk has ended (0 for none).
+	dma_t0:      u64,
+	dma_fed:     u64,
+	dma_due:     u64,
+	dma_vu:      u32,
 }
 
 // The VIFs' registers, VIF1's 0x400 after VIF0's.

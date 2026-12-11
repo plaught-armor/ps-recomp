@@ -113,7 +113,16 @@ hw_write :: proc(addr: u32, v: u64, size: int) {
 		if o &~ 3 == 0x3010 {gif.gif_mask_changed()} // GIF_MODE.M3R
 		if chcr >= 0 {
 			p := (^u32)(&mem.hwregs[mem.DMA_BASE[chcr]])
-			if old & 0x100 != 0 {
+			start := o == mem.DMA_BASE[chcr] && w & 0x100 != 0
+			if start && old & 0x100 != 0 && chcr == mem.DMA_VIF1 && vu.vifs[1].dma_due != 0 {
+				// PS_DMA_TIMED: a start written while the chain's walk has
+				// ended and only its modelled end is due. The model ran
+				// long (on the console that chain had ended), so it ends
+				// now and the new chain starts.
+				dma.dma_timed_cut()
+				p^ |= 0x100
+				dma_start(u32(chcr))
+			} else if old & 0x100 != 0 {
 				// While a channel runs (STR=1), a CHCR write changes only STR:
 				// MOD, ASP, TTE, TIE, DIR and TAG keep their values, so a
 				// suspend-and-restart (libmpeg StopDMA/RestartDMA) resumes
@@ -121,7 +130,7 @@ hw_write :: proc(addr: u32, v: u64, size: int) {
 				// channel. Narrow writes follow the same rule on the bytes
 				// they touch. Source: PCSX2 pcsx2/Dmac.cpp, DmaExec.
 				p^ = (old &~ 0x100) | (p^ & 0x100)
-			} else if o == mem.DMA_BASE[chcr] && w & 0x100 != 0 {
+			} else if start {
 				// A write to a stopped channel's CHCR with STR set starts it.
 				dma_start(u32(chcr))
 			}
