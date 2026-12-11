@@ -28,6 +28,9 @@ hw_read :: proc(addr: u32, size: int) -> u64 {
 		case 0xb000, 0xb020, 0xb400, 0xb420: // fromIPU/toIPU CHCR, QWC
 			ipu.ipu_pump()
 		case 0xe010:
+			// A side effect to the spin probe only when the pump has work
+			// (mem.spin_clean_read).
+			if !ipu.ipu_idle() {cpu.spin_dirty |= cpu.SPIN_SIDE}
 			ipu.ipu_pump()
 			return u64(mem.dmac_stat)
 		case 0x3020: // GIF_STAT

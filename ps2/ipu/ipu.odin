@@ -252,6 +252,12 @@ ipu_cmd_write :: proc(v: u32) {
 	ipu_pump()
 }
 
+// ipu_pump would change nothing: no command running, and neither IPU DMA
+// channel started (the drain and the refill both need theirs).
+ipu_idle :: proc() -> bool {
+	return !ipu.busy && mem.dma_reg(mem.DMA_FROM_IPU, 0)^ & 0x100 == 0 && mem.dma_reg(mem.DMA_TO_IPU, 0)^ & 0x100 == 0
+}
+
 // Run the IPU until it blocks or finishes, moving FIFO data to and from DMA.
 ipu_pump :: proc() {
 	ipu_ch3_drain()

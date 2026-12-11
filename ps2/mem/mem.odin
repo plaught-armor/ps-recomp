@@ -150,11 +150,23 @@ load :: #force_inline proc(a: u32, $T: typeid) -> T #no_bounds_check {
 	if p := slow_addr(a); p != nil {
 		return intrinsics.unaligned_load((^T)(p))
 	}
-	// A register read is a side effect to the spin probe, but INTC_STAT's:
-	// reading it changes nothing, the value read lands in the state the
-	// probe compares, and only run_events and hw_write change it.
-	if (a & 0x1fffffff) &~ 3 != INTC_STAT {cpu.spin_dirty |= cpu.SPIN_SIDE}
+	if !spin_clean_read(a) {cpu.spin_dirty |= cpu.SPIN_SIDE}
 	return T(hw_read(a, size_of(T)))
+}
+
+// A register read is a side effect to the spin probe, but these: reading
+// one changes nothing, the value read lands in the state the probe
+// compares, and only an event (run_events) or an EE write changes it.
+// INTC_STAT; the CHCR of each DMA channel but the IPU's two, whose read
+// pumps the IPU; and D_STAT, whose read pumps the IPU too, so hw_read
+// marks that read itself when the pump has work.
+@(private)
+spin_clean_read :: #force_inline proc(a: u32) -> bool {
+	switch (a & 0x1fffffff) &~ 3 {
+	case INTC_STAT, D_STAT, 0x10008000, 0x10009000, 0x1000a000, 0x1000c000, 0x1000c400, 0x1000c800, 0x1000d000, 0x1000d400:
+		return true
+	}
+	return false
 }
 
 @(private)
