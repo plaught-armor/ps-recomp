@@ -130,6 +130,50 @@ spin_probe :: proc(site: u32) {
 		skip := same && dirty &~ cpu.SPIN_ROTATE == 0 && d > 0 && now < next && !cpu.in_interrupt && next != max(u64)
 		if skip && rotated {skip = kernel.spin_threads_same()}
 		if skip {skip = cpu.wasm_depth == spin.depth && kernel.spin_flat_same()}
+		if vu.touch_on {
+			w := vu.vifs[1].dma_due != 0 ? 1 : 0
+			why: vu.Spin_Why = .Other
+			switch {
+			case skip: why = .Skip
+			case !own: why = .Foreign
+			case dirty & cpu.SPIN_SIDE != 0: why = .Side
+			case !same: why = .Not_Same
+			case dirty == cpu.SPIN_EVENT: why = .Event
+			case now >= next: why = .Past_Next
+			case rotated: why = .Rotate
+			}
+			vu.spin_why[w][why] += 1
+			if w == 1 && why == .Not_Same {
+				vu.hist_add(&vu.site_hist, spin.site)
+				a := ([^]u8)(&cpu.state.r)
+				b := ([^]u8)(&spin.cpu.r)
+				off := u32(0xffffffff)
+				for i in 0 ..< cpu.STATE_BYTES {
+					if a[i] != b[i] {
+						off = u32(i)
+						break
+					}
+				}
+				if off == 0xffffffff {
+					c := ([^]u8)(&vu.vu0)
+					e := ([^]u8)(&spin.vu0)
+					for i in 0 ..< VU_BYTES {
+						if c[i] != e[i] {
+							off = 0x10000 + u32(i)
+							break
+						}
+					}
+				}
+				vu.hist_add(&vu.diff_hist, off)
+				if spin.site >= 0x20 && spin.site + 0x20 < mem.RAM_SIZE && (vu.code_want == 0 || spin.site == vu.code_want) {
+					vu.code_site = spin.site
+					for i in 0 ..< len(vu.code_words) {
+						vu.code_words[i] = (^u32)(&mem.ram[spin.site - 0x20 + u32(i) * 4])^
+					}
+					vu.code_v0 = {spin.cpu.r.slot[2].d[0], cpu.state.r.slot[2].d[0]}
+				}
+			}
+		}
 		if skip {
 			// Every pass skipped ends at or before now + n*d <= next - 1,
 			// below next_event; see the top of the file.

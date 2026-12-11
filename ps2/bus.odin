@@ -13,8 +13,29 @@ import ipu "ipu"
 import mem "mem"
 import vu "vu"
 
+// Card 134 step 0 probe: the kind of main-thread touch a hw access in
+// 0x10000000.. or 0x12000000.. is, if any (vu.touch).
+touch_hw :: proc(a: u32, write: bool, w: u32) {
+	if !vu.touch_on || vu.vifs[1].dma_due == 0 {return}
+	vu.hist_add(&vu.addr_hist, a | (write ? 1 : 0))
+	if a >= 0x12000000 {
+		vu.touch(write ? .Gs_Write : .Gs_Read)
+		return
+	}
+	o := a & 0xffff
+	switch {
+	case o >= 0x3c00 && o < 0x3e00: vu.touch(.Vif1_Reg)
+	case o >= 0x3000 && o < 0x3100: vu.touch(.Gif_Reg)
+	case o >= 0x9000 && o < 0x9100:
+		if write || o &~ 3 != 0x9000 {vu.touch(.Dma1_Reg)}
+	case o &~ 3 == 0xa000 && write && w & 0x100 != 0: vu.touch(.Gif_Path3)
+	case o >= 0x5000 && o < 0x5010 && !write: vu.touch(.Gs_Read)
+	}
+}
+
 hw_read :: proc(addr: u32, size: int) -> u64 {
 	a := addr & 0x1fffffff
+	touch_hw(a, false, 0)
 	switch {
 	case a >= 0x10000000 && a < 0x10010000:
 		o := a & 0xffff
@@ -57,6 +78,7 @@ hw_read :: proc(addr: u32, size: int) -> u64 {
 
 hw_write :: proc(addr: u32, v: u64, size: int) {
 	a := addr & 0x1fffffff
+	touch_hw(a, true, u32(v))
 	switch {
 	case a >= 0x10000000 && a < 0x10010000:
 		o := a & 0xffff
@@ -205,8 +227,12 @@ fifo_write :: proc(a: u32, v: u128) {
 	b := ([^]u8)(&v)[:16]
 	switch (a >> 12) & 0xf {
 	case 4: vu.vif_feed(&vu.vifs[0], b)
-	case 5: vu.vif_feed(&vu.vifs[1], b)
-	case 6: gif.gif_feed(2, b)
+	case 5:
+		vu.touch(.Vif1_Fifo)
+		vu.vif_feed(&vu.vifs[1], b)
+	case 6:
+		vu.touch(.Gif_Path3)
+		gif.gif_feed(2, b)
 	case 7: ipu.ipu_fifo_write(v)
 	}
 }
