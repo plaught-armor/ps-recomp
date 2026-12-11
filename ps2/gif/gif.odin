@@ -325,13 +325,25 @@ gif_run :: proc(path: int, data: []u8) -> int {
 			p.regs = hi
 			p.reg = 0
 			p.open = lo & 0x8000 == 0
-			gs.state.q = 1 // reading a GIFtag initializes Q to 1.0
+			gs.gs_q_reset() // reading a GIFtag initializes Q to 1.0
 			if lo & (1 << 46) != 0 && p.flg == 0 {gs.gs_write(gs.GS_PRIM, (lo >> 47) & 0x7ff)}
 			if !gif_busy(p) {a.apath = 0}
 			continue
 		}
 		switch p.flg {
 		case 0: // PACKED
+			// With the GS thread the tag's qwords in this data go to it in one
+			// piece (gs_packed); nloop and reg step past them here.
+			{
+				nloop, reg, nreg := p.nloop, p.reg, p.nreg
+				cnt := min(int(nloop - 1) * int(nreg) + int(nreg - reg), n - i)
+				if gs.gs_packed(p.regs, nreg, reg, data[16 * i:][:16 * cnt]) {
+					k := reg + u32(cnt)
+					p.nloop, p.reg = nloop - k / nreg, k % nreg
+					i += cnt - 1
+					break
+				}
+			}
 			// The tag's data qwords run here with its state in locals, the
 			// register nibbles decoded once. gs_write reaches only the gs
 			// package and INTC's flags, never gif_paths or gif_arb, so the
@@ -396,31 +408,7 @@ gif_next_reg :: #force_inline proc(p: ^Gif_Path) {
 
 @(private)
 gif_packed :: proc(r: u8, lo, hi: u64) {
-	switch r {
-	case gs.GS_PRIM:
-		gs.gs_write(gs.GS_PRIM, lo & 0x7ff)
-	case gs.GS_RGBAQ:
-		q := u64(transmute(u32)gs.state.q)
-		gs.gs_write(gs.GS_RGBAQ, lo & 0xff | (lo >> 24) & 0xff00 | (hi & 0xff) << 16 | (hi >> 8) & 0xff000000 | q << 32)
-	case gs.GS_ST:
-		gs.state.q = transmute(f32)u32(hi)
-		gs.gs_write(gs.GS_ST, lo)
-	case gs.GS_UV:
-		gs.gs_write(gs.GS_UV, lo & 0x3fff | (lo >> 16) & 0x3fff0000)
-	case gs.GS_XYZF2:
-		v := lo & 0xffff | (lo >> 16) & 0xffff0000 | ((hi >> 4) & 0xffffff) << 32 | ((hi >> 36) & 0xff) << 56
-		gs.gs_write(hi & (1 << 47) != 0 ? gs.GS_XYZF3 : gs.GS_XYZF2, v)
-	case gs.GS_XYZ2:
-		v := lo & 0xffff | (lo >> 16) & 0xffff0000 | (hi & 0xffffffff) << 32
-		gs.gs_write(hi & (1 << 47) != 0 ? gs.GS_XYZ3 : gs.GS_XYZ2, v)
-	case gs.GS_FOG:
-		gs.gs_write(gs.GS_FOG, ((hi >> 36) & 0xff) << 56)
-	case 0xe: // A+D
-		gs.gs_write(u8(hi), lo)
-	case 0xf: // NOP
-	case:
-		gs.gs_write(r, lo)
-	}
+	if reg, v, ok := gs.gs_packed_decode(r, lo, hi); ok {gs.gs_write(reg, v)}
 }
 
 // Emulated state, saved and restored by snapshots (snap.odin).

@@ -2592,6 +2592,7 @@ main :: proc() {
 	kick_latch()
 	branch_delay()
 	park()
+	gif_bulk()
 	when core.FLAT {
 		vif_dma_snap(nil)
 	} else {
@@ -2599,4 +2600,86 @@ main :: proc() {
 		core.co_allocator = context.allocator
 		core.snap_run(core.co_create(vif_dma_snap, nil))
 	}
+}
+
+// A PACKED tag of 1700 loops of ST, RGBAQ and XYZ2 (5100 qwords, more than
+// one GS thread entry holds), pseudo-random data.
+@(private = "file")
+gif_long_packet :: proc() -> []u8 {
+	n := 1 + 3 * 1700
+	b := make([]u8, 16 * n, context.temp_allocator)
+	w := ([^]u64)(raw_data(b))
+	x := u64(0x2545f4914f6cdd1d)
+	for i in 1 ..< n {
+		x = x * 6364136223846793005 + 1442695040888963407
+		w[2 * i] = x
+		x = x * 6364136223846793005 + 1442695040888963407
+		w[2 * i + 1] = x
+	}
+	w[0], w[1] = 1700 | 1 << 15 | 3 << 60, 0x512
+	return b
+}
+
+// With the GS thread, PACKED data goes over whole and is decoded there
+// (gs_packed): the same GS writes as the in-thread decode, also cut at each
+// qword and past a thread entry's size, and the front still sees SIGNAL,
+// FINISH and LABEL written by A+D inside such data.
+@(private = "file")
+gif_bulk :: proc() {
+	gif_clear()
+	gs.state.write = gs_write_log
+	defer gs.state.write = nil
+	pkts := [2][]u8{gif_packed_packet(), gif_long_packet()}
+	want: [2][]Gs_Write
+	for pkt, k in pkts {
+		clear(&gs_writes)
+		gif.gif_feed(2, pkt)
+		want[k] = slice.clone(gs_writes[:], context.temp_allocator)
+	}
+	if !gs.gst_start() {fail("GIF bulk: cannot start the GS thread")}
+	check :: proc(what: string, cut: int, want: []Gs_Write) {
+		gs.gst_join(.Probe)
+		got := gs_writes[:]
+		for g, k in want {
+			if k >= len(got) || got[k] != g {fail("GIF bulk, %s cut at qword %d: GS write %d is %v, want %v (%d writes)", what, cut, k, k < len(got) ? got[k] : Gs_Write{}, g, len(got))}
+		}
+		if len(got) != len(want) {fail("GIF bulk, %s cut at qword %d: %d GS writes, want %d", what, cut, len(got), len(want))}
+	}
+	spans := gs.gst_stats.spans
+	for cut in 1 ..< 43 {
+		clear(&gs_writes)
+		gif.gif_feed(2, pkts[0][:16 * cut])
+		gif.gif_feed(2, pkts[0][16 * cut:])
+		check("PACKED packet", cut, want[0])
+	}
+	for cut in ([]int{1, 2, 4097, 4099}) {
+		clear(&gs_writes)
+		gif.gif_feed(2, pkts[1][:16 * cut])
+		gif.gif_feed(2, pkts[1][16 * cut:])
+		check("long PACKED tag", cut, want[1])
+	}
+	if gs.gst_stats.spans == spans {fail("GIF bulk: no PACKED data went to the GS thread whole")}
+
+	// RGBAQ, then A+D to SIGNAL, LABEL and FINISH, unread by the GS thread
+	// yet: the EE sees them when the feed returns.
+	gs.gst_join(.Probe)
+	mem.gs_csr, mem.gs_imr = 0, 0xff00
+	gs.state.siglbl = 0
+	sig := [5][4]u32 {
+		{4 | 1 << 15, 2 << 28, 0xe1, 0}, // nloop 4, EOP, nreg 2: RGBAQ, A+D
+		{1, 2, 3, 4},
+		{0x1234, 0xffff, u32(gs.GS_SIGNAL), 0},
+		{5, 6, 7, 8},
+		{0x5678, 0xffffffff, u32(gs.GS_LABEL), 0},
+	}
+	fin := [4][4]u32{{9, 10, 11, 12}, {0, 0, u32(gs.GS_FINISH), 0}, {13, 14, 15, 16}, {0, 0, 0x40, 0}}
+	gif.gif_feed(2, ([^]u8)(&sig)[:16 * len(sig)])
+	gif.gif_feed(2, ([^]u8)(&fin)[:16 * len(fin)])
+	if mem.gs_csr & 3 != 3 || gs.state.siglbl != 0x5678_00001234 {
+		fail("GIF bulk: A+D SIGNAL, LABEL and FINISH inside PACKED data gave CSR %x SIGLBLID %x, want 3 and 567800001234", mem.gs_csr, gs.state.siglbl)
+	}
+	gs.gst_join(.Probe)
+	mem.gs_csr, mem.gs_imr = 0, 0
+	gif_clear()
+	gs.gst_on = false // the tests after this one write the GS in-thread; the idle thread stays
 }

@@ -56,6 +56,13 @@ gs_write :: proc(reg: u8, v: u64) #no_bounds_check {
 	} else {
 		gs_write_back(reg, v)
 	}
+	gs_write_front(reg, v)
+}
+
+// The front end's half of gs_write: what the EE sees of SIGNAL, FINISH and
+// LABEL writes (SIGLBLID, CSR, the GS interrupt).
+@(private)
+gs_write_front :: #force_inline proc(reg: u8, v: u64) {
 	switch reg {
 	case GS_SIGNAL: // ID/IDMSK into SIGLBLID low word
 		m := v >> 32
@@ -66,6 +73,91 @@ gs_write :: proc(reg: u8, v: u64) #no_bounds_check {
 	case GS_LABEL:
 		m := (v >> 32) << 32
 		state.siglbl = (state.siglbl &~ m) | ((v << 32) & m)
+	}
+}
+
+// A PACKED qword's GS write for register nibble r: the register and value,
+// or ok false for a NOP. ST sets Q and RGBAQ takes it. An A+D address is
+// not range-checked here.
+gs_packed_decode :: #force_inline proc(r: u8, lo, hi: u64) -> (reg: u8, v: u64, ok: bool) {
+	switch r {
+	case GS_PRIM:
+		return GS_PRIM, lo & 0x7ff, true
+	case GS_RGBAQ:
+		q := u64(transmute(u32)state.q)
+		return GS_RGBAQ, lo & 0xff | (lo >> 24) & 0xff00 | (hi & 0xff) << 16 | (hi >> 8) & 0xff000000 | q << 32, true
+	case GS_ST:
+		state.q = transmute(f32)u32(hi)
+		return GS_ST, lo, true
+	case GS_UV:
+		return GS_UV, lo & 0x3fff | (lo >> 16) & 0x3fff0000, true
+	case GS_XYZF2:
+		v := lo & 0xffff | (lo >> 16) & 0xffff0000 | ((hi >> 4) & 0xffffff) << 32 | ((hi >> 36) & 0xff) << 56
+		return hi & (1 << 47) != 0 ? GS_XYZF3 : GS_XYZF2, v, true
+	case GS_XYZ2:
+		v := lo & 0xffff | (lo >> 16) & 0xffff0000 | (hi & 0xffffffff) << 32
+		return hi & (1 << 47) != 0 ? GS_XYZ3 : GS_XYZ2, v, true
+	case GS_FOG:
+		return GS_FOG, ((hi >> 36) & 0xff) << 56, true
+	case 0xe: // A+D
+		return u8(hi), lo, true
+	case 0xf: // NOP
+		return 0, 0, false
+	case:
+		return r, lo, true
+	}
+}
+
+// Whether PACKED data goes to the GS thread whole (gs_packed) and Q lives
+// there: not on wasm, not without the thread, and not under debug 3, whose
+// debug_write must see every register write.
+@(private)
+gs_bulk :: #force_inline proc() -> bool {
+	when ODIN_ARCH == .wasm32 {
+		return false
+	} else {
+		return gst_on && cpu.debug != 3
+	}
+}
+
+// A GIFtag sets Q to 1.0: on the GS thread when it owns Q (gs_bulk).
+gs_q_reset :: proc() {
+	when ODIN_ARCH != .wasm32 {
+		if gs_bulk() {
+			gst_q_reset()
+			return
+		}
+	}
+	state.q = 1
+}
+
+// A PACKED tag's qwords in data, the first for nibble reg of the nreg in
+// regs (a GIFtag's REGS; nreg 1-16), handed to the GS thread to decode.
+// The front runs what the EE sees of them here: an A+D write to SIGNAL,
+// FINISH or LABEL (no other nibble reaches those). False, with nothing
+// done, when the caller must decode them itself (gs_bulk).
+gs_packed :: proc(regs: u64, nreg, reg: u32, data: []u8) -> bool #no_bounds_check {
+	when ODIN_ARCH == .wasm32 {
+		return false
+	} else {
+		if !gs_bulk() {return false}
+		gst_packed(regs, nreg, reg, data)
+		ad: u32 // nibble indexes that hold A+D
+		for k in 0 ..< nreg {
+			if (regs >> (4 * k)) & 0xf == 0xe {ad |= 1 << k}
+		}
+		if ad == 0 {return true}
+		q := ([^]u64)(raw_data(data))
+		r := reg
+		for i in 0 ..< len(data) / 16 {
+			if ad & (1 << r) != 0 {
+				a := u8(q[2 * i + 1])
+				if a >= GS_SIGNAL && a <= GS_LABEL {gs_write_front(a, q[2 * i])}
+			}
+			r += 1
+			if r == nreg {r = 0}
+		}
+		return true
 	}
 }
 

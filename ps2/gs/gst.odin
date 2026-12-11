@@ -15,9 +15,14 @@
 //
 // Ownership while the thread runs. Back thread: state.regs, ctx_gen, xfer,
 // skip_*, screen, scan_fresh, the hw renderer and its caches (hw_cluts,
-// hw.dec_map), its own heap allocator and temp arena. Front (EE thread):
-// state.q, state.siglbl, mem.gsregs, gst.ph/ptail and gst_stats. The front
-// reads back-end state only after a join.
+// hw.dec_map), its own heap allocator and temp arena, and state.q when the
+// GIF hands it PACKED data whole (gs_bulk). Front (EE thread): state.siglbl,
+// mem.gsregs, gst.ph/ptail and gst_stats. The front reads back-end state only
+// after a join.
+//
+// PACKED data goes over as its qwords, copied in one piece, and the back
+// thread decodes the register writes: one copy where a push per register
+// cost about 37 cycles each on the EE thread.
 package ps2_gs
 
 import "base:intrinsics"
@@ -44,7 +49,11 @@ Gst_Kind :: enum u8 {
 	Skip, // to the ring's end
 	Reset, // display_reset
 	Temp, // free the back thread's temp arena
+	Packed, // a: kind | reg << 16 | (nreg & 15) << 20 | n << 32, b: REGS; n qwords follow
+	Q_Reset, // a GIFtag: Q = 1.0
 }
+
+GST_SPAN :: 4096 // the most qwords in one Packed entry
 
 Gst_Join :: enum {
 	Readback,
@@ -86,7 +95,7 @@ gst: struct {
 
 // Counters, all on the front (PS_GST_STATS=1 prints them at quit).
 gst_stats: struct {
-	writes, xfers, xfer_bytes, resets, flushes, wakes: u64,
+	writes, xfers, xfer_bytes, resets, flushes, wakes, spans, span_qwords: u64,
 	joins:                                             [Gst_Join]u64,
 	waited:                                            [Gst_Join]u64, // joins that found work left
 	wait_ns:                                           [Gst_Join]u64,
@@ -151,9 +160,43 @@ gst_transfer :: proc(data: []u8) #no_bounds_check {
 		if state.transfer != nil {state.transfer(data)}
 		return
 	}
+	h := gst_span(n)
+	gst.ring[h & GST_MASK] = {u64(Gst_Kind.Transfer) << 8 | u64(len(data)) << 32, 0}
+	dst := ([^]u8)(&gst.ring[(h + 1) & GST_MASK])
+	intrinsics.mem_copy_non_overlapping(dst, raw_data(data), len(data))
+	gst.ph = h + n
+	if gst.ph - gst.pub >= GST_BATCH {gst_flush()}
+}
+
+gst_q_reset :: proc() {
+	gst_push(u64(Gst_Kind.Q_Reset) << 8, 0)
+}
+
+// PACKED qwords for the back thread to decode (gs_packed), in entries of at
+// most GST_SPAN qwords.
+gst_packed :: proc(regs: u64, nreg, reg: u32, data: []u8) #no_bounds_check {
+	reg, data := reg, data
+	for len(data) >= 16 {
+		n := min(len(data) / 16, GST_SPAN)
+		gst_stats.spans += 1
+		gst_stats.span_qwords += u64(n)
+		h := gst_span(u64(n) + 1)
+		gst.ring[h & GST_MASK] = {u64(Gst_Kind.Packed) << 8 | u64(reg) << 16 | u64(nreg & 15) << 20 | u64(n) << 32, regs}
+		dst := ([^]u8)(&gst.ring[(h + 1) & GST_MASK])
+		intrinsics.mem_copy_non_overlapping(dst, raw_data(data), 16 * n)
+		gst.ph = h + u64(n) + 1
+		if gst.ph - gst.pub >= GST_BATCH {gst_flush()}
+		reg = (reg + u32(n)) % nreg
+		data = data[16 * n:]
+	}
+}
+
+// Room for n slots in one piece from the returned head: a Skip pads the
+// ring's end when they would wrap.
+@(private)
+gst_span :: proc(n: u64) -> u64 {
 	h := gst.ph
 	if (h & GST_MASK) + n > GST_SLOTS {
-		// Pad to the ring's end so the payload is contiguous.
 		skip := GST_SLOTS - (h & GST_MASK)
 		gst_room(skip)
 		gst.ring[h & GST_MASK] = {u64(Gst_Kind.Skip) << 8, skip}
@@ -161,11 +204,7 @@ gst_transfer :: proc(data: []u8) #no_bounds_check {
 		gst.ph = h
 	}
 	gst_room(n)
-	gst.ring[h & GST_MASK] = {u64(Gst_Kind.Transfer) << 8 | u64(len(data)) << 32, 0}
-	dst := ([^]u8)(&gst.ring[(h + 1) & GST_MASK])
-	intrinsics.mem_copy_non_overlapping(dst, raw_data(data), len(data))
-	gst.ph = h + n
-	if gst.ph - gst.pub >= GST_BATCH {gst_flush()}
+	return h
 }
 
 // Wait until the ring holds room for n more slots past gst.ph.
@@ -256,6 +295,13 @@ gst_run :: proc() {
 			case .Temp:
 				free_all(context.temp_allocator)
 				t += 1
+			case .Packed:
+				n := s.a >> 32
+				gst_unpack(u32(s.a >> 16) & 15, u32(s.a >> 20) & 15, s.b, ([^]Gst_Slot)(&gst.ring[(t + 1) & GST_MASK])[:n])
+				t += n + 1
+			case .Q_Reset:
+				state.q = 1
+				t += 1
 			}
 			if t - last >= GST_PUB {
 				gst_publish(t)
@@ -266,12 +312,28 @@ gst_run :: proc() {
 	}
 }
 
+// A Packed entry's register writes, as gif_run decodes them in-thread.
+@(private)
+gst_unpack :: proc(reg, nreg: u32, regs: u64, src: []Gst_Slot) #no_bounds_check {
+	nreg, reg := nreg, reg
+	if nreg == 0 {nreg = 16}
+	nib: [16]u8 = ---
+	for k in 0 ..< nreg {nib[k] = u8(regs >> (4 * k)) & 0xf}
+	for s in src {
+		if r, v, ok := gs_packed_decode(nib[reg], s.a, s.b); ok && int(r) < len(state.regs) {gs_write_back(r, v)}
+		reg += 1
+		if reg == nreg {reg = 0}
+	}
+}
+
 gst_print :: proc() {
 	s := &gst_stats
 	fmt.eprintfln(
-		"gst: on %v writes %d xfers %d xfer_bytes %d resets %d flushes %d wakes %d",
+		"gst: on %v writes %d spans %d span_qwords %d xfers %d xfer_bytes %d resets %d flushes %d wakes %d",
 		gst_on,
 		s.writes,
+		s.spans,
+		s.span_qwords,
 		s.xfers,
 		s.xfer_bytes,
 		s.resets,
