@@ -538,26 +538,20 @@ input_tap :: proc(player: int, b: Buttons, until: u64) {
 	}
 }
 
-// Sample every player at frame `now`: keys, controllers, the press script and
-// taps. Reads SDL's state as of the last event pump, so it may be called
-// more than once a frame.
+// Whether the host's keyboard and controllers feed the game. A scripted run
+// (a press script, FRAMES, or headless) takes no host input: a key pressed
+// while its window has focus would send the game down another path, so a
+// probe or timing run would no longer repeat.
+host_input :: proc() -> bool {
+	return !headless && frames == 0 && len(input.script) == 0
+}
+
+// Sample every player at frame `now`: keys, controllers (host_input), the
+// press script and taps. Reads SDL's state as of the last event pump, so it
+// may be called more than once a frame.
 input_poll :: proc(now: u64) -> (ps: [MAX_PLAYERS]Player_Input) {
 	ps[0].connected = true
-	for down, code in sdl.GetKeyboardStateAsSlice() {
-		if down != 0 && code < len(input.keys) {
-			ps[0].buttons += input.keys[code]
-		}
-	}
-	for pad, k in input.pads {
-		if pad == nil {
-			continue
-		}
-		p := &ps[input.shared ? 0 : k]
-		p.connected = true
-		p.buttons += gamepad_held(pad)
-		p.left = stronger(p.left, {axis(pad, .LEFTX), axis(pad, .LEFTY)})
-		p.right = stronger(p.right, {axis(pad, .RIGHTX), axis(pad, .RIGHTY)})
-	}
+	if host_input() {host_poll(&ps)}
 	sticks: [MAX_PLAYERS]Stick_Dirs
 	input.script_started = 0
 	w := &input.watch
@@ -592,6 +586,26 @@ input_poll :: proc(now: u64) -> (ps: [MAX_PLAYERS]Player_Input) {
 		}
 	}
 	return
+}
+
+// The host's keyboard (player 1) and controllers.
+@(private = "file")
+host_poll :: proc(ps: ^[MAX_PLAYERS]Player_Input) {
+	for down, code in sdl.GetKeyboardStateAsSlice() {
+		if down != 0 && code < len(input.keys) {
+			ps[0].buttons += input.keys[code]
+		}
+	}
+	for pad, k in input.pads {
+		if pad == nil {
+			continue
+		}
+		p := &ps[input.shared ? 0 : k]
+		p.connected = true
+		p.buttons += gamepad_held(pad)
+		p.left = stronger(p.left, {axis(pad, .LEFTX), axis(pad, .LEFTY)})
+		p.right = stronger(p.right, {axis(pad, .RIGHTX), axis(pad, .RIGHTY)})
+	}
 }
 
 @(private = "file")
