@@ -131,7 +131,7 @@ spin_probe :: proc(site: u32) {
 		if skip && rotated {skip = kernel.spin_threads_same()}
 		if skip {skip = cpu.wasm_depth == spin.depth && kernel.spin_flat_same()}
 		if vu.touch_on {
-			w := vu.vifs[1].dma_due != 0 ? 1 : 0
+			w := vu.win_open ? 1 : 0
 			why: vu.Spin_Why = .Other
 			switch {
 			case skip: why = .Skip
