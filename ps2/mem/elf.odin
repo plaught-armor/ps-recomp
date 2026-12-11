@@ -5,8 +5,11 @@
 // written, so a bad ELF leaves memory untouched and returns false.
 package ps2_mem
 
+import "core:bytes"
 import "core:compress"
 import "core:compress/zlib"
+
+_ :: bytes // only dev-2026-10 inflate reads it
 
 @(private = "file")
 ELF_MAGIC :: 0x464c457f // "\x7fELF"
@@ -91,6 +94,35 @@ load_elf :: proc(data: []u8) -> (entry: u32, ok: bool) {
 @(private = "file")
 PF_X :: 1
 
+// size bytes inflated from the zlib stream at t[4:], and the offset in t
+// just past the stream, where the trailer starts. Odin dev-2026-12 replaced
+// compress.Context_Memory_Input and its bytes.Buffer output with a Context
+// from init_context_from_slice and a [dynamic]u8; both compilers build this.
+@(private = "file")
+inflate :: proc(t: []u8, size: int) -> (out: []u8, end: int, ok: bool) {
+	when ODIN_VERSION >= "dev-2026-12" {
+		buf: [dynamic]u8
+		input := t[4:]
+		ctx := compress.init_context_from_slice(&input, &buf)
+		if zlib.inflate_from_context(&ctx, false, size) != nil || len(buf) != size {
+			delete(buf)
+			return
+		}
+		return buf[:], len(t) - compress.input_size(&ctx) - int(ctx.num_bits / 8), true
+	} else {
+		buf: bytes.Buffer
+		ctx := compress.Context_Memory_Input {
+			input_data = t[4:],
+			output     = &buf,
+		}
+		if zlib.inflate_from_context(&ctx, false, size) != nil || bytes.buffer_length(&buf) != size {
+			bytes.buffer_destroy(&buf)
+			return
+		}
+		return bytes.buffer_to_bytes(&buf), len(t) - len(ctx.input_data) - int(ctx.num_bits / 8), true
+	}
+}
+
 // The code a packed executable (Metal Gear Solid 3) inflates, as
 // unpacked_at and unpacked_code: a segment t that starts [u32 size][zlib
 // stream][u32 dest][u32 entry] is a stub that inflates size bytes to dest
@@ -103,14 +135,8 @@ unpack :: proc(t: []u8, elf_entry: u32, segs: []$S) {
 	if unpacked_code != nil || len(t) < 16 || t[4] != 0x78 || (u32(t[4]) << 8 | u32(t[5])) % 31 != 0 {return}
 	size := le32(t, 0)
 	if size == 0 || size >= RAM_SIZE {return}
-	buf: [dynamic]u8
-	input := t[4:]
-	ctx := compress.init_context_from_slice(&input, &buf)
-	if zlib.inflate_from_context(&ctx, false, int(size)) != nil || len(buf) != int(size) {
-		delete(buf)
-		return
-	}
-	end := len(t) - compress.input_size(&ctx) - int(ctx.num_bits / 8)
+	buf, end, ok := inflate(t, int(size))
+	if !ok {return}
 	fits := end + 8 <= len(t)
 	dest, at: u32
 	if fits {dest, at = le32(t, end), le32(t, end + 4)}
@@ -123,7 +149,7 @@ unpack :: proc(t: []u8, elf_entry: u32, segs: []$S) {
 		delete(buf)
 		return
 	}
-	unpacked_at, unpacked_code = dest, buf[:]
+	unpacked_at, unpacked_code = dest, buf
 }
 
 // The host bytes of guest [a, a+n) in RAM or the scratchpad, as ram_slice
