@@ -74,6 +74,8 @@ init :: proc() {
 	vu.vu_init()
 	vu.vif_dma_hook = dma.vif_dma
 	dma.dma_timed_init()
+	vu.touch_init()
+	if vu.touch_on {mem.spin_side_hook = vu.touch_side}
 	iop.sif_init()
 	iop.mcserv_init()
 	iop.mcraw_init()

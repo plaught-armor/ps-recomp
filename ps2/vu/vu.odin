@@ -133,9 +133,12 @@ vu_mem_addr :: proc(a: u32) -> rawptr {
 		return &vu0_micro[o]
 	case 1: if o < VU0_MEM {return &vu0_mem[o]}
 	case 2:
+		touch(.Vu1_Mem)
 		vu1_micro_touch()
 		return &vu1_micro[o]
-	case 3: return &vu1_mem[o]
+	case 3:
+		touch(.Vu1_Mem)
+		return &vu1_mem[o]
 	}
 	return nil
 }
@@ -160,8 +163,12 @@ vu0_ctrl_read :: proc(n: u8) -> u32 {
 	case 26: return vu0.tpc
 	case 27: return vu0.cmsar
 	case 28: return vu0.fbrst
-	case 29: return u32(vu0_parked) // VPU-STAT: VU0 runs while parked, VU1 is idle
-	case 31: return vu1.cmsar
+	case 29:
+		touch(.Vu1_Reg)
+		return u32(vu0_parked) // VPU-STAT: VU0 runs while parked, VU1 is idle
+	case 31:
+		touch(.Vu1_Reg)
+		return vu1.cmsar
 	}
 	return 0
 }
@@ -181,8 +188,12 @@ vu0_ctrl_write :: proc(n: u8, v: u32) {
 	case 21: vu0.i = transmute(f32)v
 	case 22: vu0.q = transmute(f32)v
 	case 27: vu0.cmsar = v
-	case 28: vu0.fbrst = v
-	case 31: vu1_start(v)
+	case 28:
+		if v & 0x300 != 0 {touch(.Vu1_Reg)}
+		vu0.fbrst = v
+	case 31:
+		touch(.Vu1_Reg)
+		vu1_start(v)
 	}
 }
 

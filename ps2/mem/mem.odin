@@ -150,7 +150,10 @@ load :: #force_inline proc(a: u32, $T: typeid) -> T #no_bounds_check {
 	if p := slow_addr(a); p != nil {
 		return intrinsics.unaligned_load((^T)(p))
 	}
-	if !spin_clean_read(a) {cpu.spin_dirty |= cpu.SPIN_SIDE}
+	if !spin_clean_read(a) {
+		cpu.spin_dirty |= cpu.SPIN_SIDE
+		if spin_armed && spin_side_hook != nil {spin_side_hook(a)}
+	}
 	return T(hw_read(a, size_of(T)))
 }
 
@@ -160,8 +163,12 @@ load :: #force_inline proc(a: u32, $T: typeid) -> T #no_bounds_check {
 // INTC_STAT; the CHCR of each DMA channel but the IPU's two, whose read
 // pumps the IPU; and D_STAT, whose read pumps the IPU too, so hw_read
 // marks that read itself when the pump has work.
+// Card 134 probe: told the hw address (low bits: 1 rd128, 2 hw store, 3
+// memory store changed) that marked SPIN_SIDE while the probe is armed.
+spin_side_hook: proc(a: u32)
+
 @(private)
-spin_clean_read :: #force_inline proc(a: u32) -> bool {
+spin_clean_read ::#force_inline proc(a: u32) -> bool {
 	switch (a & 0x1fffffff) &~ 3 {
 	case INTC_STAT, D_STAT, 0x10008000, 0x10009000, 0x1000a000, 0x1000c000, 0x1000c400, 0x1000c800, 0x1000d000, 0x1000d400:
 		return true
@@ -200,6 +207,7 @@ rd128 :: proc(addr: u32) -> u128 #no_bounds_check {
 	if a < RAM_SIZE {return (^u128)(&ram[a])^}
 	if p := slow_addr(a); p != nil {return intrinsics.unaligned_load((^u128)(p))}
 	cpu.spin_dirty |= cpu.SPIN_SIDE
+	if spin_armed && spin_side_hook != nil {spin_side_hook(a | 1)}
 	return hw_read128(a)
 }
 
@@ -227,12 +235,14 @@ spin_store :: proc(a: u32, v: u128, n: int) {
 	p := ([^]u8)(slow_addr(a))
 	if p == nil {
 		cpu.spin_dirty |= cpu.SPIN_SIDE
+		if spin_side_hook != nil {spin_side_hook(a | 2)}
 		return
 	}
 	b := transmute([16]u8)v
 	for i in 0 ..< n {
 		if p[i] != b[i] {
 			cpu.spin_dirty |= cpu.SPIN_SIDE
+			if spin_side_hook != nil {spin_side_hook(a | 3)}
 			return
 		}
 	}

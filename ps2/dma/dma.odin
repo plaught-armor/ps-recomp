@@ -494,7 +494,9 @@ dma_vif :: proc(ch: u32) {
 	// the guest stopped.
 	if ch == mem.DMA_VIF1 && timed {
 		v := &vu.vifs[1]
+		vu.touch_close(cpu.state.cycles)
 		v.dma_t0, v.dma_fed, v.dma_vu, v.dma_due = cpu.state.cycles, 0, vu.vu1.cycle, 0
+		vu.touch_start()
 	}
 	if vif_walk(ch) {vif_end(ch)}
 }
@@ -545,6 +547,7 @@ dma_timed_next :: proc() -> u64 {
 // End the VIF1 chain whose walk has ended now, ahead of its modelled end
 // (a new start written over it).
 dma_timed_cut :: proc() {
+	vu.touch_close(cpu.state.cycles)
 	vu.vifs[1].dma_due = 0
 	mem.dma_finish(mem.DMA_VIF1)
 }
@@ -554,6 +557,7 @@ dma_timed_cut :: proc() {
 dma_timed_events :: proc(now: u64) {
 	v := &vu.vifs[1]
 	if v.dma_due == 0 || v.dma_due > now {return}
+	vu.touch_close(v.dma_due)
 	v.dma_due = 0
 	if mem.dma_reg(mem.DMA_VIF1, 0)^ & 0x100 != 0 {mem.dma_finish(mem.DMA_VIF1)}
 }
@@ -637,6 +641,7 @@ vif_dma :: proc(id: int, reset: bool) {
 	chcr := mem.dma_reg(ch, 0x00)^
 	if chcr & 0x100 == 0 || mfifo_owns(ch) || (ch == mem.DMA_VIF1 && chcr & 1 == 0) {return}
 	if reset {
+		if id == 1 {vu.touch_close(cpu.state.cycles)}
 		vu.vifs[id].dma_due = 0
 		mem.dma_finish(ch)
 		return
