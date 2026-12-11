@@ -10,7 +10,6 @@
 package ps2_gs
 
 import "base:intrinsics"
-import "core:math"
 import "core:simd"
 
 Vertex :: struct {
@@ -367,7 +366,7 @@ band_skip :: #force_inline proc "contextless" (c: ^Ctx, y: i32) -> bool {
 
 @(private)
 draw_point :: proc(c: ^Ctx, v: ^Vertex) {
-	x, y := i32(math.floor(v.x)), i32(math.floor(v.y))
+	x, y := i32(floor_f32(v.x)), i32(floor_f32(v.y))
 	if x < c.sx0 || x > c.sx1 || y < c.sy0 || y > c.sy1 || band_skip(c, y) {return}
 	u, tv, lod := tex_coord(c, {v.s, v.t, v.u, v.v}, v.q)
 	ctx_seek(c, y)
@@ -382,7 +381,7 @@ draw_line :: proc(c: ^Ctx, a, b: ^Vertex) {
 		f := f32(i) / f32(n)
 		v := lerp_vertex(a, b, f)
 		if !c.iip {v.c = b.c}
-		x, y := i32(math.floor(v.x)), i32(math.floor(v.y))
+		x, y := i32(floor_f32(v.x)), i32(floor_f32(v.y))
 		if x < c.sx0 || x > c.sx1 || y < c.sy0 || y > c.sy1 || band_skip(c, y) {continue}
 		u, tv, lod := tex_coord(c, {v.s, v.t, v.u, v.v}, v.q)
 		ctx_seek(c, y)
@@ -494,10 +493,10 @@ sprite_span :: #force_inline proc(c: ^Ctx, a, b: ^Vertex) -> (s: Sprite, ok: boo
 	s.ta, s.tb = a.t, b.t
 	if a.x > b.x {s.ua, s.ub, s.sa, s.sb = s.ub, s.ua, s.sb, s.sa}
 	if a.y > b.y {s.va, s.vb, s.ta, s.tb = s.vb, s.va, s.tb, s.ta}
-	s.px0 = max(i32(math.ceil(s.x0)), c.sx0)
-	s.px1 = min(i32(math.ceil(s.x1)) - 1, c.sx1)
-	s.py0 = max(i32(math.ceil(s.y0)), c.sy0)
-	s.py1 = min(i32(math.ceil(s.y1)) - 1, c.sy1)
+	s.px0 = max(i32(ceil_f32(s.x0)), c.sx0)
+	s.px1 = min(i32(ceil_f32(s.x1)) - 1, c.sx1)
+	s.py0 = max(i32(ceil_f32(s.y0)), c.sy0)
+	s.py1 = min(i32(ceil_f32(s.y1)) - 1, c.sy1)
 	return s, true
 }
 
@@ -626,10 +625,10 @@ draw_tri :: proc(c: ^Ctx, v0, v1, v2: ^Vertex) {
 		b, d = d, b
 		area = -area
 	}
-	minx := max(i32(math.ceil(min(a.x, b.x, d.x))), c.sx0)
-	maxx := min(i32(math.floor(max(a.x, b.x, d.x))), c.sx1)
-	miny := max(i32(math.ceil(min(a.y, b.y, d.y))), c.sy0)
-	maxy := min(i32(math.floor(max(a.y, b.y, d.y))), c.sy1)
+	minx := max(i32(ceil_f32(min(a.x, b.x, d.x))), c.sx0)
+	maxx := min(i32(floor_f32(max(a.x, b.x, d.x))), c.sx1)
+	miny := max(i32(ceil_f32(min(a.y, b.y, d.y))), c.sy0)
+	maxy := min(i32(floor_f32(max(a.y, b.y, d.y))), c.sy1)
 	if minx > maxx || miny > maxy {return}
 
 	// Edge e(p) = (q.x - p0.x)(p.y - p0.y) - (q.y - p0.y)(p.x - p0.x), positive

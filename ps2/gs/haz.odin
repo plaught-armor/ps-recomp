@@ -200,13 +200,13 @@ haz_rect_reads :: proc(hw: ^Haz_Walk, c: ^Ctx, nv: int, q: ^[3]Vertex) -> bool #
 	total: f32
 	for n in 0 ..= n1 {
 		sc := level_scale[n]
-		total += (math.floor(u1 * sc) - math.floor(u0 * sc) + 3) * (math.floor(v1 * sc) - math.floor(v0 * sc) + 3)
+		total += (floor_f32(u1 * sc) - floor_f32(u0 * sc) + 3) * (floor_f32(v1 * sc) - floor_f32(v0 * sc) + 3)
 	}
 	if total > HAZ_RECT_MAX {return false}
 	for n in 0 ..= n1 {
 		sc := level_scale[n]
-		x0, x1 := i32(math.floor(u0 * sc)) - 1, i32(math.floor(u1 * sc)) + 1
-		y0, y1 := i32(math.floor(v0 * sc)) - 1, i32(math.floor(v1 * sc)) + 1
+		x0, x1 := i32(floor_f32(u0 * sc)) - 1, i32(floor_f32(u1 * sc)) + 1
+		y0, y1 := i32(floor_f32(v0 * sc)) - 1, i32(floor_f32(v1 * sc)) + 1
 		for y in y0 ..= y1 {
 			for x in x0 ..= x1 {
 				xy := wrap(#simd[4]i32{x, x, y, y}, &t.wrap[n])

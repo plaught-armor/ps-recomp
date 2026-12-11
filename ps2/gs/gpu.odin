@@ -1436,8 +1436,8 @@ tex_box_spans :: proc(c: ^Ctx, kind: u64, spans: ^[128][2]u32) -> (n: int, ok: b
 	lo, hi = lo / f32(u32(1) << lv), hi / f32(u32(1) << lv)
 	BIG :: f32(1 << 20)
 	if !(lo.x > -BIG && lo.y > -BIG && hi.x < BIG && hi.y < BIG) {return}
-	xs, nx := box_axis(i32(math.floor(lo.x)) - 1, i32(math.floor(hi.x)) + 1, t.wms, w, minu, maxu)
-	ys, ny := box_axis(i32(math.floor(lo.y)) - 1, i32(math.floor(hi.y)) + 1, t.wmt, h, minv, maxv)
+	xs, nx := box_axis(i32(floor_f32(lo.x)) - 1, i32(floor_f32(hi.x)) + 1, t.wms, w, minu, maxu)
+	ys, ny := box_axis(i32(floor_f32(lo.y)) - 1, i32(floor_f32(hi.y)) + 1, t.wmt, h, minv, maxv)
 	pw, ph := page_dims(t.psm)
 	per_row := bw
 	if t.psm == PSMT8 || t.psm == PSMT4 {per_row >>= 1}
@@ -1670,10 +1670,10 @@ write_key :: #force_inline proc(c: ^Ctx, zw: bool) -> [6]u32 {
 @(private)
 clip_box :: #force_inline proc(c: ^Ctx, lo, hi: [2]f32, far: f32) -> ([4]u32, bool) {
 	x0, y0, x1, y1 := f32(c.sx0), f32(c.sy0), f32(c.sx1), f32(c.sy1)
-	if lo.x - 1 > x0 {x0 = math.floor(lo.x - 1)}
-	if lo.y - 1 > y0 {y0 = math.floor(lo.y - 1)}
-	if hi.x + far < x1 {x1 = math.ceil(hi.x + far)}
-	if hi.y + far < y1 {y1 = math.ceil(hi.y + far)}
+	if lo.x - 1 > x0 {x0 = floor_f32(lo.x - 1)}
+	if lo.y - 1 > y0 {y0 = floor_f32(lo.y - 1)}
+	if hi.x + far < x1 {x1 = ceil_f32(hi.x + far)}
+	if hi.y + far < y1 {y1 = ceil_f32(hi.y + far)}
 	if x0 > x1 || y0 > y1 {return {}, false}
 	return {u32(x0), u32(y0), u32(x1), u32(y1)}, true
 }
@@ -2104,8 +2104,8 @@ own_pixel :: proc(c: ^Ctx, kind: u64) -> bool {
 		if !(abs(du) < 0.5 && abs(dv) < 0.5) {return false}
 		lo, hi = linalg.min(lo, [2]f32{v.x, v.y}), linalg.max(hi, [2]f32{v.x, v.y})
 	}
-	x0, y0 := max(i32(math.floor(lo.x)), c.sx0), max(i32(math.floor(lo.y)), c.sy0)
-	x1, y1 := min(i32(math.ceil(hi.x)) - 1, c.sx1), min(i32(math.ceil(hi.y)) - 1, c.sy1)
+	x0, y0 := max(i32(floor_f32(lo.x)), c.sx0), max(i32(floor_f32(lo.y)), c.sy0)
+	x1, y1 := min(i32(ceil_f32(hi.x)) - 1, c.sx1), min(i32(ceil_f32(hi.y)) - 1, c.sy1)
 	if x0 < 0 || y0 < 0 || x1 >= i32(t.w) || y1 >= i32(t.h) {return false}
 	if t.wms == 2 && !(x0 >= i32(t.minu) && x1 <= i32(t.maxu)) {return false}
 	if t.wmt == 2 && !(y0 >= i32(t.minv) && y1 <= i32(t.maxv)) {return false}
@@ -2364,7 +2364,7 @@ sprite_snap :: proc(vs: []Hw_Vert, point: bool, fst: bool, tw, th: u32) {
 	if dx == 0 || dy == 0 {return}
 	ds, dt := (vs[1].s - vs[0].s) / dx, (vs[2].t - vs[0].t) / dy
 	for &v in vs {
-		x, y := math.ceil(v.x), math.ceil(v.y)
+		x, y := ceil_f32(v.x), ceil_f32(v.y)
 		v.s += (x - v.x) * ds
 		v.t += (y - v.y) * dt
 		v.x, v.y = x, y
@@ -2482,7 +2482,7 @@ hw_draw :: proc(c: ^Ctx, kind: u64) {
 		n = 6
 	case 0: // point: the pixel it falls in
 		p := hw_vert(&queue[0], c.fst, st | CONST_Z)
-		p.x, p.y = math.floor(p.x), math.floor(p.y)
+		p.x, p.y = floor_f32(p.x), floor_f32(p.y)
 		r, d, rd := p, p, p
 		r.x += 1
 		d.y += 1
