@@ -47,6 +47,7 @@ odin run tests/psx_unaligned -collection:ps=.
 odin run tests/psx_gte -collection:ps=.
 odin run tests/psx_cover -collection:ps=.
 odin run tests/psx_timer -collection:ps=.
+odin run tests/psx_cdrom -collection:ps=.
 odin run tests/psx_access_cycles -collection:ps=.
 odin run tests/psx_access_cycles -collection:ps=. -define:PS_FLAT=true
 odin build tests/psx_access_cycles -collection:ps=. -target:wasi_wasm32 -target-features:atomics,bulk-memory -extra-linker-flags:"--export-table --growable-table --shared-memory --import-memory --export-memory --max-memory=4294967296" -out:psx_access_cycles.wasm
@@ -208,6 +209,7 @@ from the jobs beside it.
 | `psx_unaligned` | Fused PS1 unaligned words |
 | `psx_gte` | GTE register moves as native code |
 | `psx_timer` | Root counter timing |
+| `psx_cdrom` | CD-ROM Pause timing: its second response comes at once when the drive is paused, late while it reads, and later at single speed than at double |
 | `psx_access_cycles` | The cycles a PS1 load or store off RAM, an mtc0 to SR and a syscall see, interpreted and learned alike, in the coroutine model, under FLAT and built for `wasi_wasm32` (`run.mjs`, Node 24 or newer, the learned function as wasm32 code): every instruction before it and its own, right after a label the block before falls into, in a delay slot, and as a load and the instruction after it |
 | `ee_count` | A write to EE COP0 Count is what `mfc0` and GetCop0 read from then on, plus the cycles since, across a thread switch, the wrap, an interrupt handler, one nested in it and a thread's exit, in the coroutine model and under FLAT |
 | `ee_access_cycles` | The cycles an EE COP0 Count read sees (a write of Count sets what it counts from), interpreted and learned alike, on the host and built for `wasi_wasm32` (`run.mjs`, Node 24 or newer, the learned function as wasm32 code, whose cycles are charged in batches): every instruction before it and its own, right after a label the block before falls into, after instructions whose cycles wait for a flush, after a call to interpreted code returns, in a delay slot, in a branch-likely's and in one that is a branch's target; and the cycles the whole call takes |

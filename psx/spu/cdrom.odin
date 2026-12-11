@@ -200,6 +200,24 @@ sector_cycles :: proc() -> u64 {
 	return cd.mode & 0x80 != 0 ? io.CPU_HZ / 150 : io.CPU_HZ / 75
 }
 
+// Pause's second response time, psx-spx's measured values: a drive that
+// reads or plays takes far longer to stop at single speed than at double,
+// and one already paused answers at once. (cdrom_ack schedules a queued
+// second response at a quarter of its delay, as for every command.)
+// Breath of Fire IV restarts its sound stream with Pause, Setloc and ReadN
+// and runs its main loop every two vblanks, so this delay sets where the
+// stream's sectors land against that loop. With the flat DONE_DELAY the
+// last body sector of a VAB arrived just after the loop had sent the ring
+// to the SPU; the next VAB opened while that transfer was still unchecked,
+// failed, and the stream restarted forever behind a white screen.
+@(private)
+pause_cycles :: proc() -> u64 {
+	if !cd.reading && !cd.playing {
+		return 0x1df2
+	}
+	return cd.mode & 0x80 != 0 ? 0x10bd93 : 0x21181c
+}
+
 cdrom_read_event :: proc() {
 	if !cd.reading {
 		return
@@ -270,8 +288,9 @@ cdrom_command :: proc(c: u8) {
 		queue_int(2, DONE_DELAY, stat_byte())
 	case 0x09:
 		queue_int(3, ACK_DELAY, stat_byte())
+		done := pause_cycles()
 		cd.reading, cd.playing = false, false
-		queue_int(2, DONE_DELAY, stat_byte())
+		queue_int(2, done, stat_byte())
 	case 0x0a:
 		cd.mode = 0
 		cd.reading, cd.playing = false, false
