@@ -110,6 +110,7 @@ Layout :: struct {
 	list_y:      int, // the grid's top, and the first settings row's
 	wide_w:      int, // the grid's and the settings rows' width, from margin
 	rows:        int, // settings rows that fit
+	set_pitch:   int, // from one settings row's top to the next's: two lines, for a finger
 	footer_y:    int,
 	block:       int, // a grid item's side
 	pitch:       int, // from one grid cell's left to the next's: wide_w split GRID_COLS ways
@@ -129,7 +130,6 @@ GRID_COLS :: 5
 BLOCK :: 64
 
 // The settings screen's label column, in characters.
-@(private = "file")
 LABEL_W :: 16
 
 // What the paths of one drop did, from its first path to its last: the
@@ -160,6 +160,13 @@ Launcher :: struct {
 	icons:      []Save_Icon, // each game's save icon (save_icon.odin), over games
 	vblank:     u64, // the time, in PAL vblanks: the window's clock, for PS1 icon frames
 	toast:      string, // shown until the next action, in toast_buf
+	// The pointer (launcher_pointer.odin): the mouse's picture point while
+	// it is on the window, what a click or tap pressed until its release,
+	// the finger down, and how far a drag has scrolled the grid past top.
+	mouse:      Maybe([2]int),
+	press:      Target,
+	touch:      Maybe(Touch),
+	scroll:     int, // pixels, under row_pitch
 	toast_buf:  [256]u8,
 	layout:     Layout,
 	// The library's strings; the selected disc's settings.
@@ -270,7 +277,8 @@ launcher_resize :: proc(l: ^Launcher, w, h: int) {
 	lo.list_y = lo.margin + 4 * lo.line
 	lo.wide_w = max(w - 2 * lo.margin, 0)
 	lo.footer_y = h - lo.margin - lo.line
-	lo.rows = max((lo.footer_y - lo.line - lo.list_y) / lo.line, 1)
+	lo.set_pitch = 2 * lo.line
+	lo.rows = max((lo.footer_y - lo.line - lo.list_y) / lo.set_pitch, 1)
 	lo.cols = GRID_COLS
 	lo.pitch = max(lo.wide_w / GRID_COLS, 1)
 	lo.block = max(min(BLOCK * s, lo.pitch * 7 / 10), 1)
@@ -287,6 +295,8 @@ launcher_resize :: proc(l: ^Launcher, w, h: int) {
 		}
 	}
 	l.layout = lo
+	// A drag under way ends here: its scroll was in the old rows.
+	l.touch, l.scroll = nil, 0
 	keep_visible(l)
 }
 
@@ -542,7 +552,7 @@ launcher_row_at :: proc(l: ^Launcher, x, y: int) -> int {
 	if l.screen != .Settings || x < lo.margin || x >= lo.margin + lo.wide_w || y < lo.list_y {
 		return -1
 	}
-	r := (y - lo.list_y) / lo.line
+	r := (y - lo.list_y) / lo.set_pitch
 	if r >= lo.rows {
 		return -1
 	}
@@ -550,14 +560,17 @@ launcher_row_at :: proc(l: ^Launcher, x, y: int) -> int {
 }
 
 // The game whose grid block holds picture point (x, y) on the list screen,
-// or -1: on the settings screen, between blocks, or past the last game.
+// or -1: on the settings screen, between blocks, past the last game, or
+// above the grid or below it (a block a drag shows in part there included).
 launcher_block_at :: proc(l: ^Launcher, x, y: int) -> int {
 	lo := l.layout
-	if l.screen != .List || lo.pitch <= 0 || lo.row_pitch <= 0 || x < lo.grid_x || y < lo.list_y {
+	bottom := lo.list_y + (lo.grid_rows - 1) * lo.row_pitch + lo.block
+	if l.screen != .List || lo.pitch <= 0 || lo.row_pitch <= 0 || x < lo.grid_x || y < lo.list_y || y >= bottom {
 		return -1
 	}
-	c, r := (x - lo.grid_x) / lo.pitch, (y - lo.list_y) / lo.row_pitch
-	if c >= lo.cols || r >= lo.grid_rows || (x - lo.grid_x) % lo.pitch >= lo.block || (y - lo.list_y) % lo.row_pitch >= lo.block {
+	gy := y - lo.list_y + l.scroll
+	c, r := (x - lo.grid_x) / lo.pitch, gy / lo.row_pitch
+	if c >= lo.cols || r > lo.grid_rows || (x - lo.grid_x) % lo.pitch >= lo.block || gy % lo.row_pitch >= lo.block {
 		return -1
 	}
 	i := (l.top + r) * lo.cols + c
@@ -695,7 +708,9 @@ keep_visible :: proc(l: ^Launcher) {
 
 // The characters the settings screen's value column holds.
 launcher_value_chars :: proc(l: ^Launcher) -> int {
-	return l.layout.wide_w / (core.FONT_GLYPH * l.layout.scale) - 1 - LABEL_W
+	// The < and a space before it; a space, the > and a character's margin
+	// after it (launcher_arrows).
+	return l.layout.wide_w / (core.FONT_GLYPH * l.layout.scale) - 5 - LABEL_W
 }
 
 // str cut to n characters, its last three "..." when it is cut, so a cut
@@ -842,6 +857,9 @@ Color :: enum u32 {
 	Text      = 0xd8d8d8,
 	Dim       = 0x80868e,
 	Select    = 0x2c4c70,
+	Hover     = 0x1e2c3c, // a settings row under the mouse
+	Button    = 0x2a2e38, // a footer button
+	Press     = 0x4a78a8, // one pressed
 	Missing   = 0xd07070,
 	Toast     = 0x703030,
 	Light     = 0xa8a8a0,
@@ -879,26 +897,16 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 		case .List:
 			gradient(px, lo.w, lo.h)
 			draw_header(l, px, l.games[l.game], d)
-			cell :: proc(lo: Layout, at: int) -> (x, y: int) {
-				return lo.grid_x + at % lo.cols * lo.pitch, lo.list_y + at / lo.cols * lo.row_pitch
+			draw_grid(l, px)
+			if l.scroll > 0 {
+				// A drag shows a row in part above the grid and one below:
+				// the background again over what they draw past it.
+				bottom := lo.list_y + (lo.grid_rows - 1) * lo.row_pitch + lo.block
+				gradient(px, lo.w, lo.h, 0, lo.list_y)
+				gradient(px, lo.w, lo.h, bottom, lo.h)
+				draw_header(l, px, l.games[l.game], d)
 			}
-			first := l.top * lo.cols
-			last := min(first + lo.cols * lo.grid_rows, len(l.games))
-			// The glow first: the items over it, a neighbour's too.
-			if l.game >= first && l.game < last {
-				gx, gy := cell(lo, l.game - first)
-				glow(px, lo, gx + lo.block / 2, gy + lo.block / 2, lo.block * 3 / 4)
-			}
-			for i in first ..< last {
-				x, y := cell(lo, i - first)
-				draw_block(l, px, i, x, y)
-			}
-			keys := "Enter/A play  Tab/X settings  X/Y export  Del/Y remove"
-			if len(l.games[l.game].discs) > 1 {
-				// The narrowest window's width: the one key Y has here.
-				keys = "Enter/A play  [ ]/L1 R1 disc  Tab/X settings  Del/Y remove" if d.missing else "Enter/A play  [ ]/L1 R1 disc  Tab/X settings  X/Y export"
-			}
-			label_right(px, lo, lo.footer_y, keys, .White, s)
+			draw_buttons(l, px)
 		case .Settings:
 			fill(px, lo.w, 0, 0, lo.w, lo.h, .Back)
 			g := l.games[l.game]
@@ -914,17 +922,28 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 			text(px, lo, m, m, fmt.tprintf("Settings: %s", title), .Dim, wide)
 			choices := launcher_choices(l)
 			vc := launcher_value_chars(l)
+			hover := launcher_hover(l)
+			step := core.FONT_GLYPH * s
+			less, more := launcher_arrows(l)
 			for i in l.row_top ..< min(l.row_top + lo.rows, len(choices)) {
-				ry := lo.list_y + (i - l.row_top) * line
+				ry := lo.list_y + (i - l.row_top) * lo.set_pitch
+				// The row's text in the middle of its fill, a pixel row
+				// between fills.
+				ty := ry + (lo.set_pitch - s - step) / 2
 				if i == l.row {
-					fill(px, lo.w, m, ry - s, lo.wide_w, line, .Select)
+					fill(px, lo.w, m, ry, lo.wide_w, lo.set_pitch - s, .Select)
+				} else if hover.kind == .Row && hover.index == i {
+					fill(px, lo.w, m, ry, lo.wide_w, lo.set_pitch - s, .Hover)
 				}
 				t, locked := launcher_setting_text(l, choices[i])
-				text(px, lo, m + s, ry, choices[i].label, .Text, min(LABEL_W, wide - 1))
-				text(px, lo, m + s + LABEL_W * core.FONT_GLYPH * s, ry, launcher_fit(t, vc), .Dim if locked else .Text, vc)
+				text(px, lo, m + s, ty, choices[i].label, .Text, min(LABEL_W, wide - 1))
+				text(px, lo, less + 2 * step, ty, launcher_fit(t, vc), .Dim if locked else .Text, vc)
+				if i == l.row && !locked {
+					text(px, lo, less, ty, "<", arrow_color(l, hover, .Less), 1)
+					text(px, lo, more, ty, ">", arrow_color(l, hover, .More), 1)
+				}
 			}
-			other := "this disc" if l.scope == .Global else "all discs"
-			text(px, lo, m, lo.footer_y, fmt.tprintf("Left/Right set  Del/Y clear  Tab/X %s  Esc/B back", other), .Dim, lo.w / (core.FONT_GLYPH * s) - 2)
+			draw_buttons(l, px)
 		}
 	}
 	if l.toast != "" {
@@ -932,6 +951,73 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 		fill(px, lo.w, 0, ty - s, lo.w, line + s, .Toast)
 		text(px, lo, m, ty, l.toast, .Text, lo.w / (core.FONT_GLYPH * s) - 2)
 	}
+}
+
+// The grid's blocks from row l.top, l.scroll pixels up while a drag
+// scrolls it (a row more then, shown in part), the selected one's glow under
+// them, a frame round the block under the mouse or pressed.
+@(private = "file")
+draw_grid :: proc(l: ^Launcher, px: []u32) {
+	lo := l.layout
+	cell :: proc(l: ^Launcher, at: int) -> (x, y: int) {
+		lo := l.layout
+		return lo.grid_x + at % lo.cols * lo.pitch, lo.list_y + at / lo.cols * lo.row_pitch - l.scroll
+	}
+	first := l.top * lo.cols
+	last := min(first + lo.cols * (lo.grid_rows + (1 if l.scroll > 0 else 0)), len(l.games))
+	// The glow first: the items over it, a neighbour's too.
+	if l.game >= first && l.game < last {
+		gx, gy := cell(l, l.game - first)
+		glow(px, lo, gx + lo.block / 2, gy + lo.block / 2, lo.block * 3 / 4)
+	}
+	for i in first ..< last {
+		x, y := cell(l, i - first)
+		draw_block(l, px, i, x, y)
+	}
+	hover := launcher_hover(l)
+	for t, k in ([2]Target{hover, l.press}) {
+		if t.kind == .Block && t.index >= first && t.index < last {
+			x, y := cell(l, t.index - first)
+			frame(px, lo, x - lo.scale, y - lo.scale, lo.block + 2 * lo.scale, .White if k == 0 else .Title)
+		}
+	}
+}
+
+// A square outline of side n at (x, y), a scale's pixels thick.
+@(private = "file")
+frame :: proc(px: []u32, lo: Layout, x, y, n: int, c: Color) {
+	t := lo.scale
+	fill(px, lo.w, x, y, n, t, c)
+	fill(px, lo.w, x, y + n - t, n, t, c)
+	fill(px, lo.w, x, y, t, n, c)
+	fill(px, lo.w, x + n - t, y, t, n, c)
+}
+
+// The footer's buttons (launcher_buttons), each its label on a box: lighter
+// under the mouse, lighter again pressed.
+@(private = "file")
+draw_buttons :: proc(l: ^Launcher, px: []u32) {
+	lo := l.layout
+	hover := launcher_hover(l)
+	b, n := launcher_buttons(l)
+	for i in 0 ..< n {
+		at := Target{kind = .Button, action = b[i].action}
+		c := Color.Button
+		if l.press == at {
+			c = .Press
+		} else if hover == at {
+			c = .Select
+		}
+		fill(px, lo.w, b[i].box_x, b[i].box_y, b[i].box_w, b[i].box_h, c)
+		pad := (b[i].box_h - core.FONT_GLYPH * lo.scale - lo.scale) / 2
+		label(px, lo, b[i].box_x + pad, b[i].box_y + pad, b[i].label, .White, len(b[i].label), lo.scale)
+	}
+}
+
+// The selected settings row's < or >: yellow under the mouse or pressed.
+@(private = "file")
+arrow_color :: proc(l: ^Launcher, hover: Target, kind: Target_Kind) -> Color {
+	return .Title if hover.kind == kind || l.press.kind == kind else .Text
 }
 
 // The header, as the PS2 browser's: the library and its games by system
@@ -1010,9 +1096,9 @@ title_lines :: proc(title: string, cols: int) -> (first, rest: string) {
 
 // Fill px, a picture w by h, with the list's background: Light at the top
 // left to Dark at the bottom right, a pixel's colour set by x + y, so each
-// row is a run of one ramp.
+// row is a run of one ramp. Only rows y0 to y1 when given.
 @(private = "file")
-gradient :: proc(px: []u32, w, h: int) {
+gradient :: proc(px: []u32, w, h: int, y0 := 0, y1 := max(int)) {
 	steps := w + h - 1
 	if w <= 0 || h <= 0 {
 		return
@@ -1026,7 +1112,7 @@ gradient :: proc(px: []u32, w, h: int) {
 			c |= u32(ca + (cb - ca) * i / den) << sh
 		}
 	}
-	for y in 0 ..< h {
+	for y in max(y0, 0) ..< min(y1, h) {
 		copy(px[y * w:][:w], ramp[y:][:w])
 	}
 }

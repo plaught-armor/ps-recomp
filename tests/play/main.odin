@@ -257,6 +257,7 @@ main :: proc() {
 	test_launcher()
 	test_save_icon()
 	test_launcher_grid()
+	test_launcher_pointer()
 	if os.remove_all(tmp) != nil {
 		check("", false, fmt.tprintf("cannot remove %s", tmp))
 	}
@@ -2639,7 +2640,7 @@ test_launcher :: proc() {
 	// A window too short for every row: the grid scrolls by its rows and the
 	// settings by theirs to keep the selected one in view, and a point maps
 	// through the scroll.
-	play.launcher_resize(&l, W, lo.list_y + 4 * lo.line + lo.margin)
+	play.launcher_resize(&l, W, lo.list_y + 6 * lo.line + lo.margin)
 	lo = l.layout
 	check(name, lo.rows == 2 && lo.grid_rows == 1 && len(l.games) == 6, fmt.tprintf("a short window: %d rows, %d grid rows, %d games", lo.rows, lo.grid_rows, len(l.games)))
 	play.launcher_select_row(&l, 0)
@@ -2652,7 +2653,7 @@ test_launcher :: proc() {
 	_ = step(&l, .Down)
 	_ = step(&l, .Down)
 	_ = step(&l, .Down)
-	check(name, l.scope == .Global && l.row == 3 && l.row_top == 2 && play.launcher_row_at(&l, lo.margin, lo.list_y + lo.line) == 3, fmt.tprintf("settings scrolled: row %d top %d", l.row, l.row_top))
+	check(name, l.scope == .Global && l.row == 3 && l.row_top == 2 && play.launcher_row_at(&l, lo.margin, lo.list_y + lo.set_pitch) == 3, fmt.tprintf("settings scrolled: row %d top %d", l.row, l.row_top))
 	for _ in 0 ..< 4 {
 		_ = step(&l, .Up)
 	}

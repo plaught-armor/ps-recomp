@@ -137,26 +137,35 @@ same into a folder you name. The folder must be missing or empty.
 
 ## Keys
 
-| Action | Keyboard | Controller | Mouse |
-|---|---|---|---|
-| Move between games (list) | Arrows | D-pad or left stick | Wheel (a row at a time) |
-| Move up or down (settings) | Up / Down | D-pad or left stick | Wheel |
-| Move a page | Page Up / Page Down | L2 / R2 (LT / RT) | |
-| Play the disc (list) | Return | A | Double-click the block |
-| Play the disc (either screen) | | Start | |
-| Pick another disc of a set (list) | [ / ] | L1 / R1 (LB / RB) | |
-| Open the settings (list) | Tab | X | |
-| Switch this disc / all discs (settings) | Tab | X | |
-| Change a setting | Left / Right, or Return for the next choice | D-pad or left stick left / right, or A | Double-click the row |
-| Clear a setting (settings) | Delete | Y | |
-| Export the disc (list) | X | Y | |
-| Take a missing disc off the list | Delete | Y | |
-| Back to the list | Esc or Backspace | B | |
+| Action | Keyboard | Controller | Mouse | Touch |
+|---|---|---|---|---|
+| Move between games (list) | Arrows | D-pad or left stick | Click a block; wheel (a row at a time) | Tap a block; drag the grid up or down |
+| Move up or down (settings) | Up / Down | D-pad or left stick | Click a row; wheel | Tap a row |
+| Move a page | Page Up / Page Down | L2 / R2 (LT / RT) | Click the page button | Tap the page button |
+| Play the disc (list) | Return | A | Click the selected block, or double-click a block | Tap the selected block |
+| Play the disc (either screen) | | Start | Click the play button | Tap the play button |
+| Pick another disc of a set (list) | [ / ] | L1 / R1 (LB / RB) | Click the disc button | Tap the disc button |
+| Open the settings (list) | Tab | X | Click the settings button | Tap the settings button |
+| Switch this disc / all discs (settings) | Tab | X | Click the scope button | Tap the scope button |
+| Change a setting | Left / Right, or Return for the next choice | D-pad or left stick left / right, or A | Click the selected row, or its < or > | Tap the selected row, or its < or > |
+| Clear a setting (settings) | Delete | Y | Click the clear button | Tap the clear button |
+| Export the disc (list) | X | Y | Click the export button | Tap the export button |
+| Take a missing disc off the list | Delete | Y | Click the remove button | Tap the remove button |
+| Back to the list | Esc or Backspace | B | Right-click, or click the back button | Tap the back button |
+
+The hints along the bottom of each screen are the buttons. A button shows
+only where its action applies: the disc buttons for a set, export for a
+disc that is there, remove for one that is missing. A click or tap acts
+when it is let go over what it pressed. A tap that moves more than a line
+scrolls instead and selects nothing; on release the grid settles on the
+nearer row. Only the first finger down counts.
 
 ## Not yet tested
 
 - The controller column is read from the code; it has not been tried with
   a controller.
 - Dropping a folder has been tested only by the automated tests.
+- Touch has been tested only by the automated tests, with made-up finger
+  events.
 - The launcher has only been run on Linux. On Windows and macOS it is
   untested, and so are exports and the ports they hold.

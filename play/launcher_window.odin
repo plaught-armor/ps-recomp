@@ -1,7 +1,8 @@
 #+build !wasi
-// The launcher's window: `play` with no disc image. Keyboard, controller and
-// mouse each become an Action (launcher.odin), and a file or directory
-// dropped on the window joins the library in place; a disc launched runs as a
+// The launcher's window: `play` with no disc image. Keyboard, controller,
+// mouse and touch each become an Action (launcher.odin; mouse and touch go
+// through launcher_pointer.odin), and a file or directory dropped on the
+// window joins the library in place; a disc launched runs as a
 // child `play <disc image>` with this process's environment unchanged but
 // for the TTY hint (core/env.odin), while the window hides. Its stderr
 // reaches the terminal as it would without the launcher and is copied to
@@ -175,6 +176,11 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		return .None
 	}
 	core.input_event(e) // controller hotplug
+	ww, wh: i32
+	sdl.GetWindowSize(w.win, &ww, &wh)
+	if p, ok := launcher_pointer_event(e, int(ww), int(wh), w.w, w.h); ok {
+		return launcher_pointer(l, p)
+	}
 	#partial switch e.type {
 	case .QUIT:
 		return .Quit
@@ -274,23 +280,6 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		release(w, w.stick)
 		w.stick = dir
 		return press(w, dir) if dir != .None else .None
-	case .MOUSEBUTTONDOWN:
-		if e.button.button != sdl.BUTTON_LEFT {
-			return .None
-		}
-		mx, my := mouse_x(w, e.button.x), mouse_y(w, e.button.y)
-		r := launcher_row_at(l, mx, my) if l.screen == .Settings else launcher_block_at(l, mx, my)
-		if r < 0 {
-			return .None
-		}
-		if l.screen == .Settings {
-			again := r == l.row
-			l.row = r
-			return .Ok if again && e.button.clicks >= 2 else .None
-		}
-		again := r == l.game
-		launcher_select_row(l, r)
-		return .Ok if again && e.button.clicks >= 2 else .None
 	case .DROPBEGIN:
 		// Every file of one drop, to DROPCOMPLETE, gets one toast.
 		launcher_drop_begin(l)
@@ -301,13 +290,6 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		launcher_add(l, path)
 	case .DROPCOMPLETE:
 		launcher_drop_end(l)
-	case .MOUSEWHEEL:
-		if e.wheel.y > 0 {
-			return .Up
-		}
-		if e.wheel.y < 0 {
-			return .Down
-		}
 	}
 	return .None
 }
@@ -326,19 +308,58 @@ release :: proc(w: ^Window, a: Action) {
 	}
 }
 
-// A window point as a picture point (they differ on a high-density display).
-@(private = "file")
-mouse_x :: proc(w: ^Window, x: i32) -> int {
-	ww, wh: i32
-	sdl.GetWindowSize(w.win, &ww, &wh)
-	return int(x) * w.w / max(int(ww), 1)
-}
-
-@(private = "file")
-mouse_y :: proc(w: ^Window, y: i32) -> int {
-	ww, wh: i32
-	sdl.GetWindowSize(w.win, &ww, &wh)
-	return int(y) * w.h / max(int(wh), 1)
+// SDL event e as a launcher pointer event (launcher_pointer.odin), at a
+// picture point of the pw x ph picture shown in a ww x wh window (SDL's
+// window units: they differ on a high-density display); false for any other
+// event, and for the mouse events SDL makes from a touch, so one tap is not
+// two (the finger's own events stand for it).
+launcher_pointer_event :: proc(e: sdl.Event, ww, wh, pw, ph: int) -> (p: Pointer_Event, ok: bool) {
+	at :: proc(v: i32, win, pic: int) -> int {
+		return int(v) * pic / max(win, 1)
+	}
+	// A finger's point is a fraction of the window's size.
+	frac :: proc(v: f32, pic: int) -> int {
+		return clamp(int(v * f32(pic)), 0, max(pic - 1, 0))
+	}
+	#partial switch e.type {
+	case .MOUSEMOTION:
+		if e.motion.which == sdl.TOUCH_MOUSEID {
+			return
+		}
+		return {kind = .Move, x = at(e.motion.x, ww, pw), y = at(e.motion.y, wh, ph)}, true
+	case .MOUSEBUTTONDOWN, .MOUSEBUTTONUP:
+		if e.button.which == sdl.TOUCH_MOUSEID {
+			return
+		}
+		p = {x = at(e.button.x, ww, pw), y = at(e.button.y, wh, ph)}
+		down := e.type == .MOUSEBUTTONDOWN
+		switch e.button.button {
+		case sdl.BUTTON_LEFT:
+			p.kind = .Press if down else .Release
+			return p, true
+		case sdl.BUTTON_RIGHT:
+			p.kind = .Back
+			return p, down
+		}
+	case .MOUSEWHEEL:
+		if e.wheel.which == sdl.TOUCH_MOUSEID || e.wheel.y == 0 {
+			return
+		}
+		return {kind = .Wheel, wheel = int(e.wheel.y)}, true
+	case .FINGERDOWN, .FINGERUP, .FINGERMOTION:
+		kind := Pointer_Kind.Move
+		if e.type == .FINGERDOWN {
+			kind = .Press
+		} else if e.type == .FINGERUP {
+			kind = .Release
+		}
+		return {kind = kind, x = frac(e.tfinger.x, pw), y = frac(e.tfinger.y, ph), touch = true, finger = i64(e.tfinger.fingerId)}, true
+	case .WINDOWEVENT:
+		if e.window.event == .LEAVE {
+			return {kind = .Leave}, true
+		}
+	}
+	return
 }
 
 // Run `exe path` and wait for it, its stderr copied to the terminal and to
