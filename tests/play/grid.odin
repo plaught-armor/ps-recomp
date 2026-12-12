@@ -176,7 +176,7 @@ test_save_icon :: proc() {
 		if ok {
 			play.icon_draw(&got, n, 0, 0, context.temp_allocator)
 		}
-		check(name, ok && got.kind == .PS2 && len(got.px) == n * n && got.px[5 * n + 5] == c.want && got.px[(n - 5) * n + n - 5] == 0, fmt.tprintf("ps2 icon, %s: %v %v %8x", c.what, ok, got.kind, got.px[5 * n + 5] if len(got.px) == n * n else 0))
+		check(name, ok && got.kind == .PS2 && len(got.px) == n * n && got.px[n / 4 * n + n / 4] == c.want && got.px[(n - 5) * n + n - 5] == 0, fmt.tprintf("ps2 icon, %s: %v %v %8x", c.what, ok, got.kind, got.px[n / 4 * n + n / 4] if len(got.px) == n * n else 0))
 	}
 	good := ps2_ico(0x07, raw)
 	four := slice.clone(good, context.temp_allocator)
@@ -229,11 +229,13 @@ test_save_icon :: proc() {
 	check(name, sok && shaded.px == nil, "a lit icon, not drawn until asked")
 	if sok {
 		play.icon_draw(&shaded, n, 0, 0, context.temp_allocator)
-		check(name, shaded.px[0] == 0 && shaded.px[n - 1] == 0 && shaded.px[n * n - 1] == 0 && shaded.px[5 * n + 5] == 0xff800000, fmt.tprintf("lit: %8x %8x %8x %8x", shaded.px[0], shaded.px[n - 1], shaded.px[n * n - 1], shaded.px[5 * n + 5]))
+		check(name, shaded.px[0] == 0 && shaded.px[n - 1] == 0 && shaded.px[n * n - 1] == 0 && shaded.px[n / 4 * n + n / 4] == 0xff800000, fmt.tprintf("lit: %8x %8x %8x %8x", shaded.px[0], shaded.px[n - 1], shaded.px[n * n - 1], shaded.px[n / 4 * n + n / 4]))
 		front := slice.clone(shaded.px, context.temp_allocator)
-		check(name, shaded.px[(n - 20) * n + 8] == 0xff800000 && shaded.px[(n - 20) * n + n - 9] != 0xff800000, "the front: the lower left half")
+		// Left and right of the middle, below it: the triangle's lower left.
+		lo_l, lo_r := (n / 2 + n / 8) * n + n / 4, (n / 2 + n / 8) * n + n - 1 - n / 4
+		check(name, shaded.px[lo_l] == 0xff800000 && shaded.px[lo_r] != 0xff800000, "the front: the lower left half")
 		play.icon_draw(&shaded, n, play.SPIN_STEPS / 2, 0, context.temp_allocator)
-		check(name, shaded.step == play.SPIN_STEPS / 2 && shaded.px[(n - 20) * n + 8] != 0xff800000 && shaded.px[(n - 20) * n + n - 9] == 0xff800000, fmt.tprintf("a half turn: %8x %8x", shaded.px[(n - 20) * n + 8], shaded.px[(n - 20) * n + n - 9]))
+		check(name, shaded.step == play.SPIN_STEPS / 2 && shaded.px[lo_l] != 0xff800000 && shaded.px[lo_r] == 0xff800000, fmt.tprintf("a half turn: %8x %8x", shaded.px[lo_l], shaded.px[lo_r]))
 		play.icon_draw(&shaded, n, 0, 0, context.temp_allocator)
 		check(name, slice.equal(front, shaded.px), "back to the front")
 		// Another size draws again at that size; the same one is kept.
@@ -425,17 +427,23 @@ test_launcher_grid :: proc() {
 	line := (core.FONT_GLYPH + 1) * k
 	check(name, has_color(px, W, x2, y2 + line, b, line, 0xffffff), "a title's second line")
 	check(name, !has_color(px, W, x2 + b, y2, lo.pitch - b, b, 0xffffff) && !has_color(px, W, x2, y2 + b, b, lo.row_pitch - b, 0xffffff), "a title kept inside its item")
-	// Its case, front on: a PS1 one the item's square with a grey spine
-	// strip on its front; a PS2 one (game 3) upright and narrower, its
-	// strip blue, the item clear beside it.
-	check(name, l.icons[2].kind == .Case && px[(y2 + b - 4) * W + x2 + b - 4] == 0x24262c && px[(y2 + b / 2) * W + x2 + 3] == 0xb0b2ba, fmt.tprintf("a PS1 case: %v %6x %6x", l.icons[2].kind, px[(y2 + b - 4) * W + x2 + b - 4], px[(y2 + b / 2) * W + x2 + 3]))
+	// Its case, front on, seen from a little above: a PS1 one square with a
+	// grey spine strip on its front; a PS2 one (game 3) upright and
+	// narrower, its strip blue, the item clear beside it. The front is
+	// case_front's size about the item's middle,
+	// a few pixels higher: the view shows the case's top.
+	fw, fh := play.case_front(1, b)
+	cx, cy := x2 + b / 2, y2 + b / 2
+	card, spine := px[(cy + fh / 2 - 10) * W + cx + fw / 2 - 10], px[cy * W + cx - fw / 2 + 3]
+	check(name, l.icons[2].kind == .Case && card == 0x24262c && spine == 0xb0b2ba, fmt.tprintf("a PS1 case: %v %6x %6x", l.icons[2].kind, card, spine))
 	l.games[3].system = "ps2"
 	play.icon_forget(&l.icons[3])
 	play.launcher_draw(&l, px)
 	x3, y3 := at(&l, 3)
-	fw := (b - 2) * 5 / 7
-	cx := x3 + (b - fw) / 2
-	check(name, px[(y3 + b / 2) * W + x3 + 1] != 0x24262c && px[(y3 + b / 2) * W + x3 + 1] != 0x1e3c9c && px[(y3 + b / 2) * W + cx + 3] == 0x1e3c9c && px[(y3 + b - 4) * W + cx + fw - 4] == 0x24262c, fmt.tprintf("a PS2 case: %6x %6x %6x", px[(y3 + b / 2) * W + x3 + 1], px[(y3 + b / 2) * W + cx + 3], px[(y3 + b - 4) * W + cx + fw - 4]))
+	fw, fh = play.case_front(f32(5) / 7, b)
+	cx, cy = x3 + b / 2, y3 + b / 2
+	beside, spine2, card2 := px[cy * W + x3 + 1], px[cy * W + cx - fw / 2 + 3], px[(cy + fh / 2 - 10) * W + cx + fw / 2 - 10]
+	check(name, beside != 0x24262c && beside != 0x1e3c9c && spine2 == 0x1e3c9c && card2 == 0x24262c, fmt.tprintf("a PS2 case: %6x %6x %6x", beside, spine2, card2))
 }
 
 // test_launcher_sections: PS2 games, then PS1 games, each under its heading

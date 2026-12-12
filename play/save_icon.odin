@@ -515,27 +515,84 @@ model_fit :: proc(m: ^Icon_Model) {
 // A case's depth, its front's height 1: a DVD case's 14 mm on 190.
 CASE_DEPTH :: 0.075
 
+// A case's open edge, top and bottom: light grey plastic, so its far side
+// at a swing's end reads as a case's edge under ICON_LIGHT_OBJECT's shade,
+// not as a black slab.
+CASE_EDGE :: 0xa8acb4
+
 // The size in pixels of the front of a case aspect wide (its front's width
 // over its height), drawn front on into a side x side picture: the size its
-// front's picture is made, so it is drawn texel for pixel.
+// front's picture is made, so it is drawn about texel for pixel.
 case_front :: proc(aspect: f32, side: int) -> (w, h: int) {
 	r := linalg.length([2]f32{aspect / 2, CASE_DEPTH / 2})
-	k := f32(side - 2) / max(2 * r, 1)
+	v := view_fit(r, -0.5, 0.5, side)
+	// The front's middle, CASE_DEPTH / 2 toward the viewer.
+	k := v.k * v.d / (v.d - CASE_DEPTH / 2 * math.cos(f32(ICON_TILT)))
 	return max(int(aspect * k + 0.5), 2), max(int(k + 0.5), 2)
 }
 
+// How the grid views every item: from above, ICON_TILT radians down onto
+// it, from ICON_VIEW times its size away, so a case shows its top and depth
+// and a model reads as solid, as the PS2 browser shows its icons.
+ICON_TILT :: 18.0 * math.PI / 180
+ICON_VIEW :: 4.0
+
+// A view of a model: d the eye's distance from its middle (model units),
+// cy the middle's height, k pixels a model unit at that distance, and
+// ox, oy where the middle falls in the picture.
+@(private)
+View :: struct {
+	d, cy, k, ox, oy: f32,
+}
+
+// A model's vertex v (turned) tilted to the view: about x, its top toward
+// the viewer.
+@(private = "file")
+tilt :: proc(v: [3]f32) -> [3]f32 {
+	c, s := math.cos(f32(ICON_TILT)), math.sin(f32(ICON_TILT))
+	return {v.x, v.y * c - v.z * s, v.y * s + v.z * c}
+}
+
+// The view that fits a model of extent r, lo_y, hi_y to N less a pixel each
+// side at any spin step: the 8 corners of the box round every turn of it.
+@(private)
+view_fit :: proc(r, lo_y, hi_y: f32, N: int) -> View {
+	v := View{cy = (lo_y + hi_y) / 2}
+	v.d = ICON_VIEW * max(2 * r, hi_y - lo_y, 1e-6)
+	x0, x1, y0, y1 := f32(1e9), f32(-1e9), f32(1e9), f32(-1e9)
+	for c in 0 ..< 8 {
+		p := tilt({r if c & 1 != 0 else -r, (hi_y if c & 2 != 0 else lo_y) - v.cy, r if c & 4 != 0 else -r})
+		f := v.d / (v.d + p.z)
+		x0, x1 = min(x0, p.x * f), max(x1, p.x * f)
+		y0, y1 = min(y0, p.y * f), max(y1, p.y * f)
+	}
+	v.k = f32(N - 2) / max(x1 - x0, y1 - y0, 1e-6)
+	v.ox = f32(N) / 2 - (x0 + x1) / 2 * v.k
+	v.oy = f32(N) / 2 - (y0 + y1) / 2 * v.k
+	return v
+}
+
+// Where the view puts a model's vertex p (turned): its pixel x, y and its
+// depth.
+@(private = "file")
+view_at :: proc(v: View, p: [3]f32) -> (x, y, z: f32) {
+	q := tilt(p - {0, v.cy, 0})
+	f := v.d / (v.d + q.z) * v.k
+	return q.x * f + v.ox, q.y * f + v.oy, q.z
+}
+
 // A case aspect wide: a box whose front (toward the viewer) shows front,
-// a fw x fh picture, its left side (the spine) colour spine and its other
-// faces colour body (RGB).
+// a fw x fh picture, its left side (the spine) colour spine, its back colour
+// body (RGB) and its other faces CASE_EDGE.
 case_model :: proc(aspect: f32, front: []u32, fw, fh: int, spine, body: u32, allocator := context.allocator) -> ^Icon_Model {
 	m := new(Icon_Model, allocator)
 	// The front, then a row of the solid colours: spine, body.
-	m.tw, m.th, m.frames = max(fw, 2), fh + 1, 1
+	m.tw, m.th, m.frames = max(fw, 3), fh + 1, 1
 	m.tex = make([]u32, m.tw * m.th, allocator)
 	for y in 0 ..< fh {
 		copy(m.tex[y * m.tw:][:fw], front[y * fw:][:fw])
 	}
-	m.tex[fh * m.tw], m.tex[fh * m.tw + 1] = 0xff000000 | spine, 0xff000000 | body
+	m.tex[fh * m.tw], m.tex[fh * m.tw + 1], m.tex[fh * m.tw + 2] = 0xff000000 | spine, 0xff000000 | body, 0xff000000 | CASE_EDGE
 	m.light = ICON_LIGHT_OBJECT
 	x, y, z := aspect / 2, f32(0.5), f32(CASE_DEPTH / 2)
 	fu, fv := f32(fw), f32(fh)
@@ -543,10 +600,10 @@ case_model :: proc(aspect: f32, front: []u32, fw, fh: int, spine, body: u32, all
 	solid :: proc(t: f32, v: f32) -> [4][2]f32 {return {{t, v}, {t, v}, {t, v}, {t, v}}}
 	sv := fv + 0.5
 	quad(m, {{-x, -y, -z}, {-x, -y, z}, {-x, y, z}, {-x, y, -z}}, {-1, 0, 0}, solid(0.5, sv), allocator)
-	quad(m, {{x, -y, -z}, {x, -y, z}, {x, y, z}, {x, y, -z}}, {1, 0, 0}, solid(1.5, sv), allocator)
+	quad(m, {{x, -y, -z}, {x, -y, z}, {x, y, z}, {x, y, -z}}, {1, 0, 0}, solid(2.5, sv), allocator)
 	quad(m, {{-x, -y, z}, {x, -y, z}, {x, y, z}, {-x, y, z}}, {0, 0, 1}, solid(1.5, sv), allocator)
-	quad(m, {{-x, -y, -z}, {x, -y, -z}, {x, -y, z}, {-x, -y, z}}, {0, -1, 0}, solid(1.5, sv), allocator)
-	quad(m, {{-x, y, -z}, {x, y, -z}, {x, y, z}, {-x, y, z}}, {0, 1, 0}, solid(1.5, sv), allocator)
+	quad(m, {{-x, -y, -z}, {x, -y, -z}, {x, -y, z}, {-x, -y, z}}, {0, -1, 0}, solid(2.5, sv), allocator)
+	quad(m, {{-x, y, -z}, {x, y, -z}, {x, y, z}, {-x, y, z}}, {0, 1, 0}, solid(2.5, sv), allocator)
 	model_fit(m)
 	return m
 }
@@ -699,7 +756,7 @@ ico_texture :: proc(b: []u8, tex_type: u32, tex: []u16) -> bool {
 }
 
 // Draw model m turned step steps about its y axis, at frame, into px (N x
-// N), clear around it: the model fitted to N less a pixel each side, each
+// N), clear around it: the model seen as view_fit puts it, each
 // vertex shaded by its turned normal, the shade and vertex colour blended
 // across each triangle and laid on its texel, a texel of alpha 0 a hole,
 // nearer z drawn over farther.
@@ -710,8 +767,7 @@ ico_draw :: proc(m: Icon_Model, step, frame: int, px: []u32, N: int) {
 	a := f32(step) * 2 * math.PI / SPIN_STEPS
 	ca, sa := math.cos(a), math.sin(a)
 	turn :: proc(v: [3]f32, c, s: f32) -> [3]f32 {return {v.x * c + v.z * s, v.y, v.z * c - v.x * s}}
-	k := f32(N - 2) / max(2 * m.r, m.hi_y - m.lo_y, 1e-6)
-	oy := (f32(N) - (m.hi_y - m.lo_y) * k) / 2 - m.lo_y * k
+	v := view_fit(m.r, m.lo_y, m.hi_y, N)
 	depth := make([]f32, N * N, context.temp_allocator)
 	slice.fill(depth, 1e9)
 	tex := m.tex[clamp(frame, 0, m.frames - 1) * m.tw * m.th:][:m.tw * m.th]
@@ -722,11 +778,12 @@ ico_draw :: proc(m: Icon_Model, step, frame: int, px: []u32, N: int) {
 		shade: [3][3]f32
 		for c in 0 ..< 3 {
 			i := t * 3 + c
-			p := turn(m.pos[i], ca, sa)
-			sx[c], sy[c], sz[c] = p.x * k + f32(N) / 2, p.y * k + oy, p.z
+			sx[c], sy[c], sz[c] = view_at(v, turn(m.pos[i], ca, sa))
 			su[c], sv[c] = m.uv[i].x, m.uv[i].y
+			// Lit in the model's own frame, the view's tilt aside: a face
+			// front on keeps its own colours.
 			n := turn(m.nrm[i], ca, sa)
-			if m.two_sided && n.z > 0 {
+			if m.two_sided && tilt(n).z > 0 {
 				n = -n
 			}
 			shade[c] = m.col[i] * icon_shade(m.light, n)

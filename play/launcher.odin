@@ -134,11 +134,10 @@ Grid_Row :: struct {
 // The grid's items in a row, whatever the window's width.
 GRID_COLS :: 5
 
-// A grid item's side at scale 1: a PS1 icon at 4x. The items float apart
-// on the background as in the PS2 memory card browser, an item taking at
-// most 7/10 of its cell's width so the selected one's glow has room.
+// A grid item's side at scale 1. The items fill their cells as in the PS2
+// memory card browser, an item taking at most 9/10 of its cell's width.
 @(private = "file")
-BLOCK :: 64
+BLOCK :: 80
 
 // The settings screen's label column, in characters.
 LABEL_W :: 16
@@ -405,9 +404,9 @@ launcher_resize :: proc(l: ^Launcher, w, h: int) {
 	lo.rows = max((lo.footer_y - lo.line - lo.list_y) / lo.set_pitch, 1)
 	lo.cols = GRID_COLS
 	lo.pitch = max(lo.wide_w / GRID_COLS, 1)
-	lo.block = max(min(BLOCK * s, lo.pitch * 7 / 10), 1)
-	// A wide window spaces the rows less than the cells, to keep 3 rows.
-	gap := min(lo.pitch - lo.block, lo.block / 2)
+	// Items fill their cells, rows close together, as the PS2 browser's.
+	lo.block = max(min(BLOCK * s, lo.pitch * 9 / 10), 1)
+	gap := min(lo.pitch - lo.block, lo.block / 8)
 	lo.row_pitch = lo.block + gap
 	lo.grid_x = lo.margin + (lo.pitch - lo.block) / 2
 	lo.grid_rows = max((lo.footer_y - lo.line - lo.list_y + gap) / lo.row_pitch, 1)
