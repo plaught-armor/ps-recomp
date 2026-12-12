@@ -36,7 +36,6 @@
 // kept still show.
 package play
 
-import "base:runtime"
 import "core:fmt"
 import "core:image"
 import "core:image/png"
@@ -48,9 +47,13 @@ import "core:sync"
 import "core:thread"
 import "ps:core"
 
-// A kept cover fits a COVER_BOX square, a grid item's ICON_PS2 square
-// shrunk from it.
-COVER_BOX :: core.THUMB_W
+// A kept cover fits a COVER_BOX square: as large as the largest grid item
+// draws a case's front, so the front is shrunk from it, never grown.
+COVER_BOX :: 512
+
+// A kept cover's file: <id> then this. Covers kept at an older, smaller
+// box (<id>.ppm) are not read: each is fetched again at this one.
+COVER_EXT :: ".512.ppm"
 
 // Where covers are fetched from: each repository's directory is
 // <cover_base>/<repo>. Tests point it at their own files.
@@ -344,7 +347,7 @@ covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global:
 	serials := make([dynamic]string)
 	for g in games {
 		id := cover_id(g, discs)
-		if os.exists(cover_path(data, id, ".ppm")) {
+		if cover_kept(data, id) {
 			continue
 		}
 		if mark, err := os.read_entire_file(cover_path(data, id, ".miss"), context.temp_allocator); err == nil && string(mark) == MISS_MARK {
@@ -491,11 +494,13 @@ cover_get :: proc(work: ^Cover_Worker, i: int) -> Cover_Got {
 		if found != plain {
 			fmt.eprintfln("play: cover for %s found as %q", id, found)
 		}
-		w, h, rgb, ok := png_fit(body, COVER_BOX)
+		w, h, rgb, sw, sh, ok := png_fit(body, COVER_BOX)
 		if !ok {
 			got = .Missing
 		} else {
-			out, _ := filepath.join({dir, strings.concatenate({id, ".ppm"}, context.temp_allocator)}, context.temp_allocator)
+			// The source's own size: a small one draws a soft front.
+			fmt.eprintfln("play: cover for %s is %dx%d", id, sw, sh)
+			out, _ := filepath.join({dir, strings.concatenate({id, COVER_EXT}, context.temp_allocator)}, context.temp_allocator)
 			tmp := strings.concatenate({out, ".tmp"}, context.temp_allocator)
 			if os.write_entire_file(tmp, core.ppm_encode(w, h, rgb)) != nil || os.rename(tmp, out) != nil {
 				_ = os.remove(tmp)
@@ -639,10 +644,10 @@ is_png :: proc(b: []u8) -> bool {
 }
 
 // An 8-bit PNG decoded and shrunk to fit a box x box square (kept as it is
-// when it fits), as RGB888 in the temp allocator. Not ok for another depth
-// or one that does not decode.
+// when it fits), as RGB888 in the temp allocator, and its own size sw x
+// sh. Not ok for another depth or one that does not decode.
 @(private = "file")
-png_fit :: proc(data: []u8, box: int) -> (w, h: int, rgb: []u8, ok: bool) {
+png_fit :: proc(data: []u8, box: int) -> (w, h: int, rgb: []u8, sw, sh: int, ok: bool) {
 	img, err := png.load_from_bytes(data, {.alpha_drop_if_present}, context.temp_allocator)
 	if err != nil || img.depth != 8 || (img.channels != 1 && img.channels != 3) || img.width <= 0 || img.height <= 0 {
 		return
@@ -651,7 +656,7 @@ png_fit :: proc(data: []u8, box: int) -> (w, h: int, rgb: []u8, ok: bool) {
 	w, h = fit(img.width, img.height, box)
 	rgb = make([]u8, w * h * 3, context.temp_allocator)
 	shrink(img.pixels.buf[:], img.width, img.height, img.channels, rgb, w, h)
-	return w, h, rgb, true
+	return w, h, rgb, img.width, img.height, true
 }
 
 // A sw x sh picture's size fitted to a box x box square, never larger
@@ -691,34 +696,33 @@ shrink :: proc(src: []u8, sw, sh, ch: int, dst: []u8, w, h: int) {
 	}
 }
 
-// Game id's kept cover fitted to a side x side square, centred, ARGB with
-// the space around it clear; nil without one.
-cover_load :: proc(data, id: string, side: int, allocator := context.allocator) -> []u32 {
-	// The file and its fitting are let go here, so a reload of many covers
-	// does not grow the temp allocator by each one.
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
-	file, err := os.read_entire_file(cover_path(data, id, ".ppm"), context.temp_allocator)
+// Whether game id has a kept cover.
+cover_kept :: proc(data, id: string) -> bool {
+	return os.exists(cover_path(data, id, COVER_EXT))
+}
+
+// Game id's kept cover, w x h RGB888 in the temp allocator; not ok
+// without one.
+cover_read :: proc(data, id: string) -> (w, h: int, rgb: []u8, ok: bool) {
+	file, err := os.read_entire_file(cover_path(data, id, COVER_EXT), context.temp_allocator)
 	if err != nil {
-		return nil
+		return
 	}
-	sw, sh, rgb, ok := core.ppm_parse(file)
-	if !ok || sw <= 0 || sh <= 0 {
-		return nil
+	w, h, rgb, ok = core.ppm_parse(file)
+	if !ok || w <= 0 || h <= 0 || len(rgb) < w * h * 3 {
+		return 0, 0, nil, false
 	}
-	// Shrunk or grown: the cover's longer side is the square's.
-	w, h := side, max(sh * side / sw, 1)
-	if sw < sh {
-		w, h = max(sw * side / sh, 1), side
-	}
+	return w, h, rgb, true
+}
+
+// A sw x sh RGB888 cover made w x h, each pixel the average of its box (a
+// grown one's pixels repeated), opaque ARGB in allocator.
+cover_fit :: proc(rgb: []u8, sw, sh, w, h: int, allocator := context.allocator) -> []u32 {
 	fitted := make([]u8, w * h * 3, context.temp_allocator)
 	shrink(rgb, sw, sh, 3, fitted, w, h)
-	px := make([]u32, side * side, allocator)
-	x0, y0 := (side - w) / 2, (side - h) / 2
-	for y in 0 ..< h {
-		for x in 0 ..< w {
-			o := (y * w + x) * 3
-			px[(y0 + y) * side + x0 + x] = 0xff000000 | u32(fitted[o]) << 16 | u32(fitted[o + 1]) << 8 | u32(fitted[o + 2])
-		}
+	px := make([]u32, w * h, allocator)
+	for &p, i in px {
+		p = 0xff000000 | u32(fitted[3 * i]) << 16 | u32(fitted[3 * i + 1]) << 8 | u32(fitted[3 * i + 2])
 	}
 	return px
 }

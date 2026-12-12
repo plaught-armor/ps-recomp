@@ -165,6 +165,9 @@ Launcher :: struct {
 	// The library's strings; the selected disc's settings.
 	lib_arena:  virtual.Arena,
 	sel_arena:  virtual.Arena,
+	// The icons' drawings and cases, made for the layout's block size: let
+	// go when that changes, or the library is loaded again.
+	icon_arena: virtual.Arena,
 }
 
 // Load the library into l. False, after a message, without a data directory
@@ -178,6 +181,7 @@ launcher_destroy :: proc(l: ^Launcher) {
 	covers_stop()
 	virtual.arena_destroy(&l.lib_arena)
 	virtual.arena_destroy(&l.sel_arena)
+	virtual.arena_destroy(&l.icon_arena)
 	l^ = {}
 }
 
@@ -187,6 +191,7 @@ launcher_destroy :: proc(l: ^Launcher) {
 launcher_reload :: proc(l: ^Launcher, path: string) -> bool {
 	keep := library_path(path) if path != "" else ""
 	free_all(virtual.arena_allocator(&l.lib_arena))
+	free_all(virtual.arena_allocator(&l.icon_arena))
 	l.discs, l.games, l.icons = {}, {}, {}
 	discs, ok := library_load(virtual.arena_allocator(&l.lib_arena))
 	if !ok {
@@ -274,6 +279,13 @@ launcher_resize :: proc(l: ^Launcher, w, h: int) {
 	lo.row_pitch = lo.block + gap
 	lo.grid_x = lo.margin + (lo.pitch - lo.block) / 2
 	lo.grid_rows = max((lo.footer_y - lo.line - lo.list_y + gap) / lo.row_pitch, 1)
+	if lo.block != l.layout.block {
+		// Each icon is drawn again at the new size, each case made again.
+		free_all(virtual.arena_allocator(&l.icon_arena))
+		for &icon in l.icons {
+			icon_forget(&icon)
+		}
+	}
 	l.layout = lo
 	keep_visible(l)
 }
@@ -564,7 +576,8 @@ launcher_next_frame :: proc(l: ^Launcher) -> int {
 	next := -1
 	for i in first ..< min(first + lo.cols * lo.grid_rows, len(l.icons)) {
 		per := icon_pace(l.icons[i].frames) if l.icons[i].kind == .PS1 else 0
-		if l.icons[i].kind == .PS2 && i == l.game {
+		if l.icons[i].kind != .None && i == l.game {
+			// Every frame pace is a multiple of the spin's.
 			per = SPIN_VBLANKS
 		}
 		if per > 0 {
@@ -582,8 +595,8 @@ launcher_next_frame :: proc(l: ^Launcher) -> int {
 // PAL vblanks between looks for fetched covers while the fetch runs.
 COVER_POLL :: 25
 
-// Show the covers the fetch thread kept since the last look, on the grid
-// items with no save icon.
+// Put the covers the fetch thread kept since the last look on the cases
+// of the grid items with no save icon.
 @(private = "file")
 launcher_covers :: proc(l: ^Launcher) {
 	got := covers_got()
@@ -596,12 +609,46 @@ launcher_covers :: proc(l: ^Launcher) {
 		return
 	}
 	for g, i in l.games {
-		if i < len(l.icons) && l.icons[i].kind == .None {
-			if px := cover_load(data, cover_id(g, l.discs[:]), ICON_PS2, virtual.arena_allocator(&l.lib_arena)); px != nil {
-				l.icons[i] = {kind = .Cover, frames = 1, px = px}
-			}
+		if i < len(l.icons) && l.icons[i].kind == .Case && !l.icons[i].cover && cover_kept(data, cover_id(g, l.discs[:])) {
+			// The case is made again, with its cover, when next drawn; the
+			// old one stays in the icon arena until the layout changes.
+			l.icons[i].cover = true
+			icon_forget(&l.icons[i])
 		}
 	}
+}
+
+// Make game i's case for the layout's block size, in the icon arena: its
+// kept cover on the front, its own aspect, or with none a card standing in
+// for it (draw_card), a PS2 case's upright 5:7 or a PS1 jewel case's square.
+@(private = "file")
+case_make :: proc(l: ^Launcher, i: int) {
+	lo := l.layout
+	g := l.games[i]
+	icon := &l.icons[i]
+	spine := Color.Spine_PS2 if g.system == "ps2" else Color.Spine_PS1
+	aspect := f32(5) / 7 if g.system == "ps2" else 1
+	front: []u32
+	fw, fh: int
+	if data, ok := core.data_dir(context.temp_allocator); ok && icon.cover {
+		if cw, ch, rgb, cok := cover_read(data, cover_id(g, l.discs[:])); cok {
+			aspect = clamp(f32(cw) / f32(ch), 0.5, 1.5)
+			fw, fh = case_front(aspect, lo.block)
+			front = cover_fit(rgb, cw, ch, fw, fh, context.temp_allocator)
+		}
+	}
+	if front == nil {
+		fw, fh = case_front(aspect, lo.block)
+		front = make([]u32, fw * fh, context.temp_allocator)
+		face := lo
+		face.w, face.h = fw, fh
+		missing := l.discs[g.discs[g.disc]].missing
+		draw_card(front, face, g.title, spine, 0, 0, fw, fh, .Missing if missing else .White)
+		for &p in front {
+			p |= 0xff000000
+		}
+	}
+	icon.model = case_model(aspect, front, fw, fh, u32(spine), u32(Color.Card), virtual.arena_allocator(&l.icon_arena))
 }
 
 // Load the selected disc's settings.
@@ -1001,30 +1048,31 @@ glow :: proc(px: []u32, lo: Layout, cx, cy, r: int) {
 	}
 }
 
-// Game i's grid item at (x, y), floating on the background: its save icon
-// (a PS1 one at its frame for l.vblank) clear around it, else its cover
-// art, else a card standing in for its case (draw_card); a missing
-// disc's item underlined red, a set's item with its disc count in the
-// corner.
+// Game i's grid item at (x, y), floating on the background: its model
+// (save_icon.odin: its save icon, a PS1 one at its frame for l.vblank, else
+// its case) clear around it, the selected one turning and the others front
+// on; with no model (no data directory) a flat card standing in for its
+// case (draw_card). A missing disc's item underlined red, a set's item
+// with its disc count in the corner.
 @(private = "file")
 draw_block :: proc(l: ^Launcher, px: []u32, i, x, y: int) {
 	lo := l.layout
 	s, b := lo.scale, lo.block
 	g := l.games[i]
 	missing := l.discs[g.discs[g.disc]].missing
-	if i < len(l.icons) {
-		// The selected PS2 icon turns; the others face front.
-		icon_turn(&l.icons[i], icon_spin(l.vblank) if i == l.game else 0)
+	if i < len(l.icons) && l.icons[i].kind == .Case && l.icons[i].model == nil {
+		case_make(l, i)
 	}
-	icon := l.icons[i] if i < len(l.icons) else {}
-	switch icon.kind {
-	case .PS1:
-		n := ICON_PS1 * ICON_PS1
-		blit(px, lo, icon.px[icon_frame(icon, l.vblank) * n:][:n], ICON_PS1, ICON_PS1, x, y, b, b)
-	case .PS2, .Cover:
-		blit(px, lo, icon.px, ICON_PS2, ICON_PS2, x, y, b, b)
-	case .None:
-		draw_card(px, lo, g.title, g.system, x, y, b, .Missing if missing else .White)
+	if i < len(l.icons) && l.icons[i].model != nil {
+		icon := &l.icons[i]
+		icon_draw(icon, b, icon_spin(l.vblank) if i == l.game else 0, icon_frame(icon^, l.vblank), virtual.arena_allocator(&l.icon_arena))
+		blit(px, lo, icon.px, b, b, x, y, b, b)
+	} else {
+		w, spine := b, Color.Spine_PS1
+		if g.system == "ps2" {
+			w, spine = max(b * 5 / 7, 1), .Spine_PS2
+		}
+		draw_card(px, lo, g.title, spine, x + (b - w) / 2, y, w, b, .Missing if missing else .White)
 	}
 	if missing {
 		fill(px, lo.w, x, y + b - 2 * s, b, 2 * s, .Missing)
@@ -1041,23 +1089,16 @@ draw_block :: proc(l: ^Launcher, px: []u32, i, x, y: int) {
 	}
 }
 
-// The stand-in for a game with no picture, in a side x side square at
-// (x, y): a flat card the shape of its case, a PS2 case's upright 5:7 or a
-// PS1 jewel case's square, the case's colour with a strip of the system's
-// colour down its left like a spine, and its title in colour c centred on
-// the rest.
+// The stand-in for a game with no cover, a w x h card at (x, y): the case's
+// colour with a strip of the spine's colour down its left, and its title in
+// colour c centred on the rest.
 @(private = "file")
-draw_card :: proc(px: []u32, lo: Layout, title, system: string, x, y, side: int, c: Color) {
-	w, spine := side, Color.Spine_PS1
-	if system == "ps2" {
-		w, spine = max(side * 5 / 7, 1), .Spine_PS2
-	}
-	cx := x + (side - w) / 2
-	sw := max(side / 8, 1)
-	fill(px, lo.w, cx, y, w, side, .Card)
-	fill(px, lo.w, cx, y, sw, side, spine)
+draw_card :: proc(px: []u32, lo: Layout, title: string, spine: Color, x, y, w, h: int, c: Color) {
+	sw := max(h / 8, 1)
+	fill(px, lo.w, x, y, w, h, .Card)
+	fill(px, lo.w, x, y, sw, h, spine)
 	pad := max(lo.scale, 1)
-	block_title(px, lo, title, cx + sw + pad, y + pad, w - sw - 2 * pad, side - 2 * pad, c)
+	block_title(px, lo, title, x + sw + pad, y + pad, w - sw - 2 * pad, h - 2 * pad, c)
 }
 
 // title in letters of half the scale (at least 1) wrapped at spaces to a

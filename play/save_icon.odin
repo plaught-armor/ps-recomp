@@ -22,8 +22,16 @@
 // 3 light directions at +0x50 and colours at +0x80 (3 x 4 f32 each), the
 // ambient at +0xb0 (4 f32). The launcher draws the first shape lit, front on;
 // the selected block's icon turns about its y axis, as in the PS2 browser.
+//
+// Every grid item is such a model, so each turns the same way when chosen:
+// a PS1 icon is a flat two-sided card of its 16x16 picture, clear where its
+// CLUT is; a game with no icon is its case, a box with its cover (or a
+// card made in its place) on the front and the system's colour on its
+// spine. Each is drawn at the block's own size, once a layout, again only
+// when its spin step or frame changes.
 package play
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
@@ -35,9 +43,6 @@ import "ps:core/coldsort"
 
 // A PS1 icon's side, in pixels.
 ICON_PS1 :: 16
-// The side of the picture a PS2 icon's model is drawn into once, then
-// scaled to its block.
-ICON_PS2 :: 96
 // The most frames a PS1 icon has.
 ICON_FRAMES :: 3
 
@@ -79,35 +84,36 @@ Icon_Kind :: enum u8 {
 	None,
 	PS1,
 	PS2,
-	Cover, // no save icon: the game's cover art (cover.odin), shrunk
+	Case, // no save icon: the game's case, its cover (cover.odin) on the front
 }
 
-// A decoded icon: ARGB pixels, alpha 0 where clear. PS1: frames images of
-// ICON_PS1 x ICON_PS1, one after another; PS2: one ICON_PS2 x ICON_PS2,
-// its model at spin step step; Cover: one ICON_PS2 x ICON_PS2, the cover
-// centred in it.
+// A grid item's model and its last drawing: px, side x side ARGB pixels
+// (alpha 0 where clear), the model at spin step step and, for a PS1 icon,
+// frame frame of its frames. A Case's model is made for its side (its
+// front's texture fits it) by the launcher, nil until then; cover says
+// whether a kept cover was there to put on it.
 Save_Icon :: struct {
 	kind:   Icon_Kind,
 	frames: int,
+	cover:  bool,
+	model:  ^Icon_Model,
 	px:     []u32,
-	model:  ^Icon_Model, // PS2 only
+	side:   int,
 	step:   int,
+	frame:  int,
 }
 
 // The icon of game g's first save, looking at each of its discs' cards in
 // turn: a PS1 game's slot1.mcd then slot2.mcd, a PS2 game's memcard0 then
 // memcard1 saves by name (ps2/iop/mcserv.odin). A file that is there but
 // does not decode is logged and passed over. With no save icon, the game's
-// cover art; None without that either. A save state's thumbnail is never a
-// game's picture.
+// case, with its cover when one is kept. A save state's thumbnail is never
+// a game's picture.
 game_icon :: proc(data: string, g: Game, discs: []Library_Disc, allocator := context.allocator) -> Save_Icon {
 	if icon := card_icon(data, g, discs, allocator); icon.kind != .None {
 		return icon
 	}
-	if px := cover_load(data, cover_id(g, discs), ICON_PS2, allocator); px != nil {
-		return {kind = .Cover, frames = 1, px = px}
-	}
-	return {}
+	return {kind = .Case, frames = 1, cover = cover_kept(data, cover_id(g, discs))}
 }
 
 // The icon of game g's first save on its discs' cards, None without one.
@@ -175,29 +181,52 @@ ps1_icon :: proc(card: []u8, allocator := context.allocator) -> (icon: Save_Icon
 		if u32le(card, n * CARD_FRAME) != DIR_FIRST {
 			continue
 		}
-		b := card[n * CARD_BLOCK:][:CARD_BLOCK]
-		frames := int(b[2]) - 0x10
-		if b[0] != 'S' || b[1] != 'C' || frames < 1 || frames > ICON_FRAMES {
-			bad = true
-			continue
+		ok: bool
+		if icon, ok = ps1_title_icon(card[n * CARD_BLOCK:][:CARD_BLOCK], allocator); ok {
+			return icon, true, bad
 		}
-		clut: [16]u32
-		for c in 0 ..< 16 {
-			v := u16(b[0x60 + 2 * c]) | u16(b[0x61 + 2 * c]) << 8
-			clut[c] = 0 if v == 0 else argb555(v)
-		}
-		px := make([]u32, frames * ICON_PS1 * ICON_PS1, allocator)
-		for f in 0 ..< frames {
-			img := b[(f + 1) * CARD_FRAME:][:CARD_FRAME]
-			out := px[f * ICON_PS1 * ICON_PS1:]
-			for i in 0 ..< CARD_FRAME {
-				out[2 * i] = clut[img[i] & 15]
-				out[2 * i + 1] = clut[img[i] >> 4]
-			}
-		}
-		return {kind = .PS1, frames = frames, px = px}, true, bad
+		bad = true
 	}
 	return {}, false, bad
+}
+
+// The bytes of a PS1 save's title frame and its icon frames: all a PS1
+// icon needs.
+PS1_TITLE_BYTES :: (1 + ICON_FRAMES) * CARD_FRAME
+
+// The icon of a PS1 save whose title frame starts b (at least its frames'
+// bytes long): a two-sided card of its picture, clear where its CLUT is
+// 0x0000, its frames one above another in the texture. False when b holds
+// no title frame.
+ps1_title_icon :: proc(b: []u8, allocator := context.allocator) -> (icon: Save_Icon, ok: bool) {
+	if len(b) < CARD_FRAME {
+		return
+	}
+	frames := int(b[2]) - 0x10
+	if b[0] != 'S' || b[1] != 'C' || frames < 1 || frames > ICON_FRAMES || len(b) < (1 + frames) * CARD_FRAME {
+		return
+	}
+	clut: [16]u32
+	for c in 0 ..< 16 {
+		v := u16(b[0x60 + 2 * c]) | u16(b[0x61 + 2 * c]) << 8
+		clut[c] = 0 if v == 0 else argb555(v)
+	}
+	tex := make([]u32, frames * ICON_PS1 * ICON_PS1, allocator)
+	for f in 0 ..< frames {
+		img := b[(f + 1) * CARD_FRAME:][:CARD_FRAME]
+		out := tex[f * ICON_PS1 * ICON_PS1:]
+		for i in 0 ..< CARD_FRAME {
+			out[2 * i] = clut[img[i] & 15]
+			out[2 * i + 1] = clut[img[i] >> 4]
+		}
+	}
+	m := new(Icon_Model, allocator)
+	m.tex, m.tw, m.th, m.frames = tex, ICON_PS1, ICON_PS1, frames
+	m.light, m.two_sided = ICON_LIGHT_OBJECT, true
+	h :: f32(ICON_PS1) / 2
+	quad(m, {{-h, -h, 0}, {h, -h, 0}, {h, h, 0}, {-h, h, 0}}, {0, 0, -1}, {{0, 0}, {ICON_PS1, 0}, {ICON_PS1, ICON_PS1}, {0, ICON_PS1}}, allocator)
+	model_fit(m)
+	return {kind = .PS1, frames = frames, model = m, step = -1}, true
 }
 
 // The icon of the first save, by directory name, of the PS2 card whose
@@ -281,6 +310,15 @@ ICON_LIGHT_FLAT :: Icon_Light {
 	ambient = {1, 1, 1},
 }
 
+// The light on a model that brings none of its own (a PS1 icon, a case, a
+// PS2 icon without an icon.sys): from the viewer's upper left, so a face
+// front on shows its own colours and the sides and top a shade darker.
+ICON_LIGHT_OBJECT :: Icon_Light {
+	dir     = {{0.35, 0.35, 0.868}, {}, {}},
+	col     = {{0.6, 0.6, 0.6}, {}, {}},
+	ambient = {0.55, 0.55, 0.55},
+}
+
 // The light an icon.sys gives its icons; ICON_LIGHT_FLAT for a file that is
 // not an icon.sys. A value that is not a finite number counts as 0.
 icon_sys_light :: proc(sys: []u8) -> Icon_Light {
@@ -329,32 +367,125 @@ icon_spin :: proc(vblank: u64) -> int {
 	return int(vblank / SPIN_VBLANKS % SPIN_STEPS)
 }
 
-// A PS2 icon's model, kept to draw it again at another spin step: its first
-// shape's vertices (3 a triangle), its texture and its light, and the fit
-// that keeps every step inside ICON_PS2 square.
+// A grid item's model, kept to draw it again at another size, spin step or
+// frame: its triangles' vertices (3 a triangle), its texture (frames
+// pictures of tw x th, one above another, ARGB, alpha 0 a hole) and its
+// light, and its extent: r the farthest any vertex is from the spin's
+// axis, lo_y and hi_y its top and bottom, so every step fits the picture.
+// A two-sided model's faces are lit on whichever side faces the viewer.
 Icon_Model :: struct {
-	pos:   [][3]f32, // model units
-	nrm:   [][3]f32, // unit length
-	uv:    [][2]f32, // texels
-	col:   [][3]f32, // 0..1
-	tex:   []u16, // ICO_TEX x ICO_TEX RGB555
-	light: Icon_Light,
-	k, oy: f32, // pixels a model unit; the picture's y of y = 0
+	pos:          [dynamic][3]f32, // model units, y down, the viewer on -z
+	nrm:          [dynamic][3]f32, // unit length
+	uv:           [dynamic][2]f32, // texels of one frame
+	col:          [dynamic][3]f32, // 0..1
+	tex:          []u32,
+	tw, th:       int,
+	frames:       int,
+	light:        Icon_Light,
+	two_sided:    bool,
+	r, lo_y, hi_y: f32,
 }
 
-// Draw a PS2 icon at spin step (0 front on) into its px, unless px holds
-// that step already.
-icon_turn :: proc(icon: ^Save_Icon, step: int) {
-	if icon.kind != .PS2 || icon.model == nil || icon.step == step {
+// Draw icon's model side x side at spin step (0 front on) and frame into
+// its px, unless px holds that drawing already; px is made in allocator
+// when there is none or its side differs (the launcher lets the old one go
+// with its layout).
+icon_draw :: proc(icon: ^Save_Icon, side, step, frame: int, allocator := context.allocator) {
+	if icon.model == nil || side <= 0 {
 		return
 	}
-	ico_draw(icon.model^, step, icon.px)
-	icon.step = step
+	if icon.px != nil && icon.side == side {
+		if icon.step == step && icon.frame == frame {
+			return
+		}
+	} else {
+		icon.px = make([]u32, side * side, allocator)
+		icon.side = side
+	}
+	ico_draw(icon.model^, step, frame, icon.px, side)
+	icon.step, icon.frame = step, frame
 }
 
-// A PS2 .ico's first shape under light, drawn front on into ICON_PS2
-// square. False for a file whose counts or sizes do not fit it. Only the
-// first shape: an animated model's other shapes and keys are not played.
+// Let go of icon's drawing (it lives in the launcher's icon arena), and of
+// a case's model, made for one block size: both are made again when next
+// drawn.
+icon_forget :: proc(icon: ^Save_Icon) {
+	icon.px, icon.side = nil, 0
+	if icon.kind == .Case {
+		icon.model = nil
+	}
+}
+
+// Add to m the quad p (corners in order round it) facing n, its corners'
+// texels uv, at the model's own colour.
+@(private = "file")
+quad :: proc(m: ^Icon_Model, p: [4][3]f32, n: [3]f32, uv: [4][2]f32, allocator := context.allocator) {
+	if m.pos == nil {
+		m.pos = make([dynamic][3]f32, allocator)
+		m.nrm = make([dynamic][3]f32, allocator)
+		m.uv = make([dynamic][2]f32, allocator)
+		m.col = make([dynamic][3]f32, allocator)
+	}
+	for c in ([6]int{0, 1, 2, 0, 2, 3}) {
+		append(&m.pos, p[c])
+		append(&m.nrm, n)
+		append(&m.uv, uv[c])
+		append(&m.col, [3]f32{1, 1, 1})
+	}
+}
+
+// Set m's extent from its vertices.
+@(private = "file")
+model_fit :: proc(m: ^Icon_Model) {
+	m.r, m.lo_y, m.hi_y = 0, 1e9, -1e9
+	for p in m.pos {
+		m.r = max(m.r, linalg.length(p.xz))
+		m.lo_y, m.hi_y = min(m.lo_y, p.y), max(m.hi_y, p.y)
+	}
+}
+
+// A case's depth, its front's height 1: a DVD case's 14 mm on 190.
+CASE_DEPTH :: 0.075
+
+// The size in pixels of the front of a case aspect wide (its front's width
+// over its height), drawn front on into a side x side picture: the size its
+// front's picture is made, so it is drawn texel for pixel.
+case_front :: proc(aspect: f32, side: int) -> (w, h: int) {
+	r := linalg.length([2]f32{aspect / 2, CASE_DEPTH / 2})
+	k := f32(side - 2) / max(2 * r, 1)
+	return max(int(aspect * k + 0.5), 2), max(int(k + 0.5), 2)
+}
+
+// A case aspect wide: a box whose front (toward the viewer) shows front,
+// a fw x fh picture, its left side (the spine) colour spine and its other
+// faces colour body (RGB).
+case_model :: proc(aspect: f32, front: []u32, fw, fh: int, spine, body: u32, allocator := context.allocator) -> ^Icon_Model {
+	m := new(Icon_Model, allocator)
+	// The front, then a row of the solid colours: spine, body.
+	m.tw, m.th, m.frames = max(fw, 2), fh + 1, 1
+	m.tex = make([]u32, m.tw * m.th, allocator)
+	for y in 0 ..< fh {
+		copy(m.tex[y * m.tw:][:fw], front[y * fw:][:fw])
+	}
+	m.tex[fh * m.tw], m.tex[fh * m.tw + 1] = 0xff000000 | spine, 0xff000000 | body
+	m.light = ICON_LIGHT_OBJECT
+	x, y, z := aspect / 2, f32(0.5), f32(CASE_DEPTH / 2)
+	fu, fv := f32(fw), f32(fh)
+	quad(m, {{-x, -y, -z}, {x, -y, -z}, {x, y, -z}, {-x, y, -z}}, {0, 0, -1}, {{0, 0}, {fu, 0}, {fu, fv}, {0, fv}}, allocator)
+	solid :: proc(t: f32, v: f32) -> [4][2]f32 {return {{t, v}, {t, v}, {t, v}, {t, v}}}
+	sv := fv + 0.5
+	quad(m, {{-x, -y, -z}, {-x, -y, z}, {-x, y, z}, {-x, y, -z}}, {-1, 0, 0}, solid(0.5, sv), allocator)
+	quad(m, {{x, -y, -z}, {x, -y, z}, {x, y, z}, {x, y, -z}}, {1, 0, 0}, solid(1.5, sv), allocator)
+	quad(m, {{-x, -y, z}, {x, -y, z}, {x, y, z}, {-x, y, z}}, {0, 0, 1}, solid(1.5, sv), allocator)
+	quad(m, {{-x, -y, -z}, {x, -y, -z}, {x, -y, z}, {-x, -y, z}}, {0, -1, 0}, solid(1.5, sv), allocator)
+	quad(m, {{-x, y, -z}, {x, y, -z}, {x, y, z}, {-x, y, z}}, {0, 1, 0}, solid(1.5, sv), allocator)
+	model_fit(m)
+	return m
+}
+
+// A PS2 .ico's first shape under light. False for a file whose counts or
+// sizes do not fit it. Only the first shape: an animated model's other
+// shapes and keys are not played.
 ps2_icon :: proc(ico: []u8, light: Icon_Light, allocator := context.allocator) -> (icon: Save_Icon, ok: bool) {
 	if len(ico) < ICO_HEADER || u32le(ico, 0) != ICO_MAGIC {
 		return
@@ -387,18 +518,20 @@ ps2_icon :: proc(ico: []u8, light: Icon_Light, allocator := context.allocator) -
 		}
 		at += keys * 8
 	}
-	tex := make([]u16, ICO_TEX * ICO_TEX, allocator)
-	if !ico_texture(ico[at:], tex_type, tex) {
-		delete(tex, allocator)
+	tex16 := make([]u16, ICO_TEX * ICO_TEX, context.temp_allocator)
+	if !ico_texture(ico[at:], tex_type, tex16) {
 		return
 	}
 	m := new(Icon_Model, allocator)
-	m.tex, m.light = tex, light
-	m.pos = make([][3]f32, verts, allocator)
-	m.nrm = make([][3]f32, verts, allocator)
-	m.uv = make([][2]f32, verts, allocator)
-	m.col = make([][3]f32, verts, allocator)
-	r, lo_y, hi_y := f32(0), f32(1e9), f32(-1e9)
+	m.tex = make([]u32, ICO_TEX * ICO_TEX, allocator)
+	for v, i in tex16 {
+		m.tex[i] = argb555(v)
+	}
+	m.tw, m.th, m.frames, m.light = ICO_TEX, ICO_TEX, 1, light
+	m.pos = make([dynamic][3]f32, verts, allocator)
+	m.nrm = make([dynamic][3]f32, verts, allocator)
+	m.uv = make([dynamic][2]f32, verts, allocator)
+	m.col = make([dynamic][3]f32, verts, allocator)
 	for i in 0 ..< verts {
 		v := ico[ICO_HEADER + i * stride:][:stride]
 		p := [3]f32{f32(s16le(v, 0)), f32(s16le(v, 2)), f32(s16le(v, 4))}
@@ -410,15 +543,9 @@ ps2_icon :: proc(ico: []u8, light: Icon_Light, allocator := context.allocator) -
 		m.uv[i] = {f32(s16le(v, shapes * 8 + 8)), f32(s16le(v, shapes * 8 + 10))} * ICO_TEX / 4096
 		c := v[shapes * 8 + 12:]
 		m.col[i] = {f32(c[0]), f32(c[1]), f32(c[2])} / 255
-		// The farthest from the spin's axis, so every step fits.
-		r = max(r, linalg.length(p.xz))
-		lo_y, hi_y = min(lo_y, p.y), max(hi_y, p.y)
 	}
-	m.k = f32(ICON_PS2 - 2) / max(2 * r, hi_y - lo_y, 1)
-	m.oy = (f32(ICON_PS2) - (hi_y - lo_y) * m.k) / 2 - lo_y * m.k
-	icon = {.PS2, 1, make([]u32, ICON_PS2 * ICON_PS2, allocator), m, -1}
-	icon_turn(&icon, 0)
-	return icon, true
+	model_fit(m)
+	return {kind = .PS2, frames = 1, model = m, step = -1}, true
 }
 
 // Unpack an .ico's texture into tex: 128x128 raw, or with texture type bit
@@ -474,19 +601,23 @@ ico_texture :: proc(b: []u8, tex_type: u32, tex: []u16) -> bool {
 	return out == len(tex)
 }
 
-// Draw model m turned step steps about its y axis into px, clear around
-// it: each vertex shaded by its turned normal, the shade and vertex colour
-// blended across each triangle and laid on its texel, nearer z drawn over
-// farther.
+// Draw model m turned step steps about its y axis, at frame, into px (N x
+// N), clear around it: the model fitted to N less a pixel each side, each
+// vertex shaded by its turned normal, the shade and vertex colour blended
+// across each triangle and laid on its texel, a texel of alpha 0 a hole,
+// nearer z drawn over farther.
 @(private = "file")
-ico_draw :: proc(m: Icon_Model, step: int, px: []u32) {
-	N :: ICON_PS2
+ico_draw :: proc(m: Icon_Model, step, frame: int, px: []u32, N: int) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	slice.fill(px[:N * N], 0)
 	a := f32(step) * 2 * math.PI / SPIN_STEPS
 	ca, sa := math.cos(a), math.sin(a)
 	turn :: proc(v: [3]f32, c, s: f32) -> [3]f32 {return {v.x * c + v.z * s, v.y, v.z * c - v.x * s}}
-	depth: [N * N]f32
-	slice.fill(depth[:], 1e9)
+	k := f32(N - 2) / max(2 * m.r, m.hi_y - m.lo_y, 1e-6)
+	oy := (f32(N) - (m.hi_y - m.lo_y) * k) / 2 - m.lo_y * k
+	depth := make([]f32, N * N, context.temp_allocator)
+	slice.fill(depth, 1e9)
+	tex := m.tex[clamp(frame, 0, m.frames - 1) * m.tw * m.th:][:m.tw * m.th]
 	// The count first: a range's end is read again each pass.
 	tris := len(m.pos) / 3
 	for t in 0 ..< tris {
@@ -495,9 +626,13 @@ ico_draw :: proc(m: Icon_Model, step: int, px: []u32) {
 		for c in 0 ..< 3 {
 			i := t * 3 + c
 			p := turn(m.pos[i], ca, sa)
-			sx[c], sy[c], sz[c] = p.x * m.k + N / 2, p.y * m.k + m.oy, p.z
+			sx[c], sy[c], sz[c] = p.x * k + f32(N) / 2, p.y * k + oy, p.z
 			su[c], sv[c] = m.uv[i].x, m.uv[i].y
-			shade[c] = m.col[i] * icon_shade(m.light, turn(m.nrm[i], ca, sa))
+			n := turn(m.nrm[i], ca, sa)
+			if m.two_sided && n.z > 0 {
+				n = -n
+			}
+			shade[c] = m.col[i] * icon_shade(m.light, n)
 		}
 		area := (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0])
 		if abs(area) < 1e-6 {
@@ -521,10 +656,14 @@ ico_draw :: proc(m: Icon_Model, step: int, px: []u32) {
 				if z >= depth[o] {
 					continue
 				}
+				tu := clamp(int(w0 * su[0] + w1 * su[1] + w2 * su[2]), 0, m.tw - 1)
+				tv := clamp(int(w0 * sv[0] + w1 * sv[1] + w2 * sv[2]), 0, m.th - 1)
+				texel := tex[tv * m.tw + tu]
+				if texel >> 24 == 0 {
+					continue
+				}
 				depth[o] = z
-				tu := clamp(int(w0 * su[0] + w1 * su[1] + w2 * su[2]), 0, ICO_TEX - 1)
-				tv := clamp(int(w0 * sv[0] + w1 * sv[1] + w2 * sv[2]), 0, ICO_TEX - 1)
-				px[o] = lit(argb555(m.tex[tv * ICO_TEX + tu]), w0 * shade[0] + w1 * shade[1] + w2 * shade[2])
+				px[o] = lit(texel, w0 * shade[0] + w1 * shade[1] + w2 * shade[2])
 			}
 		}
 	}

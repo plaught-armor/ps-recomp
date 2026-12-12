@@ -92,7 +92,7 @@ Set `PS_DATA` to use a different folder.
 | `discs/<disc id>/` | One folder per disc: saves, memory cards, converted and learned code. |
 | `discs/<disc id>/settings.tsv` | The disc's own launcher settings. |
 | `discs/<disc id>/thumb.ppm` | The disc's picture from the last time you quit. |
-| `covers/<disc id>.ppm` | A game's [cover art](launcher.md#cover-art); `.miss` when there is none. |
+| `covers/<disc id>.512.ppm` | A game's [cover art](launcher.md#cover-art); `.miss` when there is none. |
 | `discs/<disc id>/play.log` | What the disc's last launcher run printed. |
 
 ## Other settings

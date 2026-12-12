@@ -51,7 +51,7 @@ fake_fetch :: proc(url, out: string) -> play.Cover_Got {
 // tag, the characters libretro swaps made '_', the URL %-encoded under the
 // system's repository; a serial's name from a Redump dat; the closest name
 // in a repository listing. The fetch (a fake one, from a file:// repository,
-// dat and listing): a cover kept as <id>.ppm shrunk to fit COVER_BOX, a
+// dat and listing): a cover kept as <id>COVER_EXT within COVER_BOX, a
 // symlink followed, a cover found under the region, dat, Disc 1 and listed
 // names in turn, the dat and listing fetched once and kept, a 404 under
 // every name kept as <id>.miss and not asked again (an older, empty miss
@@ -165,11 +165,11 @@ test_covers :: proc() {
 	// symlink), SLUS-8 5 (4 names, a symlink), SLUS-9 6 (4 names, the
 	// listed name and its symlink).
 	check(name, fetches == 29, fmt.tprint("fetches:", fetches))
-	check(name, exists(covers, "SLUS-5", ".ppm") && !exists(covers, "SLUS-5", ".miss"), "a cover found under the serial's region")
+	check(name, exists(covers, "SLUS-5", play.COVER_EXT) && !exists(covers, "SLUS-5", ".miss"), "a cover found under the serial's region")
 	check(name, exists(covers, "SLES-6", ".miss"), "a miss under every name")
-	check(name, exists(covers, "SLUS-7", ".ppm") && !exists(covers, "SLUS-7", ".miss"), "a cover found under the dat's name, its old miss gone")
-	check(name, exists(covers, "SLUS-8", ".ppm"), "a cover found under a set's first disc's name")
-	check(name, exists(covers, "SLUS-9", ".ppm"), "a cover found under the closest listed name")
+	check(name, exists(covers, "SLUS-7", play.COVER_EXT) && !exists(covers, "SLUS-7", ".miss"), "a cover found under the dat's name, its old miss gone")
+	check(name, exists(covers, "SLUS-8", play.COVER_EXT), "a cover found under a set's first disc's name")
+	check(name, exists(covers, "SLUS-9", play.COVER_EXT), "a cover found under the closest listed name")
 	kept, _ := os.read_entire_file(file(covers, "Sony_-_PlayStation_2.names"), context.temp_allocator)
 	check(name, string(kept) == "Listed Game (Japan)\nListed Game (USA) (Disc 2)\nListed Game (USA) (Rev 2)\nWide (USA)\n" && exists(covers, "Sony_-_PlayStation_2", ".dat"), fmt.tprintf("the look-ups kept: %q", kept))
 	// A miss recorded before the dat and listing were asked is asked again;
@@ -179,14 +179,14 @@ test_covers :: proc() {
 	play.covers_start(data, games, discs[:], {})
 	play.covers_wait()
 	check(name, fetches == 7, fmt.tprint("an old miss asked again, and the failure:", fetches))
-	check(name, exists(covers, "SLUS-1", ".ppm") && exists(covers, "SLES-2", ".ppm"), "a cover and a symlinked one kept")
-	check(name, exists(covers, "SLUS-3", ".miss") && !exists(covers, "SLUS-3", ".ppm"), "a 404 kept as a miss")
-	check(name, !exists(covers, "SLUS-4", ".miss") && !exists(covers, "SLUS-4", ".ppm") && !exists(covers, "SLUS-4", ".part"), "a failure leaves nothing")
-	if body, err := os.read_entire_file(file(covers, "SLUS-1.ppm"), context.temp_allocator); err == nil {
+	check(name, exists(covers, "SLUS-1", play.COVER_EXT) && exists(covers, "SLES-2", play.COVER_EXT), "a cover and a symlinked one kept")
+	check(name, exists(covers, "SLUS-3", ".miss") && !exists(covers, "SLUS-3", play.COVER_EXT), "a 404 kept as a miss")
+	check(name, !exists(covers, "SLUS-4", ".miss") && !exists(covers, "SLUS-4", play.COVER_EXT) && !exists(covers, "SLUS-4", ".part"), "a failure leaves nothing")
+	if body, err := os.read_entire_file(file(covers, "SLUS-1" + play.COVER_EXT), context.temp_allocator); err == nil {
 		w, h, _, pok := core.ppm_parse(body)
-		check(name, pok && w == play.COVER_BOX && h == play.COVER_BOX * H_ / W_, fmt.tprint("kept size:", w, h))
+		check(name, pok && w == W_ && h == H_, fmt.tprint("kept size, within the box:", w, h))
 	} else {
-		check(name, false, "no SLUS-1.ppm")
+		check(name, false, "no SLUS-1 cover")
 	}
 	fetches = 0
 	play.covers_start(data, games, discs[:], {})
@@ -200,20 +200,23 @@ test_covers :: proc() {
 	play.covers_wait()
 	check(name, fetches == 0, fmt.tprint("setting off:", fetches))
 
-	// The cover square: centred, clear above and below a wide cover.
-	n := play.ICON_PS2
-	px := play.cover_load(data, "SLUS-1", n, context.temp_allocator)
-	check(name, len(px) == n * n, fmt.tprint("cover pixels:", len(px)))
-	if len(px) == n * n {
-		check(name, px[0] == 0 && px[(n / 2) * n + 1] == 0xffff0000 && px[(n / 2) * n + n - 2] == 0xff0000ff && px[(n - 1) * n] == 0, fmt.tprintf("cover square: %8x %8x %8x", px[0], px[(n / 2) * n + 1], px[(n / 2) * n + n - 2]))
+	// A kept cover read back and made a case's front: each pixel its box's
+	// average, opaque.
+	cw, ch, crgb, cok := play.cover_read(data, "SLUS-1")
+	check(name, cok && cw == W_ && ch == H_, fmt.tprint("cover read:", cok, cw, ch))
+	if cok {
+		px := play.cover_fit(crgb, cw, ch, 20, 10, context.temp_allocator)
+		check(name, len(px) == 200 && px[5 * 20 + 1] == 0xffff0000 && px[5 * 20 + 19] == 0xff0000ff, fmt.tprintf("cover front: %8x %8x", px[5 * 20 + 1], px[5 * 20 + 19]))
 	}
-	check(name, play.cover_load(data, "SLUS-3", n, context.temp_allocator) == nil, "no cover, no pixels")
+	_, _, _, cok = play.cover_read(data, "SLUS-3")
+	check(name, !cok && play.cover_kept(data, "SLUS-1") && !play.cover_kept(data, "SLUS-3"), "no cover, none read")
 
-	// Order: a save icon beats the cover; the cover beats nothing.
+	// Order: a save icon beats the case; every game has a case, with its
+	// cover when one is kept.
 	icon := play.game_icon(data, games[0], discs[:], context.temp_allocator)
-	check(name, icon.kind == .Cover && len(icon.px) == n * n, fmt.tprint("cover icon:", icon.kind))
+	check(name, icon.kind == .Case && icon.cover, fmt.tprint("cover icon:", icon.kind, icon.cover))
 	icon = play.game_icon(data, games[2], discs[:], context.temp_allocator)
-	check(name, icon.kind == .None, fmt.tprint("no cover:", icon.kind))
+	check(name, icon.kind == .Case && !icon.cover, fmt.tprint("no cover:", icon.kind, icon.cover))
 	cards, _ := filepath.join({data, "discs", discs[0].id}, context.temp_allocator)
 	cards = core.disc_path(cards, .Cards, context.temp_allocator)
 	games[0].system = "ps1"

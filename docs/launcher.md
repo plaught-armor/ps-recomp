@@ -16,12 +16,12 @@ Run `play-bin` with no disc to open it:
   on a grey gradient, five to a row, sorted by title. The selected item
   glows. The title is the image's file name without its tags, such as
   `(USA)` or `(Disc 1)`. A name that is all tags shows the serial.
-- **Each item** is the icon of the game's first save on its memory
-  cards; a PS1 icon animates at the console's pace, and a PS2 icon is lit
-  by its save's own lights and turns while it is selected. A game with no save
-  shows its cover art. One with neither shows a plain case with its
-  title on it: upright with a blue spine for PS2, square with a grey
-  spine for PS1.
+- **Each item** is a 3D object that turns while it is selected: the icon
+  of the game's first save on its memory cards, or else the game's case.
+  A PS2 icon is lit by its save's own lights. A PS1 icon is a flat card
+  that animates at the console's pace. A case has the game's cover art on
+  its front, or its title when there is no cover: upright with a blue
+  spine for PS2, square with a grey spine for PS1.
   A save state's picture is never a game's picture.
 - **Discs of a set** are one item, with the disc count in its corner:
   files whose names differ only in their tags, one with `(Disc N)`. Disc 1
@@ -59,7 +59,10 @@ the background. It never waits for the download.
 - The dat and the cover list are downloaded only when a game needs them,
   and kept in `covers/`. They are downloaded again, once a start, only
   when the kept copy lacks a game.
-- Covers are kept in `covers/` in the data folder, as `<disc id>.ppm`.
+- Covers are kept in `covers/` in the data folder, as
+  `<disc id>.512.ppm`, at most 512 pixels on a side. Covers kept by
+  older versions as `<disc id>.ppm` are smaller; each is downloaded
+  again, and the old file can be deleted.
   A game the repository has no cover for under any of these names leaves
   `<disc id>.miss`, and is not asked for again. Delete that file to ask
   again. A failed download is tried again at the next start.

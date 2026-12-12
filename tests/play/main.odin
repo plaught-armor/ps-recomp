@@ -2451,10 +2451,10 @@ test_launcher :: proc() {
 	core.thumb_path = core.disc_path(b_dir, .Thumb, context.temp_allocator)
 	core.thumb_save(red, 320, 320, 240, .Xrgb)
 	core.thumb_path = ""
-	check(name, play.launcher_reload(&l, b) && l.sel == 1 && l.icons[1].kind == .None, "a thumbnail is no picture")
+	check(name, play.launcher_reload(&l, b) && l.sel == 1 && l.icons[1].kind == .Case && !l.icons[1].cover, "a thumbnail is no picture")
 	play.covers_wait()
 	covers, _ := filepath.join({data, "covers"}, context.temp_allocator)
-	cover_ppm, _ := filepath.join({covers, fmt.tprintf("%s.ppm", play.cover_id(l.games[1], l.discs[:]))}, context.temp_allocator)
+	cover_ppm, _ := filepath.join({covers, fmt.tprintf("%s%s", play.cover_id(l.games[1], l.discs[:]), play.COVER_EXT)}, context.temp_allocator)
 	red_rgb := make([]u8, play.COVER_BOX * play.COVER_BOX * 3, context.temp_allocator)
 	for i in 0 ..< play.COVER_BOX * play.COVER_BOX {
 		red_rgb[3 * i] = 0xff
@@ -2463,12 +2463,12 @@ test_launcher :: proc() {
 	if os.write_entire_file(cover_ppm, core.ppm_encode(play.COVER_BOX, play.COVER_BOX, red_rgb)) != nil {
 		check(name, false, "cannot write the cover")
 	}
-	check(name, play.launcher_reload(&l, b) && l.sel == 1 && l.icons[1].kind == .Cover, "reload keeps b with its cover")
+	check(name, play.launcher_reload(&l, b) && l.sel == 1 && l.icons[1].kind == .Case && l.icons[1].cover, "reload keeps b with its cover")
 	px := make([]u32, W * H, context.temp_allocator)
 	play.launcher_draw(&l, px)
 	lo = l.layout
 	b1 := lo.grid_x + lo.pitch
-	check(name, l.icons[1].kind == .Cover && l.icons[0].kind == .None, fmt.tprint("icons:", l.icons[0].kind, l.icons[1].kind))
+	check(name, l.icons[1].cover && !l.icons[0].cover, fmt.tprint("covers:", l.icons[0].cover, l.icons[1].cover))
 	// The selected item glows: above it, lighter than above the one left of
 	// it, though the background darkens to the right; no box round it.
 	above, beside := px[(lo.list_y - 2) * W + b1 + lo.block / 2], px[(lo.list_y - 2) * W + lo.grid_x + lo.block / 2]

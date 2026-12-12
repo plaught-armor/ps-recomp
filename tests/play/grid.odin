@@ -120,9 +120,17 @@ test_save_icon :: proc() {
 	name :: "save_icon"
 	card := ps1_card()
 	icon, found, bad := play.ps1_icon(card, context.temp_allocator)
-	check(name, found && !bad && icon.kind == .PS1 && icon.frames == 3 && len(icon.px) == 3 * 256, fmt.tprint("ps1 card:", found, bad, icon.kind, icon.frames))
-	if found && len(icon.px) == 3 * 256 {
-		check(name, icon.px[0] == RED && icon.px[1] == 0 && icon.px[256] == GREEN && icon.px[2 * 256 + 254] == BLUE && icon.px[2 * 256 + 255] == 0, fmt.tprintf("ps1 frames: %8x %8x %8x %8x", icon.px[0], icon.px[1], icon.px[256], icon.px[512]))
+	check(name, found && !bad && icon.kind == .PS1 && icon.frames == 3 && icon.model != nil && len(icon.model.tex) == 3 * 256, fmt.tprint("ps1 card:", found, bad, icon.kind, icon.frames))
+	if found && icon.model != nil && len(icon.model.tex) == 3 * 256 {
+		t := icon.model.tex
+		check(name, t[0] == RED && t[1] == 0 && t[256] == GREEN && t[2 * 256 + 254] == BLUE && t[2 * 256 + 255] == 0, fmt.tprintf("ps1 frames: %8x %8x %8x %8x", t[0], t[1], t[256], t[512]))
+		// A flat card: front on, each frame's texel at full light.
+		n :: 64
+		for f in 0 ..< 3 {
+			play.icon_draw(&icon, n, 0, f, context.temp_allocator)
+			want := [?]u32{RED, GREEN, BLUE}
+			check(name, slice.contains(icon.px, want[f]) && icon.px[0] == 0, fmt.tprint("ps1 frame drawn:", f))
+		}
 	}
 	_, found, bad = play.ps1_icon(card[:1000], context.temp_allocator)
 	check(name, !found && bad, "a cut card is bad")
@@ -164,7 +172,10 @@ test_save_icon :: proc() {
 	}
 	for c in icos {
 		got, ok := play.ps2_icon(c.ico, play.ICON_LIGHT_FLAT, context.temp_allocator)
-		n := play.ICON_PS2
+		n :: 96
+		if ok {
+			play.icon_draw(&got, n, 0, 0, context.temp_allocator)
+		}
 		check(name, ok && got.kind == .PS2 && len(got.px) == n * n && got.px[5 * n + 5] == c.want && got.px[(n - 5) * n + n - 5] == 0, fmt.tprintf("ps2 icon, %s: %v %v %8x", c.what, ok, got.kind, got.px[5 * n + 5] if len(got.px) == n * n else 0))
 	}
 	good := ps2_ico(0x07, raw)
@@ -213,17 +224,23 @@ test_save_icon :: proc() {
 	// step a 2 vblanks, 150 a turn; a half turn shows the triangle mirrored
 	// left to right, and a turn back to the front draws the same picture.
 	half := play.Icon_Light{ambient = {0.5, 0.5, 0.5}}
-	n := play.ICON_PS2
+	n :: 96
 	shaded, sok := play.ps2_icon(ps2_ico(0x07, raw), half, context.temp_allocator)
-	check(name, sok && shaded.step == 0, "a lit icon")
+	check(name, sok && shaded.px == nil, "a lit icon, not drawn until asked")
 	if sok {
+		play.icon_draw(&shaded, n, 0, 0, context.temp_allocator)
 		check(name, shaded.px[0] == 0 && shaded.px[n - 1] == 0 && shaded.px[n * n - 1] == 0 && shaded.px[5 * n + 5] == 0xff800000, fmt.tprintf("lit: %8x %8x %8x %8x", shaded.px[0], shaded.px[n - 1], shaded.px[n * n - 1], shaded.px[5 * n + 5]))
 		front := slice.clone(shaded.px, context.temp_allocator)
 		check(name, shaded.px[(n - 20) * n + 8] == 0xff800000 && shaded.px[(n - 20) * n + n - 9] != 0xff800000, "the front: the lower left half")
-		play.icon_turn(&shaded, play.SPIN_STEPS / 2)
+		play.icon_draw(&shaded, n, play.SPIN_STEPS / 2, 0, context.temp_allocator)
 		check(name, shaded.step == play.SPIN_STEPS / 2 && shaded.px[(n - 20) * n + 8] != 0xff800000 && shaded.px[(n - 20) * n + n - 9] == 0xff800000, fmt.tprintf("a half turn: %8x %8x", shaded.px[(n - 20) * n + 8], shaded.px[(n - 20) * n + n - 9]))
-		play.icon_turn(&shaded, 0)
+		play.icon_draw(&shaded, n, 0, 0, context.temp_allocator)
 		check(name, slice.equal(front, shaded.px), "back to the front")
+		// Another size draws again at that size; the same one is kept.
+		play.icon_draw(&shaded, 48, 0, 0, context.temp_allocator)
+		kept := raw_data(shaded.px)
+		play.icon_draw(&shaded, 48, 0, 0, context.temp_allocator)
+		check(name, len(shaded.px) == 48 * 48 && raw_data(shaded.px) == kept, "redrawn at another size, kept at the same")
 	}
 	for c in ([?][2]int{{0, 0}, {1, 0}, {2, 1}, {299, 149}, {300, 0}, {301, 0}}) {
 		check(name, play.icon_spin(u64(c[0])) == c[1], fmt.tprint("spin at vblank", c[0], play.icon_spin(u64(c[0]))))
@@ -249,7 +266,7 @@ test_save_icon :: proc() {
 	check(name, icon.kind == .PS1 && icon.frames == 3, fmt.tprint("slot2 after a bad slot1:", icon.kind, icon.frames))
 	_ = os.remove(slot2)
 	icon = play.game_icon(data, g, discs[:], context.temp_allocator)
-	check(name, icon.kind == .None, fmt.tprint("a bad card alone:", icon.kind))
+	check(name, icon.kind == .Case, fmt.tprint("a bad card alone, its case:", icon.kind))
 	// A set whose second disc has a save state's thumbnail: not a picture.
 	g.discs = {0, 1}
 	thumb_dir, _ := filepath.join({data, "discs", discs[1].id}, context.temp_allocator)
@@ -263,10 +280,10 @@ test_save_icon :: proc() {
 	core.thumb_save(red, 320, 320, 240, .Xrgb)
 	core.thumb_path = ""
 	icon = play.game_icon(data, g, discs[:], context.temp_allocator)
-	check(name, icon.kind == .None, fmt.tprint("a thumbnail:", icon.kind))
+	check(name, icon.kind == .Case, fmt.tprint("a thumbnail, its case:", icon.kind))
 	g.discs = {0}
 	icon = play.game_icon(data, g, discs[:], context.temp_allocator)
-	check(name, icon.kind == .None, fmt.tprint("never played:", icon.kind))
+	check(name, icon.kind == .Case && !icon.cover, fmt.tprint("never played, its case:", icon.kind))
 }
 
 // Twelve games on a 480 x 360 picture, GRID_COLS wide, the last a set of
@@ -382,6 +399,8 @@ test_launcher_grid :: proc() {
 	l.icons[1] = {}
 
 	// The set's badge, in its item's bottom right corner; none on game 10.
+	// Games 2 and 3 have no cover: their case cards.
+	l.icons[2], l.icons[3] = {kind = .Case, frames = 1}, {kind = .Case, frames = 1}
 	play.launcher_draw(&l, px)
 	x10, y10 := at(&l, 10)
 	b := lo.block
@@ -394,12 +413,15 @@ test_launcher_grid :: proc() {
 	line := (core.FONT_GLYPH + 1) * k
 	check(name, has_color(px, W, x2, y2 + line, b, line, 0xffffff), "a title's second line")
 	check(name, !has_color(px, W, x2 + b, y2, lo.pitch - b, b, 0xffffff) && !has_color(px, W, x2, y2 + b, b, lo.row_pitch - b, 0xffffff), "a title kept inside its item")
-	// Its stand-in case: a PS1 card the item's square with a grey spine; a
-	// PS2 one (game 3) upright and narrower, its spine blue.
-	check(name, px[(y2 + b - 2) * W + x2 + b - 2] == 0x24262c && px[(y2 + b / 2) * W + x2 + 1] == 0xb0b2ba, fmt.tprintf("a PS1 card: %6x %6x", px[(y2 + b - 2) * W + x2 + b - 2], px[(y2 + b / 2) * W + x2 + 1]))
+	// Its case, front on: a PS1 one the item's square with a grey spine
+	// strip on its front; a PS2 one (game 3) upright and narrower, its
+	// strip blue, the item clear beside it.
+	check(name, l.icons[2].kind == .Case && px[(y2 + b - 4) * W + x2 + b - 4] == 0x24262c && px[(y2 + b / 2) * W + x2 + 3] == 0xb0b2ba, fmt.tprintf("a PS1 case: %v %6x %6x", l.icons[2].kind, px[(y2 + b - 4) * W + x2 + b - 4], px[(y2 + b / 2) * W + x2 + 3]))
 	l.games[3].system = "ps2"
+	play.icon_forget(&l.icons[3])
 	play.launcher_draw(&l, px)
 	x3, y3 := at(&l, 3)
-	cx := x3 + (b - b * 5 / 7) / 2
-	check(name, px[(y3 + b / 2) * W + x3] != 0x24262c && px[(y3 + b / 2) * W + x3] != 0x1e3c9c && px[(y3 + b / 2) * W + cx + 1] == 0x1e3c9c && px[(y3 + b - 2) * W + cx + b * 5 / 7 - 2] == 0x24262c, "a PS2 card")
+	fw := (b - 2) * 5 / 7
+	cx := x3 + (b - fw) / 2
+	check(name, px[(y3 + b / 2) * W + x3 + 1] != 0x24262c && px[(y3 + b / 2) * W + x3 + 1] != 0x1e3c9c && px[(y3 + b / 2) * W + cx + 3] == 0x1e3c9c && px[(y3 + b - 4) * W + cx + fw - 4] == 0x24262c, fmt.tprintf("a PS2 case: %6x %6x %6x", px[(y3 + b / 2) * W + x3 + 1], px[(y3 + b / 2) * W + cx + 3], px[(y3 + b - 4) * W + cx + fw - 4]))
 }
