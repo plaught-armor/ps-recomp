@@ -2129,14 +2129,21 @@ native_program :: proc(a: ^native.Asm, words: []u32, ext: []bool, entries: []u32
 		entry = make(map[u32]native.Label, len(labels), context.temp_allocator)
 		for pc, l in labels {entry[pc] = l}
 		native.jmp(a, dispatch)
-		for pc, n in carry {
+		// The stubs go in pc order, not the map's, so the same programs
+		// make the same bytes: each carry pc was set where it went into
+		// pcs, which rises with the pair index.
+		stubs := 0
+		for pc in pcs {
+			n := carry[pc] or_continue
 			stub := native.new_label(a)
 			native.bind(a, stub)
 			cycle_add(a, u, -i64(n))
 			native.jmp(a, labels[pc])
 			entry[pc] = stub
+			stubs += 1
 		}
-		carry_stubs += len(carry)
+		assert(stubs == len(carry), "vu: a carry label is missing from pcs")
+		carry_stubs += stubs
 	}
 	native.bind(a, dispatch)
 	native.search(a, pcs[:], entry, exit) // a miss leaves at T
