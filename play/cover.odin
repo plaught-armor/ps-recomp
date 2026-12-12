@@ -95,15 +95,17 @@ cover_fetch: proc(url, out: string) -> Cover_Got = curl_fetch
 @(private = "file")
 COVER_LINK_MAX :: 256
 
-// What the fetch thread gets a game: its cover, its icon.
+// What the fetch thread gets a game: its cover, its icon from ps2iodb, its
+// icon from its own disc (disc_icon.odin).
 @(private = "file")
 Cover_Want :: enum u8 {
 	Cover,
 	Icon,
+	Disc,
 }
 
 // The fetch thread and its work: games' ids, systems, plain cover names
-// (cover_name), serials and wants, heap allocated, freed when the thread is
+// (cover_name), serials, disc image paths and wants, heap allocated, freed when the thread is
 // joined. index holds each system's dat and listings (0 PS1, 1 PS2) once a
 // game needs them, the thread's own, freed when it ends. got counts covers
 // and icons kept so far, busy is set while the thread runs, stop asks it to
@@ -116,6 +118,7 @@ Cover_Worker :: struct {
 	systems: []string,
 	names:   []string,
 	serials: []string,
+	paths:   []string,
 	wants:   []bit_set[Cover_Want],
 	index:   [2]Cover_Index,
 	got:     int,
@@ -352,8 +355,9 @@ cover_id :: proc(g: Game, discs: []Library_Disc) -> string {
 	return discs[g.discs[0]].id
 }
 
-// Start fetching the covers of games that have neither a kept cover nor a
-// miss record, unless covers are off or the last fetch is still running.
+// Start fetching the covers and icons of games that have neither one kept
+// nor a miss record, unless the last fetch is still running: from the
+// network only when covers are on, from each game's own disc always.
 covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global: core.Settings) {
 	if worker.thread != nil {
 		if sync.atomic_load(&worker.busy) {
@@ -361,13 +365,12 @@ covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global:
 		}
 		covers_wait()
 	}
-	if !covers_on(global) {
-		return
-	}
+	on := covers_on(global)
 	ids := make([dynamic]string)
 	systems := make([dynamic]string)
 	names := make([dynamic]string)
 	serials := make([dynamic]string)
+	paths := make([dynamic]string)
 	wants := make([dynamic]bit_set[Cover_Want])
 	missed :: proc(data, id, ext: string) -> bool {
 		mark, err := os.read_entire_file(cover_path(data, id, ext), context.temp_allocator)
@@ -376,11 +379,16 @@ covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global:
 	for g in games {
 		id := cover_id(g, discs)
 		want: bit_set[Cover_Want]
-		if !cover_kept(data, id) && !missed(data, id, ".miss") {
+		if on && !cover_kept(data, id) && !missed(data, id, ".miss") {
 			want += {.Cover}
 		}
-		if g.system == "ps2" && !icon_kept(data, id) && !missed(data, id, ICON_MISS) {
-			want += {.Icon}
+		if (g.system == "ps1" || g.system == "ps2") && !icon_kept(data, id) {
+			if on && g.system == "ps2" && !missed(data, id, ICON_MISS) {
+				want += {.Icon}
+			}
+			if !missed(data, id, DISC_MISS) {
+				want += {.Disc}
+			}
 		}
 		if want == {} {
 			continue
@@ -390,10 +398,11 @@ covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global:
 		append(&systems, strings.clone(d.info[.System]))
 		append(&names, cover_name(d.info[.Path]))
 		append(&serials, strings.clone(d.info[.Serial]))
+		append(&paths, strings.clone(d.info[.Path]))
 		append(&wants, want)
 	}
 	if len(ids) == 0 {
-		free_strings(ids[:], systems[:], names[:], serials[:])
+		free_strings(ids[:], systems[:], names[:], serials[:], paths[:])
 		delete(wants)
 		return
 	}
@@ -401,11 +410,11 @@ covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global:
 	if err := os.make_directory_all(dir); err != nil && !(err == .Exist && os.is_dir(dir)) {
 		fmt.eprintln("play: cannot make", dir)
 		delete(dir)
-		free_strings(ids[:], systems[:], names[:], serials[:])
+		free_strings(ids[:], systems[:], names[:], serials[:], paths[:])
 		delete(wants)
 		return
 	}
-	worker.dir, worker.ids, worker.systems, worker.names, worker.serials, worker.wants = dir, ids[:], systems[:], names[:], serials[:], wants[:]
+	worker.dir, worker.ids, worker.systems, worker.names, worker.serials, worker.paths, worker.wants = dir, ids[:], systems[:], names[:], serials[:], paths[:], wants[:]
 	sync.atomic_store(&worker.stop, false)
 	sync.atomic_store(&worker.busy, true)
 	worker.thread = thread.create_and_start_with_data(&worker, cover_work)
@@ -440,11 +449,11 @@ covers_wait :: proc() {
 		return
 	}
 	thread.destroy(worker.thread)
-	free_strings(worker.ids, worker.systems, worker.names, worker.serials)
+	free_strings(worker.ids, worker.systems, worker.names, worker.serials, worker.paths)
 	delete(worker.wants)
 	delete(worker.dir)
 	worker.thread, worker.dir = nil, ""
-	worker.ids, worker.systems, worker.names, worker.serials, worker.wants = nil, nil, nil, nil, nil
+	worker.ids, worker.systems, worker.names, worker.serials, worker.paths, worker.wants = nil, nil, nil, nil, nil, nil
 }
 
 @(private = "file")
@@ -457,7 +466,9 @@ free_strings :: proc(lists: ..[]string) {
 	}
 }
 
-// The fetch thread: each game's cover, then its icon, in turn.
+// The fetch thread: each game's cover, then its icon from ps2iodb, then,
+// when that found none, its icon from its disc, in turn. With no curl, the
+// discs are still read.
 @(private = "file")
 cover_work :: proc(p: rawptr) {
 	w := (^Cover_Worker)(p)
@@ -468,22 +479,47 @@ cover_work :: proc(p: rawptr) {
 		}
 		x = {}
 	}
+	offline := false
 	games: for _, i in w.ids {
 		for want in w.wants[i] {
 			if sync.atomic_load(&w.stop) {
 				break games
 			}
-			got := cover_get(w, i) if want == .Cover else icon_get(w, i)
+			got: Cover_Got
+			switch want {
+			case .Cover, .Icon:
+				if offline {
+					continue
+				}
+				got = cover_get(w, i) if want == .Cover else icon_get(w, i)
+			case .Disc:
+				if icon_kept(filepath.dir(w.dir), w.ids[i]) {
+					continue
+				}
+				got = disc_get(w, i)
+			}
 			free_all(context.temp_allocator)
 			if got == .No_Tool {
 				fmt.eprintln("play: no curl to fetch cover art with")
-				break games
+				offline = true
 			}
 			if got == .Got {
 				sync.atomic_add(&w.got, 1)
 			}
 		}
 	}
+}
+
+// Keep game i of the work's icon from its disc image (disc_icon_get);
+// record its miss as <id>.disc.miss when the disc has none.
+@(private = "file")
+disc_get :: proc(work: ^Cover_Worker, i: int) -> Cover_Got {
+	miss := cover_path(filepath.dir(work.dir), work.ids[i], DISC_MISS)
+	got := disc_icon_get(filepath.dir(work.dir), work.paths[i], work.ids[i], work.systems[i])
+	if got == .Missing {
+		_ = os.write_entire_file(miss, transmute([]u8)string(MISS_MARK))
+	}
+	return got
 }
 
 // Fetch game i of the work's icon from ps2iodb into its icon_dir, from the

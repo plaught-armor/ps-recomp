@@ -48,7 +48,7 @@ ICON_FRAMES :: 3
 
 @(private = "file")
 CARD_BYTES :: 128 * 1024
-@(private = "file")
+@(private)
 CARD_FRAME :: 128
 @(private = "file")
 CARD_BLOCK :: 8192
@@ -120,26 +120,44 @@ game_icon :: proc(data: string, g: Game, discs: []Library_Disc, allocator := con
 }
 
 // <data>/icons/<id>: the icon kept for the game whose first disc is id when
-// its cards have none, as a PS2 save keeps one (icon.sys and the .ico it
-// names). The cover thread keeps ps2iodb's there (icon_db.odin).
+// its cards have none: a PS2 icon as a save keeps one (icon.sys and the
+// .ico it names), a PS1 icon as its save's title and icon frames
+// (ICON_PS1_KEPT). The cover thread keeps ps2iodb's there (icon_db.odin),
+// and the disc's own (disc_icon.odin).
 icon_dir :: proc(data, id: string, allocator := context.temp_allocator) -> string {
 	p, _ := filepath.join({data, "icons", id}, allocator)
 	return p
 }
 
-// Whether id's icon_dir has an icon.sys: an icon is kept there.
+// The name of a kept PS1 icon's frames in its icon_dir.
+ICON_PS1_KEPT :: "ps1.title"
+
+// Whether id's icon_dir has an icon.sys or a PS1 icon's frames: an icon is
+// kept there.
 icon_kept :: proc(data, id: string) -> bool {
-	p, _ := filepath.join({icon_dir(data, id), "icon.sys"}, context.temp_allocator)
-	return os.exists(p)
+	dir := icon_dir(data, id)
+	p, _ := filepath.join({dir, "icon.sys"}, context.temp_allocator)
+	q, _ := filepath.join({dir, ICON_PS1_KEPT}, context.temp_allocator)
+	return os.exists(p) || os.exists(q)
 }
 
 // The icon kept for game g in its icon_dir, None without one.
 kept_icon :: proc(data: string, g: Game, discs: []Library_Disc, allocator := context.allocator) -> Save_Icon {
-	if g.system != "ps2" {
-		return {}
+	dir := icon_dir(data, cover_id(g, discs))
+	switch g.system {
+	case "ps2":
+		icon, _ := ps2_save_icon(dir, allocator)
+		return icon
+	case "ps1":
+		p, _ := filepath.join({dir, ICON_PS1_KEPT}, context.temp_allocator)
+		b, err := os.read_entire_file(p, context.temp_allocator)
+		if err != nil {
+			return {}
+		}
+		icon, _ := ps1_title_icon(b, allocator)
+		return icon
 	}
-	icon, _ := ps2_save_icon(icon_dir(data, cover_id(g, discs)), allocator)
-	return icon
+	return {}
 }
 
 // The icon of game g's first save on its discs' cards, None without one.

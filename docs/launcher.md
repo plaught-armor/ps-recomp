@@ -18,7 +18,8 @@ Run `play-bin` with no disc to open it:
   `(USA)` or `(Disc 1)`. A name that is all tags shows the serial.
 - **Each item** is a 3D object that turns while it is selected: the icon
   of the game's first save on its memory cards, else a PS2 game's
-  [downloaded icon](#cover-art), else the game's case.
+  [downloaded icon](#cover-art), else an [icon from the game's
+  disc](#cover-art), else the game's case.
   A PS2 icon is lit by its save's own lights. A PS1 icon is a flat card
   that animates at the console's pace. A case has the game's cover art on
   its front, or its title when there is no cover: upright with a blue
@@ -73,11 +74,19 @@ the background. It never waits for the download.
   `api.github.com` once, then asks `raw.githubusercontent.com` for the
   folder named after the title, such as `jak2` for `Jak II`. The same
   **Download covers** setting turns it off.
+- **Icons from the disc:** a game with no other icon is read for one
+  once, even with **Download covers** off: nothing is sent. On a PS2 disc,
+  a loose `.ICO` or `.ICN` file, such as Jak and Daxter's
+  `DRIVERS/SAVEGAME.ICO`; it is lit with the default lights. On a PS1
+  disc, a save's title block and icon frames inside a file, as the game
+  writes them to the card, smallest file first. A PS1 disc is read
+  whole at worst, which takes seconds.
 - An icon is kept in `icons/<disc id>/` in the data folder, as a memory
   card keeps a save's icon. A game ps2iodb has no icon for leaves
-  `covers/<disc id>.icon.miss`. Delete that file to ask again.
-- The download runs `curl`. Without it there are no covers or icons. The
-  web build has none.
+  `covers/<disc id>.icon.miss`, and a disc with none leaves
+  `covers/<disc id>.disc.miss`. Delete that file to ask again.
+- The download runs `curl`. Without it there are no covers or icons
+  from the network. The web build has none.
 
 ## Playing
 

@@ -7,6 +7,7 @@ import "core:slice"
 import "core:strings"
 import "ps:core"
 import "ps:play"
+import "ps:tests/discimg"
 
 // The fetches the fake fetcher was asked for.
 fetches: int
@@ -128,11 +129,74 @@ test_icon_db :: proc() {
 		check(name, s16(v, 2 * 24 + 18) == 4096 && s16(v, 24 + 16) == 4096, "uv in 4096ths")
 		tex := ico[20 + 3 * 24 + 20:]
 		check(name, u16(s16(tex, 0)) == 0x8000 | 31 << 10 && u16(s16(tex, 2 * 128 * 127)) == 0x8000 | 31, fmt.tprintf("texture rows bottom up: %4x %4x", u16(s16(tex, 0)), u16(s16(tex, 2 * 128 * 127))))
+		test_disc_icon(ico)
 	}
 	_, iok = play.icon_db_ico(transmute([]u8)string("v 0 0 0 1 1 1\nv 0 0 0 1 1 1\nv 0 0 0 1 1 1\nvn 0 0 1\nvn 0 0 1\nvn 0 0 1\nvt 0 0\nvt 0 0\nvt 0 0\nf 1/1/1 3/3/3 2/2/2\n"), pic, context.temp_allocator)
 	check(name, !iok, "ico: corners out of order")
 	_, iok = play.icon_db_ico(transmute([]u8)obj, nil, context.temp_allocator)
 	check(name, !iok, "ico: no texture")
+}
+
+// Icons off a game's disc: a PS2 disc's loose .ico, named for a save before
+// the rest and never SYS_NET.ICO; a PS1 title frame inside a file, after
+// other bytes or across a read's end, and not one whose palette is one
+// colour, whose reserved bytes are not 0 or whose title is no Shift-JIS; none on a disc with
+// neither, and Failed for no disc at all. Each kept icon is the game's icon.
+@(private = "file")
+test_disc_icon :: proc(ico: []u8) {
+	name := "disc icons"
+	data, _ := filepath.join({tmp, "disc_icon_data"}, context.temp_allocator)
+	iso :: proc(file, body: string) -> string {
+		img := discimg.make_iso(discimg.CNF_PS2, sub2_name = file, sub2 = body)
+		path, _ := filepath.join({tmp, fmt.tprintf("disc_icon_%s.iso", file[:len(file) - 2])}, context.temp_allocator)
+		_ = os.write_entire_file(path, img)
+		delete(img)
+		return path
+	}
+	broken := make([]u8, len(ico), context.temp_allocator)
+	copy(broken, ico)
+	broken[16] = 0xff // a vertex count past its end
+	title := make([]u8, 3 * 128, context.temp_allocator)
+	copy(title, "SC\x12\x01\x82\x60")
+	for c in 0 ..< 16 {
+		title[0x60 + 2 * c] = u8(c)
+	}
+	flat := make([]u8, 3 * 128, context.temp_allocator)
+	copy(flat, title)
+	for c in 0 ..< 16 {
+		flat[0x60 + 2 * c] = 0
+	}
+	prefix := strings.repeat("x", 777, context.temp_allocator)
+	junk := make([]u8, 3 * 128, context.temp_allocator) // reserved bytes not 0
+	copy(junk, title)
+	junk[0x48] = 1
+	bad_title := make([]u8, 3 * 128, context.temp_allocator) // a title byte no Shift-JIS starts with
+	copy(bad_title, title)
+	bad_title[6] = 0xfe
+	games := [?]struct {
+		id, system, file, body: string,
+		got:                    play.Cover_Got,
+		kind:                   play.Icon_Kind,
+	} {
+		{"SLUS-90001", "ps2", "SAVEGAME.ICO;1", string(ico), .Got, .PS2},
+		{"SLUS-90002", "ps2", "SYS_NET.ICO;1", string(ico), .Missing, .None},
+		{"SLUS-90003", "ps2", "SAVEGAME.ICO;1", string(broken), .Missing, .None},
+		{"SLUS-90004", "ps1", "SAVE.DAT;1", strings.concatenate({prefix, string(flat), string(title)}, context.temp_allocator), .Got, .PS1},
+		{"SLUS-90005", "ps1", "SAVE.DAT;1", strings.concatenate({prefix, string(flat), string(junk), string(bad_title)}, context.temp_allocator), .Missing, .None},
+		{"SLUS-90006", "ps1", "BIG.DAT;1", strings.concatenate({strings.repeat("x", 256 * 1024 - 100, context.temp_allocator), string(title)}, context.temp_allocator), .Got, .PS1},
+	}
+	for c in games {
+		got := play.disc_icon_get(data, iso(c.file, c.body), c.id, c.system)
+		discs := [?]play.Library_Disc{{id = c.id}}
+		icon := play.kept_icon(data, {system = c.system, discs = {0}}, discs[:], context.temp_allocator)
+		check(name, got == c.got && play.icon_kept(data, c.id) == (c.got == .Got) && icon.kind == c.kind, fmt.tprint(c.id, c.file, got, icon.kind))
+		if c.kind == .PS1 {
+			check(name, icon.frames == 2, fmt.tprint("PS1 title frame's icon frames:", icon.frames))
+		}
+	}
+	missing, _ := filepath.join({tmp, "no_such.iso"}, context.temp_allocator)
+	got := play.disc_icon_get(data, missing, "SLUS-90007", "ps2")
+	check(name, got == .Failed, fmt.tprint("no disc:", got))
 }
 
 // Cover art. Names: the file name without its extension and " (Disc N)"
