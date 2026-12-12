@@ -624,10 +624,13 @@ play :: proc(image: string) -> int {
 
 // Whether a run looks for its game's icon in RAM (harvest.odin), on every
 // target: the web page shows no icons, but its runs find them all the same.
+// The icon is kept under PS_SET, the id of its set's first disc, which the
+// launcher gives the runs it starts; under id without it.
 @(private = "file")
 harvest_on :: proc(id: string, ps2: bool) -> bool {
 	data := core.data_dir(context.temp_allocator) or_return
-	return harvest_init(data, id, ps2)
+	set := core.env("SET")
+	return harvest_init(data, id, set if set != "" else id, ps2)
 }
 
 // A run's vblank hook: midload's, then the icon harvest's.

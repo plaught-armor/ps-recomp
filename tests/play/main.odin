@@ -2664,12 +2664,12 @@ test_launcher :: proc() {
 
 	// A run: to FRAMES, its stderr in play.log; a failed one's last line.
 	self, _ := os.get_executable_path(context.temp_allocator)
-	ok, last := play.run_disc(self, a, id_of(a))
+	ok, last := play.run_disc(self, a, id_of(a), id_of(a))
 	log := saved(core.disc_path(a_dir, .Play_Log, context.temp_allocator))
 	check(name, ok && strings.contains(log, fmt.tprintf("frames: %d reached", FRAMES)), fmt.tprintf("run: %v %q, play.log %q", ok, last, log))
 	not_disc, _ := filepath.join({dir, "c.iso"}, context.temp_allocator)
 	_ = os.write_entire_file(not_disc, transmute([]u8)string("not a disc"))
-	ok, last = play.run_disc(self, not_disc, l.discs[0].id)
+	ok, last = play.run_disc(self, not_disc, l.discs[0].id, l.discs[0].id)
 	check(name, !ok && strings.contains(last, "is not a disc image"), fmt.tprintf("failed run: %v %q", ok, last))
 }
 

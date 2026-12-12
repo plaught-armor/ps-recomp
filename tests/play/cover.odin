@@ -205,7 +205,8 @@ test_disc_icon :: proc(ico: []u8) {
 // frame, not one whose palette is one colour; an icon behind more decoys
 // than one look takes, found on a later look. Each kept icon is the game's
 // icon, kept over one kept before (as ps2iodb's), and a game with one kept
-// from RAM looks no more.
+// from RAM looks no more. A disc 2 run keeps its icon under the set's
+// first disc, which the launcher shows.
 @(private = "file")
 test_harvest :: proc(ico: []u8) {
 	name := "icons from RAM"
@@ -218,17 +219,17 @@ test_harvest :: proc(ico: []u8) {
 	ram := make([]u8, 256 * 1024, context.temp_allocator)
 	copy(ram[0x100:], decoy)
 	copy(ram[64 * 1024 - 8:], ico)
-	check(name, play.harvest_init(data, "SLUS-90011", true), "PS2: looks")
+	check(name, play.harvest_init(data, "SLUS-90011", "SLUS-90011", true), "PS2: looks")
 	kept := play.harvest_step(ram)
 	discs := [?]play.Library_Disc{{id = "SLUS-90011"}}
 	icon := play.kept_icon(data, {system = "ps2", discs = {0}}, discs[:], context.temp_allocator)
 	kept_path, _ := filepath.join({play.icon_dir(data, "SLUS-90011"), play.ICON_KEPT}, context.temp_allocator)
 	body, _ := os.read_entire_file(kept_path, context.temp_allocator)
 	check(name, kept && icon.kind == .PS2 && string(body) == string(ico), fmt.tprint("PS2:", kept, icon.kind, len(body)))
-	check(name, !play.harvest_step(ram) && !play.harvest_init(data, "SLUS-90011", true), "PS2: kept, looks no more")
+	check(name, !play.harvest_step(ram) && !play.harvest_init(data, "SLUS-90011", "SLUS-90011", true), "PS2: kept, looks no more")
 	clear := make([]u8, 256 * 1024, context.temp_allocator)
 	copy(clear[0x100:], decoy)
-	check(name, play.harvest_init(data, "SLUS-90012", true), "PS2 decoy: looks")
+	check(name, play.harvest_init(data, "SLUS-90012", "SLUS-90012", true), "PS2 decoy: looks")
 	for _ in 0 ..< 8 {
 		if play.harvest_step(clear) {break}
 	}
@@ -236,7 +237,7 @@ test_harvest :: proc(ico: []u8) {
 	behind := make([]u8, 256 * 1024, context.temp_allocator)
 	for k in 0 ..< 5 {copy(behind[0x100 + k * 0x1000:], decoy)}
 	copy(behind[0x8000:], ico)
-	check(name, play.harvest_init(data, "SLUS-90014", true), "PS2 behind 5 decoys: looks")
+	check(name, play.harvest_init(data, "SLUS-90014", "SLUS-90014", true), "PS2 behind 5 decoys: looks")
 	found := false
 	for _ in 0 ..< 4 {
 		if found = play.harvest_step(behind); found {break}
@@ -248,7 +249,7 @@ test_harvest :: proc(ico: []u8) {
 	over_path, _ := filepath.join({other, play.ICON_KEPT}, context.temp_allocator)
 	_ = os.write_entire_file(over_sys, decoy)
 	_ = os.write_entire_file(over_path, decoy)
-	check(name, play.harvest_init(data, "SLUS-90015", true), "PS2 over a kept icon: looks")
+	check(name, play.harvest_init(data, "SLUS-90015", "SLUS-90015", true), "PS2 over a kept icon: looks")
 	over := play.harvest_step(ram)
 	over_body, _ := os.read_entire_file(over_path, context.temp_allocator)
 	check(name, over && string(over_body) == string(ico) && play.icon_ram_kept(data, "SLUS-90015"), "PS2 over a kept icon: RAM's wins")
@@ -260,7 +261,12 @@ test_harvest :: proc(ico: []u8) {
 	ps1 := make([]u8, 64 * 1024, context.temp_allocator)
 	copy(ps1[100:], flat)
 	copy(ps1[16 * 1024 - 50:], title)
-	check(name, play.harvest_init(data, "SLUS-90013", false), "PS1: looks")
+	check(name, play.harvest_init(data, "SLUS-90017", "SLUS-90016", true), "PS2 disc 2: looks")
+	two := play.harvest_step(ram)
+	set_discs := [?]play.Library_Disc{{id = "SLUS-90016"}, {id = "SLUS-90017"}}
+	set_icon := play.kept_icon(data, {system = "ps2", discs = {0, 1}}, set_discs[:], context.temp_allocator)
+	check(name, two && set_icon.kind == .PS2 && play.icon_ram_kept(data, "SLUS-90016") && !play.icon_kept(data, "SLUS-90017"), fmt.tprint("PS2 disc 2: kept under disc 1, shown:", two, set_icon.kind))
+	check(name, play.harvest_init(data, "SLUS-90013", "SLUS-90013", false), "PS1: looks")
 	kept = play.harvest_step(ps1)
 	discs[0].id = "SLUS-90013"
 	icon = play.kept_icon(data, {system = "ps1", discs = {0}}, discs[:], context.temp_allocator)

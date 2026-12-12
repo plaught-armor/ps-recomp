@@ -101,8 +101,9 @@ launcher :: proc(exe: string) -> int {
 		case .Launch:
 			path := strings.clone(l.discs[l.sel].info[.Path], context.temp_allocator)
 			id := strings.clone(l.discs[l.sel].id, context.temp_allocator)
+			set := strings.clone(cover_id(l.games[l.game], l.discs[:]), context.temp_allocator)
 			sdl.HideWindow(w.win)
-			ok, last := run_disc(self, path, id)
+			ok, last := run_disc(self, path, id, set)
 			sdl.FlushEvents(.FIRSTEVENT, .LASTEVENT)
 			w.held, w.stick = .None, .None
 			sdl.ShowWindow(w.win)
@@ -341,9 +342,10 @@ mouse_y :: proc(w: ^Window, y: i32) -> int {
 }
 
 // Run `exe path` and wait for it, its stderr copied to the terminal and to
-// the play.log of disc id. Whether it ended with status 0, and its last
-// non-empty stderr line (temp allocated) or why it could not start.
-run_disc :: proc(exe, path, id: string) -> (ok: bool, last: string) {
+// the play.log of disc id, with PS_SET the id its game's pictures are kept
+// under (cover_id). Whether it ended with status 0, and its last non-empty
+// stderr line (temp allocated) or why it could not start.
+run_disc :: proc(exe, path, id, set: string) -> (ok: bool, last: string) {
 	dir, has_dir := core.disc_dir(id, context.temp_allocator)
 	if !has_dir {
 		return false, "no directory for the disc"
@@ -364,6 +366,7 @@ run_disc :: proc(exe, path, id: string) -> (ok: bool, last: string) {
 	if os.is_tty(os.stderr) {
 		_ = os.set_env(core.env_name("TTY"), "1")
 	}
+	_ = os.set_env(core.env_name("SET"), set)
 	p, serr := os.process_start({command = {exe, path}, stdin = os.stdin, stdout = os.stdout, stderr = wr})
 	os.close(wr)
 	if serr != nil {

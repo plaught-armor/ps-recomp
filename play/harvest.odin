@@ -56,14 +56,15 @@ hv: struct {
 	found:    u64, // the vblank it was found at
 }
 
-// Look for game id's icon in RAM this run, unless its cards in data have a
-// save with one or a run found one before. True when harvest_vblank is to
-// be called each vblank.
-harvest_init :: proc(data, id: string, ps2: bool) -> bool {
-	if icon_ram_kept(data, id) || disc_card_icon(data, id, "ps2" if ps2 else "ps1", context.temp_allocator).kind != .None {
+// Look for the icon of disc id's game in RAM this run, kept under set (the
+// id the launcher keeps the game's pictures under, cover_id: its first
+// disc's), unless id's cards in data have a save with one or a run found
+// one before. True when harvest_vblank is to be called each vblank.
+harvest_init :: proc(data, id, set: string, ps2: bool) -> bool {
+	if icon_ram_kept(data, set) || disc_card_icon(data, id, "ps2" if ps2 else "ps1", context.temp_allocator).kind != .None {
 		return false
 	}
-	hv = {data = strings.clone(data), id = strings.clone(id), ps2 = ps2, on = true}
+	hv = {data = strings.clone(data), id = strings.clone(set), ps2 = ps2, on = true}
 	return true
 }
 

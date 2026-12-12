@@ -100,4 +100,6 @@ Set `PS_DATA` to use a different folder.
 
 More settings exist, mostly for debugging. Each is described in the code
 where it is read; see [how it works](how-it-works.md#settings-in-the-code).
-`PS_TTY` is not a setting: the launcher sets it for the games it starts.
+`PS_TTY` and `PS_SET` (the id of the set's first disc, which a game's icons
+are kept under) are not settings: the launcher sets them for the games it
+starts.
