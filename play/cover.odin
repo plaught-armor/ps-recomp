@@ -55,8 +55,9 @@ cover_fetch: proc(url, out: string) -> Cover_Got = curl_fetch
 @(private = "file")
 COVER_LINK_MAX :: 256
 
-// The fetch thread and its work: games' ids and cover URLs, heap allocated,
-// freed when the thread is joined. got counts covers kept so far, busy is
+// The fetch thread and its work: games' ids, cover URLs and the URLs asked
+// when those are not there (alts, "" for none), heap allocated, freed when
+// the thread is joined. got counts covers kept so far, busy is
 // set while the thread runs, stop asks it to end after its current fetch.
 @(private = "file")
 Cover_Worker :: struct {
@@ -64,6 +65,7 @@ Cover_Worker :: struct {
 	dir:    string,
 	ids:    []string,
 	urls:   []string,
+	alts:   []string,
 	got:    int,
 	busy:   bool,
 	stop:   bool,
@@ -105,6 +107,22 @@ disc_tag :: proc(s: string) -> int {
 		return 0
 	}
 	return n + 1
+}
+
+// name with the region tag of a disc's serial (export.odin) after its title,
+// the part before its first " (" ("Breath of Fire IV" from SLUS-01324 is
+// "Breath of Fire IV (USA)"); "" when the serial names no region or name
+// has that tag already.
+cover_region_name :: proc(name, serial: string, allocator := context.allocator) -> string {
+	region := serial_region(serial)
+	if region == "" || strings.contains(name, fmt.tprintf("(%s", region)) {
+		return ""
+	}
+	cut := strings.index(name, " (")
+	if cut < 0 {
+		cut = len(name)
+	}
+	return fmt.aprintf("%s (%s)%s", strings.trim_right_space(name[:cut]), region, name[cut:], allocator = allocator)
 }
 
 // The URL of the cover named name for system ("ps1" or "ps2"), the name
@@ -154,6 +172,7 @@ covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global:
 	}
 	ids := make([dynamic]string)
 	urls := make([dynamic]string)
+	alts := make([dynamic]string)
 	for g in games {
 		id := cover_id(g, discs)
 		if os.exists(cover_path(data, id, ".ppm")) || os.exists(cover_path(data, id, ".miss")) {
@@ -161,21 +180,25 @@ covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global:
 		}
 		d := discs[g.discs[0]]
 		append(&ids, strings.clone(id))
-		append(&urls, cover_url(d.info[.System], cover_name(d.info[.Path], context.temp_allocator)))
+		plain := cover_name(d.info[.Path], context.temp_allocator)
+		append(&urls, cover_url(d.info[.System], plain))
+		tagged := cover_region_name(plain, d.info[.Serial], context.temp_allocator)
+		append(&alts, cover_url(d.info[.System], tagged) if tagged != "" else "")
 	}
 	if len(ids) == 0 {
 		delete(ids)
 		delete(urls)
+		delete(alts)
 		return
 	}
 	dir, _ := filepath.join({data, "covers"})
 	if err := os.make_directory_all(dir); err != nil && !(err == .Exist && os.is_dir(dir)) {
 		fmt.eprintln("play: cannot make", dir)
 		delete(dir)
-		free_strings(ids[:], urls[:])
+		free_strings(ids[:], urls[:], alts[:])
 		return
 	}
-	worker.dir, worker.ids, worker.urls = dir, ids[:], urls[:]
+	worker.dir, worker.ids, worker.urls, worker.alts = dir, ids[:], urls[:], alts[:]
 	sync.atomic_store(&worker.stop, false)
 	sync.atomic_store(&worker.busy, true)
 	worker.thread = thread.create_and_start_with_data(&worker, cover_work)
@@ -210,21 +233,19 @@ covers_wait :: proc() {
 		return
 	}
 	thread.destroy(worker.thread)
-	free_strings(worker.ids, worker.urls)
+	free_strings(worker.ids, worker.urls, worker.alts)
 	delete(worker.dir)
-	worker.thread, worker.dir, worker.ids, worker.urls = nil, "", nil, nil
+	worker.thread, worker.dir, worker.ids, worker.urls, worker.alts = nil, "", nil, nil, nil
 }
 
 @(private = "file")
-free_strings :: proc(ids, urls: []string) {
-	for s in ids {
-		delete(s)
+free_strings :: proc(lists: ..[]string) {
+	for list in lists {
+		for s in list {
+			delete(s)
+		}
+		delete(list)
 	}
-	for s in urls {
-		delete(s)
-	}
-	delete(ids)
-	delete(urls)
 }
 
 // The fetch thread: each game's cover in turn.
@@ -236,7 +257,7 @@ cover_work :: proc(p: rawptr) {
 		if sync.atomic_load(&w.stop) {
 			break
 		}
-		got := cover_get(w.dir, id, w.urls[i])
+		got := cover_get(w.dir, id, w.urls[i], w.alts[i])
 		free_all(context.temp_allocator)
 		if got == .No_Tool {
 			fmt.eprintln("play: no curl to fetch cover art with")
@@ -248,29 +269,15 @@ cover_work :: proc(p: rawptr) {
 	}
 }
 
-// Fetch one game's cover into dir as <id>.ppm, or record its miss as
-// <id>.miss.
+// Fetch one game's cover into dir as <id>.ppm, from url, else from alt when
+// url is not there; record its miss as <id>.miss when neither is.
 @(private = "file")
-cover_get :: proc(dir, id, url: string) -> Cover_Got {
+cover_get :: proc(dir, id, url, alt: string) -> Cover_Got {
 	part, _ := filepath.join({dir, strings.concatenate({id, ".part"}, context.temp_allocator)}, context.temp_allocator)
 	defer os.remove(part)
-	got := cover_fetch(url, part)
-	body: []u8
-	if got == .Got {
-		body, _ = os.read_entire_file(part, context.temp_allocator)
-		if !is_png(body) {
-			// A symlink: the body is the target's file name, beside this one.
-			target := strings.trim_space(string(body))
-			if len(body) > COVER_LINK_MAX || !strings.has_suffix(target, ".png") || strings.contains_any(target, "/\\") {
-				got = .Missing
-			} else {
-				got = cover_fetch(fmt.tprintf("%s%s.png", url[:strings.last_index_byte(url, '/') + 1], url_encode(target[:len(target) - len(".png")], context.temp_allocator)), part)
-				body = nil
-				if got == .Got {
-					body, _ = os.read_entire_file(part, context.temp_allocator)
-				}
-			}
-		}
+	body, got := cover_png(url, part)
+	if got == .Missing && alt != "" {
+		body, got = cover_png(alt, part)
 	}
 	if got == .Got {
 		w, h, rgb, ok := png_fit(body, COVER_BOX)
@@ -291,6 +298,32 @@ cover_get :: proc(dir, id, url: string) -> Cover_Got {
 		_ = os.write_entire_file(miss, nil)
 	}
 	return got
+}
+
+// Fetch the PNG at url through the file part, following a symlink one hop:
+// its body in temp memory when got is Got. A body that is neither a PNG
+// nor a symlink is Missing.
+@(private = "file")
+cover_png :: proc(url, part: string) -> (body: []u8, got: Cover_Got) {
+	got = cover_fetch(url, part)
+	if got != .Got {
+		return nil, got
+	}
+	body, _ = os.read_entire_file(part, context.temp_allocator)
+	if is_png(body) {
+		return body, .Got
+	}
+	// A symlink: the body is the target's file name, beside this one.
+	target := strings.trim_space(string(body))
+	if len(body) > COVER_LINK_MAX || !strings.has_suffix(target, ".png") || strings.contains_any(target, "/\\") {
+		return nil, .Missing
+	}
+	got = cover_fetch(fmt.tprintf("%s%s.png", url[:strings.last_index_byte(url, '/') + 1], url_encode(target[:len(target) - len(".png")], context.temp_allocator)), part)
+	if got != .Got {
+		return nil, got
+	}
+	body, _ = os.read_entire_file(part, context.temp_allocator)
+	return body, .Got
 }
 
 @(private = "file")

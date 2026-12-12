@@ -67,6 +67,17 @@ test_covers :: proc() {
 		got := play.cover_name(c[0], context.temp_allocator)
 		check(name, got == c[1], fmt.tprintf("name of %q: %q", c[0], got))
 	}
+	for c in ([?][3]string {
+			{"Breath of Fire IV", "SLUS-01324", "Breath of Fire IV (USA)"},
+			{"Jak and Daxter - The Precursor Legacy ", "SCUS-97124", "Jak and Daxter - The Precursor Legacy (USA)"},
+			{"God Hand (En,Fr)", "SLES-54490", "God Hand (Europe) (En,Fr)"},
+			{"Final Fantasy X (USA)", "SLUS-20312", ""},
+			{"Final Fantasy X (USA, Canada)", "SLUS-20312", ""},
+			{"Homebrew", "HBRW-00001", ""},
+		}) {
+		got := play.cover_region_name(c[0], c[1], context.temp_allocator)
+		check(name, got == c[2], fmt.tprintf("region name of %q %s: %q", c[0], c[1], got))
+	}
 	url := play.cover_url("ps2", "Ratchet _ Clank (USA)", context.temp_allocator)
 	check(name, url == fmt.tprintf("%s/Sony_-_PlayStation_2/master/Named_Boxarts/Ratchet%%20_%%20Clank%%20%%28USA%%29.png", play.cover_base), fmt.tprint("ps2 url:", url))
 	url = play.cover_url("ps1", "A~b.c-d", context.temp_allocator)
@@ -97,11 +108,13 @@ test_covers :: proc() {
 	check(name, ok, "the repository's files")
 
 	data, _ := filepath.join({tmp, "cover_data"}, context.temp_allocator)
-	discs := [?]play.Library_Disc{{id = "SLUS-1"}, {id = "SLES-2"}, {id = "SLUS-3"}, {id = "SLUS-4"}}
-	paths := [?]string{"/d/Wide (USA).iso", "/d/Wide (Europe).iso", "/d/Nope (USA).iso", "/d/Fail (USA).iso"}
+	// SLUS-5 has its cover only under its serial's region; SLES-6 has none
+	// under either name.
+	discs := [?]play.Library_Disc{{id = "SLUS-1"}, {id = "SLES-2"}, {id = "SLUS-3"}, {id = "SLUS-4"}, {id = "SLUS-5"}, {id = "SLES-6"}}
+	paths := [?]string{"/d/Wide (USA).iso", "/d/Wide (Europe).iso", "/d/Nope (USA).iso", "/d/Fail (USA).iso", "/d/Wide.iso", "/d/Nope.iso"}
 	games := make([]play.Game, len(discs), context.temp_allocator)
 	for &d, i in discs {
-		d.info[.System], d.info[.Path] = "ps2", paths[i]
+		d.info[.System], d.info[.Path], d.info[.Serial] = "ps2", paths[i], d.id
 		games[i] = {title = fmt.tprint("Game", i), system = "ps2", discs = slice.clone([]int{i}, context.temp_allocator)}
 	}
 	covers, _ := filepath.join({data, "covers"}, context.temp_allocator)
@@ -110,8 +123,11 @@ test_covers :: proc() {
 	fetches = 0
 	play.covers_start(data, games, discs[:], {})
 	play.covers_wait()
-	// 4 games, the symlink one fetch more.
-	check(name, fetches == 5, fmt.tprint("fetches:", fetches))
+	// 6 games; the symlink, the region-tagged cover and the region-tagged
+	// miss one fetch more each.
+	check(name, fetches == 9, fmt.tprint("fetches:", fetches))
+	check(name, exists(covers, "SLUS-5", ".ppm") && !exists(covers, "SLUS-5", ".miss"), "a cover found under the serial's region")
+	check(name, exists(covers, "SLES-6", ".miss"), "a miss under both names")
 	check(name, exists(covers, "SLUS-1", ".ppm") && exists(covers, "SLES-2", ".ppm"), "a cover and a symlinked one kept")
 	check(name, exists(covers, "SLUS-3", ".miss") && !exists(covers, "SLUS-3", ".ppm"), "a 404 kept as a miss")
 	check(name, !exists(covers, "SLUS-4", ".miss") && !exists(covers, "SLUS-4", ".ppm") && !exists(covers, "SLUS-4", ".part"), "a failure leaves nothing")

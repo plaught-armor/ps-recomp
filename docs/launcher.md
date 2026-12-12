@@ -43,7 +43,10 @@ the background. It never waits for the download.
   **Download covers** setting on the all discs screen, or `PS_COVERS=0`.
 - A cover only shows when the file name matches the repository's,
   which uses [Redump](http://redump.org) names, such as
-  `Gran Turismo 4 (USA) (v2.00)`.
+  `Gran Turismo 4 (USA) (v2.00)`. When that name has no cover, the
+  launcher asks again with the region of the disc's serial after the
+  title, so `Breath of Fire IV.cue` from a USA disc finds
+  `Breath of Fire IV (USA)`.
 - Covers are kept in `covers/` in the data folder, as `<disc id>.ppm`.
   A game the repository has no cover for leaves `<disc id>.miss`, and is
   not asked for again. Delete that file to ask again. A failed download is

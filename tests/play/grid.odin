@@ -204,7 +204,7 @@ test_save_icon :: proc() {
 	for c in ([?]struct {
 			light:   play.Icon_Light,
 			n, want: [3]f32,
-		}{{light, {0, 0, -1}, {0.6, 0.35, 0.1}}, {light, {0, 0, 1}, {0.1, 0.1, 0.1}}, {light, {0, -0.6, -0.8}, {0.5, 0.3, 0.1}}, {bright, {0, 0, -1}, {1, 1, 0.9}}}) {
+		}{{light, {0, 0, 1}, {0.6, 0.35, 0.1}}, {light, {0, 0, -1}, {0.1, 0.1, 0.1}}, {light, {0, -0.6, 0.8}, {0.5, 0.3, 0.1}}, {bright, {0, 0, 1}, {1, 1, 0.9}}}) {
 		got := play.icon_shade(c.light, c.n)
 		check(name, near(got, c.want), fmt.tprint("shade of", c.n, got))
 	}

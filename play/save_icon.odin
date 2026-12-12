@@ -264,8 +264,11 @@ icon_sys_list :: proc(sys: []u8) -> (name: string, ok: bool) {
 
 // An icon.sys's light for its icon (ps2savetools; sceMcIconSys): the
 // background's four corner colours, three directional lights and the
-// ambient. A light lights a vertex by the dot of its normal with the light's
-// direction, both in the model's space (y down, the viewer on -z).
+// ambient. A light's direction is the way it shines, in the model's space
+// (y down, the viewer on -z): it lights a vertex by the dot of the vertex's
+// normal with the direction reversed. Gran Turismo 4's lights shine along
+// -z onto a card whose normals point +z, into the model, so with the dot
+// taken the other way its front face would get no light but the ambient.
 Icon_Light :: struct {
 	bg:      [4]u32, // ARGB, upper left, upper right, lower left, lower right
 	dir:     [3][3]f32, // unit length, or 0 for none
@@ -314,11 +317,12 @@ icon_sys_light :: proc(sys: []u8) -> Icon_Light {
 }
 
 // The light on a vertex of normal n (unit length): the ambient plus each
-// light's colour by how squarely it meets n, each channel at most 1.
+// light's colour by how squarely it shines onto n (against n's direction),
+// each channel at most 1.
 icon_shade :: proc(light: Icon_Light, n: [3]f32) -> [3]f32 {
 	c := light.ambient
 	for i in 0 ..< 3 {
-		c += max(linalg.dot(n, light.dir[i]), 0) * light.col[i]
+		c += max(-linalg.dot(n, light.dir[i]), 0) * light.col[i]
 	}
 	return linalg.clamp(c, 0, 1)
 }
