@@ -45,6 +45,7 @@ Window :: struct {
 	held:     Action, // a direction held on a controller
 	next:     u32, // when it next repeats, SDL ticks (ms, wrapping)
 	stick:    Action, // the direction the left stick points
+	trigger:  [2]bool, // the left and right triggers pressed past STICK_DEADZONE
 }
 
 // Run the launcher; exe is the play executable it starts each disc with.
@@ -86,6 +87,7 @@ launcher :: proc(exe: string) -> int {
 		if !window_fit(&w, &l) {
 			return 1
 		}
+		l.vblank = u64(sdl.GetTicks()) / PAL_VBLANK_MS
 		launcher_draw(&l, w.px)
 		sdl.UpdateTexture(w.tex, nil, raw_data(w.px), i32(w.w * 4))
 		sdl.RenderClear(w.renderer)
@@ -162,6 +164,11 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		}
 		timeout = i32(w.next - now)
 	}
+	// A PS1 icon's next frame: a redraw then.
+	if n := launcher_next_frame(l); n >= 0 {
+		ms := i32(max(int(l.vblank + u64(n)) * PAL_VBLANK_MS - int(sdl.GetTicks()), 1))
+		timeout = ms if timeout < 0 else min(timeout, ms)
+	}
 	e: sdl.Event
 	if !sdl.WaitEventTimeout(&e, timeout) {
 		return .None
@@ -184,6 +191,10 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 			return .Page_Up
 		case .PAGEDOWN:
 			return .Page_Down
+		case .LEFTBRACKET:
+			return .Prev_Disc
+		case .RIGHTBRACKET:
+			return .Next_Disc
 		case .RETURN, .KP_ENTER:
 			return .Ok
 		case .ESCAPE, .BACKSPACE:
@@ -206,9 +217,9 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		case .DPAD_RIGHT:
 			return press(w, .Right)
 		case .LEFTSHOULDER:
-			return .Page_Up
+			return .Prev_Disc
 		case .RIGHTSHOULDER:
-			return .Page_Down
+			return .Next_Disc
 		case .A:
 			return .Ok
 		case .B:
@@ -233,6 +244,16 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		}
 	case .CONTROLLERAXISMOTION:
 		axis := sdl.GameControllerAxis(e.caxis.axis)
+		if axis == .TRIGGERLEFT || axis == .TRIGGERRIGHT {
+			// A trigger pressed pages, once per press.
+			t := 0 if axis == .TRIGGERLEFT else 1
+			down := int(e.caxis.value) > STICK_DEADZONE
+			if down == w.trigger[t] {
+				return .None
+			}
+			w.trigger[t] = down
+			return .None if !down else (.Page_Up if t == 0 else .Page_Down)
+		}
 		if axis != .LEFTX && axis != .LEFTY {
 			return .None
 		}
@@ -256,7 +277,8 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		if e.button.button != sdl.BUTTON_LEFT {
 			return .None
 		}
-		r := launcher_row_at(l, mouse_x(w, e.button.x), mouse_y(w, e.button.y))
+		mx, my := mouse_x(w, e.button.x), mouse_y(w, e.button.y)
+		r := launcher_row_at(l, mx, my) if l.screen == .Settings else launcher_block_at(l, mx, my)
 		if r < 0 {
 			return .None
 		}

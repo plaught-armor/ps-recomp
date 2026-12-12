@@ -78,7 +78,11 @@
 //   neither a button nor a direction is a bad entry.
 // - launcher: the launcher's steps, settings, picture, dropped files and
 //   runs (test_launcher), a value cut to its width on a rune boundary
-//   (test_launcher_fit), and play.log's plain lines (test_log_strip).
+//   (test_launcher_fit), and play.log's plain lines (test_log_strip). The
+//   block grid's moves, disc switch, hit test, PS1 icon frames, badge and
+//   wrapped titles (test_launcher_grid); save icons decoded from a PS1 card
+//   and PS2 icons the test builds, broken ones passed over, and a
+//   thumbnail for a game with no save (test_save_icon).
 // - vu_captures: a PS2 disc's VU capture files name the native blob's key
 //   (play.native_captures): none, or one with no entry, keeps the key of a
 //   blob without captures; a capture with an entry needs a new blob, which
@@ -112,10 +116,8 @@ import "ps:tests/discimg"
 @(private = "file")
 FRAMES :: 5
 
-@(private = "file")
 failed: int
 
-@(private = "file")
 check :: proc(name: string, ok: bool, what: string, loc := #caller_location) {
 	if !ok {
 		fmt.eprintfln("FAIL play %s: %s (line %d)", name, what, loc.line)
@@ -123,7 +125,6 @@ check :: proc(name: string, ok: bool, what: string, loc := #caller_location) {
 	}
 }
 
-@(private = "file")
 tmp: string
 
 // Set, a disc run (play <image>) is fake_child in that mode instead.
@@ -243,6 +244,8 @@ main :: proc() {
 	test_launcher_fit()
 	test_launcher_games()
 	test_launcher()
+	test_save_icon()
+	test_launcher_grid()
 	if os.remove_all(tmp) != nil {
 		check("", false, fmt.tprintf("cannot remove %s", tmp))
 	}
@@ -2432,7 +2435,8 @@ test_launcher :: proc() {
 	_ = step(&l, .Back)
 	check(name, l.screen == .List, "Esc/B back to the list")
 
-	// The picture: the bar on the selected row, the thumbnail, rows by point.
+	// The picture: the selected block edged, its thumbnail in it and in the
+	// panel, a game never played its title; blocks by point.
 	red := make([]u32, 320 * 240, context.temp_allocator)
 	slice.fill(red, 0xff0000)
 	core.thumb_path = core.disc_path(b_dir, .Thumb, context.temp_allocator)
@@ -2442,22 +2446,23 @@ test_launcher :: proc() {
 	px := make([]u32, W * H, context.temp_allocator)
 	play.launcher_draw(&l, px)
 	lo = l.layout
-	bar_y := lo.list_y + lo.line
-	check(name, px[bar_y * W + lo.margin] == 0x2c4c70 && px[lo.list_y * W + lo.margin] != 0x2c4c70, "selection bar")
+	b1 := lo.margin + lo.pitch
+	check(name, l.icons[1].kind == .Thumb && l.icons[0].kind == .None, fmt.tprint("icons:", l.icons[0].kind, l.icons[1].kind))
+	check(name, px[(lo.list_y + 1) * W + b1 + 1] == 0x2c4c70 && px[(lo.list_y + 1) * W + lo.margin + 1] == 0x262c34 && px[(lo.list_y - 1) * W + b1] == 0x7aa8e0, "selected block")
+	check(name, px[(lo.list_y + lo.block / 2) * W + b1 + lo.block / 2] == 0xff0000, "the block's thumbnail")
+	check(name, has_color(px, W, lo.margin, lo.list_y, lo.block, lo.block, 0xd8d8d8), "a game never played: its title")
 	check(name, px[lo.list_y * W + lo.panel_x] == 0xff0000 && px[(lo.list_y + core.THUMB_H - 1) * W + lo.panel_x + core.THUMB_W - 1] == 0xff0000, "thumbnail")
-	check(name, play.launcher_row_at(&l, lo.margin, bar_y) == 1 && play.launcher_row_at(&l, lo.margin, lo.list_y + 2 * lo.line) == -1 && play.launcher_row_at(&l, 0, bar_y) == -1, "row at a point")
+	check(name, play.launcher_block_at(&l, b1, lo.list_y) == 1 && play.launcher_block_at(&l, lo.margin + lo.block, lo.list_y) == -1 && play.launcher_block_at(&l, b1 + lo.pitch, lo.list_y) == -1 && play.launcher_block_at(&l, 0, lo.list_y) == -1 && play.launcher_row_at(&l, lo.margin, lo.list_y) == -1, "block at a point")
 
 	// A title with runes outside ASCII: each such rune one blank cell, the
-	// ASCII after it at its rune's cell, in the list row and the panel's
-	// title line, and the cell past the last rune blank. Both fit the title.
+	// ASCII after it at its rune's cell, in the panel's title line, and the
+	// cell past the last rune blank. It fits the title.
 	TITLE :: "é中Z-x"
 	l.games[l.game].title = TITLE
 	play.launcher_draw(&l, px)
 	runes := utf8.rune_count_in_string(TITLE)
-	check(name, lo.list_w / (core.FONT_GLYPH * lo.scale) - 1 > runes && core.THUMB_W / core.FONT_GLYPH > runes, "the title fits both lines")
-	bad := glyph_cells(px, W, lo.margin + lo.scale, bar_y, lo.scale, TITLE)
-	check(name, bad == "", fmt.tprint("list title:", bad))
-	bad = glyph_cells(px, W, lo.panel_x, lo.list_y + core.THUMB_H * lo.scale + lo.line, lo.scale, TITLE)
+	check(name, core.THUMB_W / core.FONT_GLYPH > runes, "the title fits its line")
+	bad := glyph_cells(px, W, lo.panel_x, lo.list_y + core.THUMB_H * lo.scale + lo.line, lo.scale, TITLE)
 	check(name, bad == "", fmt.tprint("panel title:", bad))
 
 	// Export: Y exports on the list and clears on the settings screen; the
@@ -2590,18 +2595,17 @@ test_launcher :: proc() {
 	check(name, px[lo.list_y * W + lo.margin + lo.wide_w - 1] == 0x2c4c70 && px[lo.list_y * W + lo.panel_x] == 0x2c4c70, "the settings rows take the panel's width")
 	_ = step(&l, .Back)
 
-	// A window too short for every row: the list and the settings scroll to
-	// keep the selected row in view, and a point maps through the scroll.
+	// A window too short for every row: the grid scrolls by its rows and the
+	// settings by theirs to keep the selected one in view, and a point maps
+	// through the scroll.
 	play.launcher_resize(&l, W, lo.list_y + 4 * lo.line + lo.margin)
 	lo = l.layout
-	check(name, lo.rows == 2 && len(l.discs) >= 6, fmt.tprintf("a short window: %d rows, %d discs", lo.rows, len(l.discs)))
+	check(name, lo.rows == 2 && lo.grid_rows == 1 && len(l.games) == 6, fmt.tprintf("a short window: %d rows, %d grid rows, %d games", lo.rows, lo.grid_rows, len(l.games)))
 	play.launcher_select_row(&l, 0)
 	_ = step(&l, .Down)
-	_ = step(&l, .Down)
-	_ = step(&l, .Down)
-	check(name, l.game == 3 && l.top == 2 && play.launcher_row_at(&l, lo.margin, lo.list_y) == 2 && play.launcher_row_at(&l, lo.margin, lo.list_y + lo.line) == 3 && play.launcher_row_at(&l, lo.margin, lo.list_y + 2 * lo.line) == -1, fmt.tprintf("list scrolled: row %d top %d", l.game, l.top))
+	check(name, l.game == 5 && l.top == 1 && play.launcher_block_at(&l, lo.margin, lo.list_y) == 5 && play.launcher_block_at(&l, lo.margin + lo.pitch, lo.list_y) == -1, fmt.tprintf("grid scrolled: game %d top %d", l.game, l.top))
 	_ = step(&l, .Page_Up)
-	check(name, l.game == 1 && l.top == 1, fmt.tprintf("list page up: row %d top %d", l.game, l.top))
+	check(name, l.game == 0 && l.top == 0, fmt.tprintf("grid page up: game %d top %d", l.game, l.top))
 	_ = step(&l, .Menu)
 	_ = step(&l, .Menu)
 	_ = step(&l, .Down)

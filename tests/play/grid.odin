@@ -1,0 +1,331 @@
+// The launcher's block grid and its save icons (see main.odin's header).
+package main
+
+import "core:encoding/endian"
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:slice"
+import "ps:core"
+import "ps:play"
+
+// Whether colour c is anywhere in the w x h rectangle at (x, y) of a picture
+// stride pixels wide.
+has_color :: proc(px: []u32, stride, x, y, w, h: int, c: u32) -> bool {
+	for ry in y ..< y + h {
+		if slice.contains(px[ry * stride + x:][:w], c) {
+			return true
+		}
+	}
+	return false
+}
+
+// RGB555 colours (red in the low bits) and the ARGB the icons make of them.
+@(private = "file")
+RED_555 :: 0x001f
+@(private = "file")
+GREEN_555 :: 0x03e0
+@(private = "file")
+BLUE_555 :: 0x7c00
+@(private = "file")
+RED :: 0xffff0000
+@(private = "file")
+GREEN :: 0xff00ff00
+@(private = "file")
+BLUE :: 0xff0000ff
+
+// A 128 KiB PS1 card with one save in block 1: a 3-frame icon whose frame f
+// has its left pixel of each pair CLUT colour f + 1 (red, green, blue) and
+// its right pixel clear.
+@(private = "file")
+ps1_card :: proc() -> []u8 {
+	card := make([]u8, 128 * 1024, context.temp_allocator)
+	card[0], card[1] = 'M', 'C'
+	card[128] = 0x51 // directory frame 1: the first block of a save
+	b := card[8192:]
+	b[0], b[1], b[2] = 'S', 'C', 0x13
+	for v, c in ([?]u16{RED_555, GREEN_555, BLUE_555}) {
+		endian.put_u16(b[0x60 + 2 * (c + 1):], .Little, v)
+	}
+	for f in 0 ..< 3 {
+		slice.fill(b[(f + 1) * 128:][:128], u8(f + 1))
+	}
+	return card
+}
+
+// A PS2 .ico of one shape, one triangle (the top left half of its square)
+// with every uv 0, one animation frame of one key, and texture type tex_type
+// over texture bytes tex.
+@(private = "file")
+ps2_ico :: proc(tex_type: u32, tex: []u8) -> []u8 {
+	VERTS :: 3
+	STRIDE :: 1 * 8 + 16
+	b := make([dynamic]u8, context.temp_allocator)
+	put32 :: proc(b: ^[dynamic]u8, v: u32) {
+		w: [4]u8
+		endian.put_u32(w[:], .Little, v)
+		append(b, ..w[:])
+	}
+	put32(&b, 0x00010000)
+	put32(&b, 1)
+	put32(&b, tex_type)
+	put32(&b, 0x3f800000)
+	put32(&b, VERTS)
+	for xy in ([VERTS][2]i16{{-100, -100}, {100, -100}, {-100, 100}}) {
+		v: [STRIDE]u8
+		endian.put_i16(v[0:], .Little, xy[0])
+		endian.put_i16(v[2:], .Little, xy[1])
+		v[STRIDE - 1] = 0x80
+		append(&b, ..v[:])
+	}
+	for w in ([?]u32{1, 0, 0, 0, 1}) { 	// the animation header: 1 frame
+		put32(&b, w)
+	}
+	for w in ([?]u32{0, 1, 0, 0}) { 	// frame 0: shape 0, 1 key
+		put32(&b, w)
+	}
+	append(&b, ..tex)
+	return b[:]
+}
+
+// u16 values as little-endian bytes.
+@(private = "file")
+le16 :: proc(v: ..u16) -> []u8 {
+	b := make([]u8, 2 * len(v), context.temp_allocator)
+	for x, i in v {
+		endian.put_u16(b[2 * i:], .Little, x)
+	}
+	return b
+}
+
+// A run-length packed texture: its byte count, then codes.
+@(private = "file")
+rle :: proc(codes: ..u16) -> []u8 {
+	b := make([]u8, 4, context.temp_allocator)
+	endian.put_u32(b, .Little, u32(2 * len(codes)))
+	out := make([dynamic]u8, context.temp_allocator)
+	append(&out, ..b)
+	append(&out, ..le16(..codes))
+	return out[:]
+}
+
+// PS1: a card the test builds decodes to its 3 frames; one of the wrong
+// size, or with a save block that is not one, is bad; an empty one has
+// none. PS2: icon.sys gives one plain file name; a raw and two packed
+// textures (a run, then literals and a run) draw the triangle with texel 0,
+// clear outside it; a cut file, a vertex count not a multiple of 3 and a
+// texture short of 128x128 do not draw. On disc: a bad slot1.mcd is passed
+// over for slot2.mcd; with no card, the disc's thumbnail; with none, nothing.
+test_save_icon :: proc() {
+	name :: "save_icon"
+	card := ps1_card()
+	icon, found, bad := play.ps1_icon(card, context.temp_allocator)
+	check(name, found && !bad && icon.kind == .PS1 && icon.frames == 3 && len(icon.px) == 3 * 256, fmt.tprint("ps1 card:", found, bad, icon.kind, icon.frames))
+	if found && len(icon.px) == 3 * 256 {
+		check(name, icon.px[0] == RED && icon.px[1] == 0 && icon.px[256] == GREEN && icon.px[2 * 256 + 254] == BLUE && icon.px[2 * 256 + 255] == 0, fmt.tprintf("ps1 frames: %8x %8x %8x %8x", icon.px[0], icon.px[1], icon.px[256], icon.px[512]))
+	}
+	_, found, bad = play.ps1_icon(card[:1000], context.temp_allocator)
+	check(name, !found && bad, "a cut card is bad")
+	broken := slice.clone(card, context.temp_allocator)
+	broken[8192] = 'X'
+	_, found, bad = play.ps1_icon(broken, context.temp_allocator)
+	check(name, !found && bad, "a save block without its title frame is bad")
+	broken[8192], broken[8194] = 'S', 0x14
+	_, found, bad = play.ps1_icon(broken, context.temp_allocator)
+	check(name, !found && bad, "4 icon frames are bad")
+	empty := make([]u8, 128 * 1024, context.temp_allocator)
+	_, found, bad = play.ps1_icon(empty, context.temp_allocator)
+	check(name, !found && !bad, "an empty card has no icon")
+
+	sys := make([]u8, 964, context.temp_allocator)
+	copy(sys, "PS2D")
+	for c in ([?]struct {
+			field: string,
+			ok:    bool,
+		}{{"icon0.ico", true}, {"../icon0.ico", false}, {"..", false}, {"", false}, {"a\x01b", false}}) {
+		slice.zero(sys[0x104:][:64])
+		copy(sys[0x104:], c.field)
+		got, ok := play.icon_sys_list(sys)
+		check(name, ok == c.ok && (!ok || got == c.field), fmt.tprintf("icon.sys %q: %q %v", c.field, got, ok))
+	}
+	_, sys_ok := play.icon_sys_list(sys[:963])
+	check(name, !sys_ok, "a cut icon.sys")
+
+	raw := make([]u8, 128 * 128 * 2, context.temp_allocator)
+	endian.put_u16(raw, .Little, RED_555)
+	icos := [?]struct {
+		what: string,
+		ico:  []u8,
+		want: u32,
+	} {
+		{"raw", ps2_ico(0x07, raw), RED},
+		{"a run", ps2_ico(0x0f, rle(0x4000, RED_555)), RED},
+		{"literals and a run", ps2_ico(0x0f, rle(0xfffe, GREEN_555, BLUE_555, 0x3ffe, RED_555)), GREEN},
+	}
+	for c in icos {
+		got, ok := play.ps2_icon(c.ico, context.temp_allocator)
+		n := play.ICON_PS2
+		check(name, ok && got.kind == .PS2 && len(got.px) == n * n && got.px[5 * n + 5] == c.want && got.px[(n - 5) * n + n - 5] == 0, fmt.tprintf("ps2 icon, %s: %v %v %8x", c.what, ok, got.kind, got.px[5 * n + 5] if len(got.px) == n * n else 0))
+	}
+	good := ps2_ico(0x07, raw)
+	four := slice.clone(good, context.temp_allocator)
+	four[16] = 4
+	for c in ([?]struct {
+			what: string,
+			ico:  []u8,
+		}{{"cut", good[:len(good) - 1]}, {"4 vertices", four}, {"a texture short a texel", ps2_ico(0x0f, rle(0x3fff, RED_555))}, {"not an icon", raw[:64]}}) {
+		_, ok := play.ps2_icon(c.ico, context.temp_allocator)
+		check(name, !ok, fmt.tprintf("ps2 icon, %s, draws", c.what))
+	}
+
+	// On disc, under a data directory of the test's own.
+	data, _ := filepath.join({tmp, "icon_data"}, context.temp_allocator)
+	discs := [?]play.Library_Disc{{id = "SLUS-00001.a"}, {id = "SLUS-00002.b"}}
+	g := play.Game {
+		title  = "Icons",
+		system = "ps1",
+		discs  = {0},
+	}
+	disc_dir, _ := filepath.join({data, "discs", discs[0].id}, context.temp_allocator)
+	cards := core.disc_path(disc_dir, .Cards, context.temp_allocator)
+	slot1, _ := filepath.join({cards, "slot1.mcd"}, context.temp_allocator)
+	slot2, _ := filepath.join({cards, "slot2.mcd"}, context.temp_allocator)
+	if os.make_directory_all(cards) != nil || os.write_entire_file(slot1, card[:1000]) != nil || os.write_entire_file(slot2, card) != nil {
+		check(name, false, "cannot write the cards")
+		return
+	}
+	icon = play.game_icon(data, g, discs[:], context.temp_allocator)
+	check(name, icon.kind == .PS1 && icon.frames == 3, fmt.tprint("slot2 after a bad slot1:", icon.kind, icon.frames))
+	_ = os.remove(slot2)
+	icon = play.game_icon(data, g, discs[:], context.temp_allocator)
+	check(name, icon.kind == .None, fmt.tprint("a bad card alone:", icon.kind))
+	// A set whose second disc has the thumbnail.
+	g.discs = {0, 1}
+	thumb_dir, _ := filepath.join({data, "discs", discs[1].id}, context.temp_allocator)
+	if os.make_directory_all(thumb_dir) != nil {
+		check(name, false, "cannot make the thumbnail's directory")
+		return
+	}
+	red := make([]u32, 320 * 240, context.temp_allocator)
+	slice.fill(red, 0xff0000)
+	core.thumb_path = core.disc_path(thumb_dir, .Thumb, context.temp_allocator)
+	core.thumb_save(red, 320, 320, 240, .Xrgb)
+	core.thumb_path = ""
+	icon = play.game_icon(data, g, discs[:], context.temp_allocator)
+	check(name, icon.kind == .Thumb && len(icon.px) == play.ICON_THUMB_W * play.ICON_THUMB_H && icon.px[0] == RED && icon.px[len(icon.px) - 1] == RED, fmt.tprint("the thumbnail:", icon.kind, len(icon.px)))
+	g.discs = {0}
+	icon = play.game_icon(data, g, discs[:], context.temp_allocator)
+	check(name, icon.kind == .None, fmt.tprint("never played:", icon.kind))
+}
+
+// Twelve games on a 480 x 360 picture, GRID_COLS wide, the last a set of
+// two discs: arrows move in two dimensions, stopping at the ends, a page is
+// the grid's rows; Prev_Disc/Next_Disc pick the set's disc round, and do
+// nothing for one disc; a point maps to its block, not a gap or past the
+// last game, and to none on the settings screen. A PS1 icon shows its
+// frames at 11 PAL vblanks each, and the grid's next frame comes when the
+// nearest icon's does; the set's block has its count in the corner; a title
+// wraps inside its block.
+test_launcher_grid :: proc() {
+	name :: "launcher_grid"
+	data, _ := filepath.join({tmp, "grid_data"}, context.temp_allocator)
+	old := core.env("DATA")
+	os.set_env(core.env_name("DATA"), data)
+	defer os.set_env(core.env_name("DATA"), old)
+	l: play.Launcher
+	defer play.launcher_destroy(&l)
+	GAMES :: 12
+	l.discs = make([dynamic]play.Library_Disc, GAMES + 1, context.temp_allocator)
+	for &d, i in l.discs {
+		d.id = fmt.tprintf("SLUS-%05d.x", i)
+		d.info[.System], d.info[.Path] = "ps1", fmt.tprintf("/g/%d.iso", i)
+	}
+	index := [GAMES + 1]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+	games := make([]play.Game, GAMES, context.temp_allocator)
+	for &g, i in games {
+		g.title, g.system, g.discs = fmt.tprintf("Game %d", i), "ps1", index[i:][:1]
+	}
+	games[2].title = "Breath of Fire IV Utsurowazaru Mono"
+	games[GAMES - 1].discs = index[GAMES - 1:]
+	l.games = games
+	W, H :: 480, 360
+	play.launcher_resize(&l, W, H)
+	lo := l.layout
+	check(name, lo.cols == play.GRID_COLS && lo.grid_rows == 5 && lo.block > 0, fmt.tprint("grid:", lo.cols, lo.grid_rows, lo.block))
+
+	step :: proc(l: ^play.Launcher, a: play.Action) {_ = play.launcher_step(l, a)}
+	moves := [?]struct {
+		a:    play.Action,
+		game: int,
+	}{{.Right, 1}, {.Down, 6}, {.Down, 11}, {.Down, 11}, {.Left, 10}, {.Up, 5}, {.Page_Down, 11}, {.Page_Up, 0}, {.Left, 0}, {.Up, 0}}
+	for m in moves {
+		was := l.game
+		step(&l, m.a)
+		check(name, l.game == m.game && l.sel == l.games[l.game].discs[l.games[l.game].disc], fmt.tprintf("%v from %d: %d, want %d", m.a, was, l.game, m.game))
+	}
+	step(&l, .Next_Disc)
+	check(name, l.game == 0 && l.sel == 0, "Next_Disc on one disc")
+	play.launcher_select_row(&l, GAMES - 1)
+	discs := [?]struct {
+		a:   play.Action,
+		sel: int,
+	}{{.Next_Disc, 12}, {.Next_Disc, 11}, {.Prev_Disc, 12}}
+	for d in discs {
+		step(&l, d.a)
+		check(name, l.game == GAMES - 1 && l.sel == d.sel, fmt.tprintf("%v: game %d disc %d, want %d", d.a, l.game, l.sel, d.sel))
+	}
+
+	at :: proc(l: ^play.Launcher, i: int) -> (x, y: int) {
+		lo := l.layout
+		return lo.margin + i % lo.cols * lo.pitch, lo.list_y + (i / lo.cols - l.top) * lo.pitch
+	}
+	x6, y6 := at(&l, 6)
+	x11, y11 := at(&l, 11)
+	x12, y12 := at(&l, 12)
+	check(name, play.launcher_block_at(&l, lo.margin, lo.list_y) == 0 && play.launcher_block_at(&l, x6 + lo.block - 1, y6 + lo.block - 1) == 6 && play.launcher_block_at(&l, x11, y11) == 11, "blocks by point")
+	check(name, play.launcher_block_at(&l, x6 + lo.block, y6) == -1 && play.launcher_block_at(&l, x6, y6 + lo.block) == -1 && play.launcher_block_at(&l, x12, y12) == -1 && play.launcher_block_at(&l, lo.margin - 1, lo.list_y) == -1, "gaps and past the last game")
+
+	// A 3-frame PS1 icon on game 0, a 2-frame one on game 1.
+	icon, _, _ := play.ps1_icon(ps1_card(), context.temp_allocator)
+	two := icon
+	two.frames = 2
+	l.icons = make([]play.Save_Icon, GAMES, context.temp_allocator)
+	l.icons[0], l.icons[1] = icon, two
+	for c in ([?]struct {
+			vblank:      u64,
+			frame, next: int,
+		}{{0, 0, 11}, {10, 0, 1}, {11, 1, 5}, {22, 2, 10}, {33, 0, 11}, {47, 1, 1}}) {
+		l.vblank = c.vblank
+		check(name, play.icon_frame(icon, c.vblank) == c.frame && play.launcher_next_frame(&l) == c.next, fmt.tprintf("vblank %d: frame %d next %d", c.vblank, play.icon_frame(icon, c.vblank), play.launcher_next_frame(&l)))
+	}
+	check(name, play.icon_frame(two, 15) == 0 && play.icon_frame(two, 16) == 1 && play.icon_frame(two, 32) == 0, "2 frames at 16 vblanks")
+	px := make([]u32, W * H, context.temp_allocator)
+	colors := [?]u32{RED, GREEN, BLUE}
+	for f in 0 ..< 3 {
+		l.vblank = u64(f) * 11
+		play.launcher_draw(&l, px)
+		inside := lo.margin + lo.block / 4
+		check(name, has_color(px, W, inside, lo.list_y + lo.block / 4, lo.block / 2, lo.block / 2, colors[f] & 0xffffff) && !has_color(px, W, inside, lo.list_y + lo.block / 4, lo.block / 2, lo.block / 2, colors[(f + 1) % 3] & 0xffffff), fmt.tprint("frame drawn:", f))
+	}
+	check(name, play.launcher_next_frame(&l) >= 0, "animated on the list")
+	l.screen = .Settings
+	check(name, play.launcher_next_frame(&l) == -1 && play.launcher_block_at(&l, lo.margin, lo.list_y) == -1, "no frames or blocks on the settings screen")
+	l.screen = .List
+	l.icons[0], l.icons[1] = {}, {}
+	check(name, play.launcher_next_frame(&l) == -1, "nothing animates")
+
+	// The set's badge, in its block's bottom right corner; none on game 10.
+	play.launcher_draw(&l, px)
+	x10, y10 := at(&l, 10)
+	b := lo.block
+	check(name, px[(y11 + b - 1) * W + x11 + b - 1] == 0x14181e && has_color(px, W, x11 + b - 10, y11 + b - 10, 10, 10, 0xd8d8d8), "the set's badge")
+	check(name, px[(y10 + b - 1) * W + x10 + b - 1] == 0x262c34, "no badge on one disc")
+	// Game 2's long title: its second line drawn, nothing right of the block's
+	// inside or below it.
+	x2, y2 := at(&l, 2)
+	pad := min(4 * lo.scale, b / 8)
+	k := max(lo.scale / 2, 1)
+	line := (core.FONT_GLYPH + 1) * k
+	check(name, has_color(px, W, x2 + pad, y2 + pad + line, b - 2 * pad, line, 0xd8d8d8), "a title's second line")
+	check(name, !has_color(px, W, x2 + b - pad, y2, pad, b, 0xd8d8d8) && !has_color(px, W, x2, y2 + b - pad, b, pad, 0xd8d8d8), "a title kept inside its block")
+}

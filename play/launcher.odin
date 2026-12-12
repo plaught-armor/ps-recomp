@@ -3,9 +3,11 @@
 // so tests drive it with no display. Every input source maps to an Action;
 // launcher_step applies one and says what the window must do next.
 //
-// Two screens: the library list, one row per game (games.odin; Left/Right
-// picks a set's disc), with the chosen disc's thumbnail and compatibility
-// result beside it, and the settings, of the selected disc or
+// Two screens: the library, a memory card's block grid with one block per
+// game (games.odin; the arrows move in two dimensions, Prev_Disc/Next_Disc
+// pick a set's disc) showing its save icon (save_icon.odin), with the chosen
+// disc's thumbnail and compatibility result beside it, and the settings, a
+// list of rows, of the selected disc or
 // of all discs (Scope), across the whole width. A setting changed or cleared
 // is saved to that scope's settings.tsv at once, and only as a value the
 // runtime reads (PS1_CHOICES, PS2_CHOICES, GLOBAL_CHOICES); the run started
@@ -50,6 +52,8 @@ Action :: enum {
 	Menu, // list: the disc's settings; settings: the other scope
 	Remove, // list: take a missing disc out of the library; settings: clear
 	Export, // list: export the disc to a repository of its own
+	Prev_Disc, // list: a set's disc before the chosen one, round
+	Next_Disc, // list: a set's disc after the chosen one, round
 	Quit,
 }
 
@@ -105,10 +109,25 @@ Layout :: struct {
 	list_y:      int, // the first list row's top
 	list_w:      int, // the list's width, from margin
 	wide_w:      int, // the settings rows' width, from margin (no panel)
-	rows:        int, // list rows that fit
+	rows:        int, // settings rows that fit
 	panel_x:     int, // the details panel's left edge
 	footer_y:    int,
+	block:       int, // a grid block's side
+	pitch:       int, // from one block's left (top) to the next's
+	cols:        int, // grid blocks in a row: GRID_COLS
+	grid_rows:   int, // grid rows that fit
 }
+
+// The grid's blocks in a row, whatever the window's width.
+GRID_COLS :: 5
+
+// A grid block's side and the gap between blocks, at scale 1: room for a
+// PS1 icon at 3x with a 4-pixel border. A block is made smaller when
+// GRID_COLS of them do not fit the list's width.
+@(private = "file")
+BLOCK :: 56
+@(private = "file")
+BLOCK_GAP :: 4
 
 // The settings screen's label column, in characters.
 @(private = "file")
@@ -139,6 +158,8 @@ Launcher :: struct {
 	settings:   core.Settings, // the selected disc's settings.tsv
 	global:     core.Settings, // <data>/settings.tsv
 	thumb:      []u8, // the selected disc's thumbnail, nil without one
+	icons:      []Save_Icon, // each game's save icon (save_icon.odin), over games
+	vblank:     u64, // the time, in PAL vblanks: the window's clock, for PS1 icon frames
 	toast:      string, // shown until the next action, in toast_buf
 	toast_buf:  [256]u8,
 	layout:     Layout,
@@ -165,13 +186,19 @@ launcher_destroy :: proc(l: ^Launcher) {
 launcher_reload :: proc(l: ^Launcher, path: string) -> bool {
 	keep := library_path(path) if path != "" else ""
 	free_all(virtual.arena_allocator(&l.lib_arena))
-	l.discs, l.games = {}, {}
+	l.discs, l.games, l.icons = {}, {}, {}
 	discs, ok := library_load(virtual.arena_allocator(&l.lib_arena))
 	if !ok {
 		return false
 	}
 	l.discs = discs
 	l.games = library_games(l.discs[:], virtual.arena_allocator(&l.lib_arena))
+	l.icons = make([]Save_Icon, len(l.games), virtual.arena_allocator(&l.lib_arena))
+	if data, has_data := core.data_dir(context.temp_allocator); has_data {
+		for g, i in l.games {
+			l.icons[i] = game_icon(data, g, l.discs[:], virtual.arena_allocator(&l.lib_arena))
+		}
+	}
 	l.game = clamp(l.game, 0, max(len(l.games) - 1, 0))
 	if len(l.games) > 0 {
 		l.sel = l.games[l.game].discs[l.games[l.game].disc]
@@ -232,6 +259,9 @@ launcher_resize :: proc(l: ^Launcher, w, h: int) {
 	lo.wide_w = max(w - 2 * lo.margin, 0)
 	lo.footer_y = h - lo.margin - lo.line
 	lo.rows = max((lo.footer_y - lo.line - lo.list_y) / lo.line, 1)
+	lo.block = max(min(BLOCK * s, (lo.list_w + BLOCK_GAP * s) / GRID_COLS - BLOCK_GAP * s), 8 * s)
+	lo.pitch, lo.cols = lo.block + BLOCK_GAP * s, GRID_COLS
+	lo.grid_rows = max((lo.footer_y - lo.line - lo.list_y + BLOCK_GAP * s) / lo.pitch, 1)
 	l.layout = lo
 	keep_visible(l)
 }
@@ -270,20 +300,24 @@ launcher_step :: proc(l: ^Launcher, a: Action) -> Command {
 	switch l.screen {
 	case .List:
 		move := 0
+		cols := max(l.layout.cols, 1)
 		#partial switch a {
 		case .Up:
-			move = -1
+			move = -cols
 		case .Down:
+			move = cols
+		case .Left:
+			move = -1
+		case .Right:
 			move = 1
 		case .Page_Up:
-			move = -l.layout.rows
+			move = -cols * max(l.layout.grid_rows, 1)
 		case .Page_Down:
-			move = l.layout.rows
-		case .Left, .Right:
-			// Another disc of the set: the next or the one before, round.
+			move = cols * max(l.layout.grid_rows, 1)
+		case .Prev_Disc, .Next_Disc:
 			g := &l.games[l.game]
 			if n := len(g.discs); n > 1 {
-				g.disc = (g.disc + (1 if a == .Right else n - 1)) % n
+				g.disc = (g.disc + (1 if a == .Next_Disc else n - 1)) % n
 				l.sel = g.discs[g.disc]
 				launcher_select(l)
 			}
@@ -477,25 +511,51 @@ launcher_select_row :: proc(l: ^Launcher, row: int) {
 	}
 }
 
-// The list row (on the list screen) or settings row at picture point
-// (x, y), or -1.
+// The settings row at picture point (x, y), or -1; -1 on the list screen.
 launcher_row_at :: proc(l: ^Launcher, x, y: int) -> int {
 	lo := l.layout
-	w := lo.wide_w if l.screen == .Settings else lo.list_w
-	if x < lo.margin || x >= lo.margin + w || y < lo.list_y {
+	if l.screen != .Settings || x < lo.margin || x >= lo.margin + lo.wide_w || y < lo.list_y {
 		return -1
 	}
 	r := (y - lo.list_y) / lo.line
 	if r >= lo.rows {
 		return -1
 	}
-	if l.screen == .Settings {
-		return l.row_top + r if l.row_top + r < len(launcher_choices(l)) else -1
-	}
-	if l.top + r >= len(l.games) {
+	return l.row_top + r if l.row_top + r < len(launcher_choices(l)) else -1
+}
+
+// The game whose grid block holds picture point (x, y) on the list screen,
+// or -1: on the settings screen, between blocks, or past the last game.
+launcher_block_at :: proc(l: ^Launcher, x, y: int) -> int {
+	lo := l.layout
+	if l.screen != .List || lo.pitch <= 0 || x < lo.margin || y < lo.list_y {
 		return -1
 	}
-	return l.top + r
+	c, r := (x - lo.margin) / lo.pitch, (y - lo.list_y) / lo.pitch
+	if c >= lo.cols || r >= lo.grid_rows || (x - lo.margin) % lo.pitch >= lo.block || (y - lo.list_y) % lo.pitch >= lo.block {
+		return -1
+	}
+	i := (l.top + r) * lo.cols + c
+	return i if i < len(l.games) else -1
+}
+
+// PAL vblanks from l.vblank until a PS1 icon on the grid shows its next
+// frame, -1 when none animates: the window redraws then.
+launcher_next_frame :: proc(l: ^Launcher) -> int {
+	lo := l.layout
+	if l.screen != .List {
+		return -1
+	}
+	first := l.top * lo.cols
+	next := -1
+	for i in first ..< min(first + lo.cols * lo.grid_rows, len(l.icons)) {
+		per := icon_pace(l.icons[i].frames) if l.icons[i].kind == .PS1 else 0
+		if per > 0 {
+			n := int(per - l.vblank % per)
+			next = n if next < 0 else min(next, n)
+		}
+	}
+	return next
 }
 
 // Load the selected disc's settings and thumbnail.
@@ -523,8 +583,11 @@ launcher_select :: proc(l: ^Launcher) {
 @(private = "file")
 keep_visible :: proc(l: ^Launcher) {
 	rows := max(l.layout.rows, 1)
-	l.top = clamp(l.top, max(l.game - rows + 1, 0), l.game)
-	l.top = clamp(l.top, 0, max(len(l.games) - rows, 0))
+	// l.top counts grid rows.
+	cols, grid := max(l.layout.cols, 1), max(l.layout.grid_rows, 1)
+	at := l.game / cols
+	l.top = clamp(l.top, max(at - grid + 1, 0), at)
+	l.top = clamp(l.top, 0, max((len(l.games) + cols - 1) / cols - grid, 0))
 	l.row_top = clamp(l.row_top, max(l.row - rows + 1, 0), l.row)
 	l.row_top = clamp(l.row_top, 0, max(len(launcher_choices(l)) - rows, 0))
 }
@@ -679,6 +742,7 @@ Color :: enum u32 {
 	Missing   = 0xd07070,
 	Toast     = 0x703030,
 	Thumb_Off = 0x262c34,
+	Edge      = 0x7aa8e0,
 }
 
 // Draw the launcher into px, an XRGB picture l.layout.w by l.layout.h.
@@ -697,23 +761,15 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 		switch l.screen {
 		case .List:
 			text(px, lo, m, m, fmt.tprintf("Library: %d game%s", len(l.games), "" if len(l.games) == 1 else "s"), .Dim, chars)
-			for i in l.top ..< min(l.top + lo.rows, len(l.games)) {
-				ry := lo.list_y + (i - l.top) * line
-				if i == l.game {
-					fill(px, lo.w, m, ry - s, lo.list_w, line, .Select)
-				}
-				// The title, and at the row's end its system and, for a
-				// set, the disc chosen of how many.
-				g := l.games[i]
-				tag := game_tag(g)
-				tc := utf8.rune_count_in_string(tag)
-				room := max(chars - 2 - tc, 0)
-				text(px, lo, m + s, ry, launcher_fit(g.title, room), .Missing if l.discs[g.discs[g.disc]].missing else .Text, room)
-				text(px, lo, m + s + (chars - 1 - tc) * core.FONT_GLYPH * s, ry, tag, .Dim, tc)
+			first := l.top * lo.cols
+			for i in first ..< min(first + lo.cols * lo.grid_rows, len(l.games)) {
+				at := i - first
+				draw_block(l, px, i, m + (at % lo.cols) * lo.pitch, lo.list_y + (at / lo.cols) * lo.pitch)
 			}
 			keys := "Enter/A play  Tab/X settings  X/Y export  Del/Y remove"
 			if len(l.games[l.game].discs) > 1 {
-				keys = "Enter/A play  Left/Right disc  Tab/X settings  X/Y export  Del/Y remove"
+				// The narrowest window's width: the one key Y has here.
+				keys = "Enter/A play  [ ]/L1 R1 disc  Tab/X settings  Del/Y remove" if d.missing else "Enter/A play  [ ]/L1 R1 disc  Tab/X settings  X/Y export"
 			}
 			text(px, lo, m, lo.footer_y, keys, .Dim, lo.w / (core.FONT_GLYPH * s) - 2)
 		case .Settings:
@@ -753,15 +809,99 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 	}
 }
 
-// A list row's end: the system, and for a set the disc chosen of how many
-// ("PS1  Disc 1/3").
+// Game i's grid block at (x, y): its save icon (a PS1 one at its frame for
+// l.vblank), else its thumbnail, else its title in small letters, red for a
+// missing disc; the selected block edged, a missing disc's block underlined
+// red, a set's block with its disc count in the corner.
 @(private = "file")
-game_tag :: proc(g: Game) -> string {
-	sys := "PS2" if g.system == "ps2" else "PS1"
-	if len(g.discs) > 1 {
-		return fmt.tprintf("Disc %d/%d  %s", g.disc + 1, len(g.discs), sys)
+draw_block :: proc(l: ^Launcher, px: []u32, i, x, y: int) {
+	lo := l.layout
+	s, b := lo.scale, lo.block
+	g := l.games[i]
+	missing := l.discs[g.discs[g.disc]].missing
+	if i == l.game {
+		fill(px, lo.w, x - 2 * s, y - 2 * s, b + 4 * s, b + 4 * s, .Edge)
 	}
-	return sys
+	fill(px, lo.w, x, y, b, b, .Select if i == l.game else .Thumb_Off)
+	icon := l.icons[i] if i < len(l.icons) else {}
+	pad := min(4 * s, b / 8)
+	side := b - 2 * pad
+	switch icon.kind {
+	case .PS1:
+		n := ICON_PS1 * ICON_PS1
+		blit(px, lo, icon.px[icon_frame(icon, l.vblank) * n:][:n], ICON_PS1, ICON_PS1, x + pad, y + pad, side, side)
+	case .PS2:
+		blit(px, lo, icon.px, ICON_PS2, ICON_PS2, x + pad, y + pad, side, side)
+	case .Thumb:
+		h := side * ICON_THUMB_H / ICON_THUMB_W
+		blit(px, lo, icon.px, ICON_THUMB_W, ICON_THUMB_H, x + pad, y + pad + (side - h) / 2, side, h)
+	case .None:
+		block_title(px, lo, g.title, x + pad, y + pad, side, .Missing if missing else .Text)
+	}
+	if missing {
+		fill(px, lo.w, x, y + b - 2 * s, b, 2 * s, .Missing)
+	}
+	if n := len(g.discs); n > 1 {
+		k := max(s / 2, 1)
+		count := fmt.tprint(n)
+		bw, bh := len(count) * core.FONT_GLYPH * k + 2 * k, (core.FONT_GLYPH + 2) * k
+		bx, by := x + b - bw, y + b - bh - (2 * s if missing else 0)
+		fill(px, lo.w, bx, by, bw, bh, .Back)
+		for c, at in transmute([]u8)count {
+			core.font_glyph(px, lo.w, c, bx + k + at * core.FONT_GLYPH * k, by + k, u32(Color.Text), k)
+		}
+	}
+}
+
+// title in letters of half the scale (at least 1) wrapped at spaces to a
+// side x side square at (x, y), a word too long for a line cut where the
+// line ends, the lines past the square's last left out.
+@(private = "file")
+block_title :: proc(px: []u32, lo: Layout, title: string, x, y, side: int, c: Color) {
+	k := max(lo.scale / 2, 1)
+	step := core.FONT_GLYPH * k
+	cols, rows := side / step, side / (step + k)
+	line, at := 0, 0
+	rest := strings.trim_space(title)
+	// Each pass starts a line or takes at least one rune of rest.
+	for len(rest) > 0 && line < rows && cols > 0 {
+		end := strings.index_byte(rest, ' ')
+		word := rest[:end if end >= 0 else len(rest)]
+		n := utf8.rune_count_in_string(word)
+		if at > 0 && at + 1 + n > cols {
+			line, at = line + 1, 0
+			continue
+		}
+		if at > 0 {
+			at += 1
+		}
+		take := word[:rune_offset(word, min(n, cols - at))]
+		for r in take {
+			if r < 0x80 {
+				core.font_glyph(px, lo.w, u8(r), x + at * step, y + line * (step + k), u32(c), k)
+			}
+			at += 1
+		}
+		rest = strings.trim_left(rest[len(take):], " ")
+	}
+}
+
+// Draw a sw x sh ARGB picture scaled to dw x dh at (x, y), clear pixels
+// left as they are, clipped to the picture.
+@(private = "file")
+blit :: proc(px: []u32, lo: Layout, src: []u32, sw, sh, x, y, dw, dh: int) {
+	if dw <= 0 || dh <= 0 {
+		return
+	}
+	for py in max(y, 0) ..< min(y + dh, lo.h) {
+		row := (py - y) * sh / dh * sw
+		for qx in max(x, 0) ..< min(x + dw, lo.w) {
+			c := src[row + (qx - x) * sw / dw]
+			if c >> 24 != 0 {
+				px[py * lo.w + qx] = c & 0xffffff
+			}
+		}
+	}
 }
 
 // The details panel: the thumbnail, then what the library knows of game g's

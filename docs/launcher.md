@@ -12,11 +12,16 @@ Run `play-bin` with no disc to open it:
   window. Drag a folder to add every image in it.
 - The launcher remembers where each image is. It never copies or moves
   the file.
-- **One row per game**, sorted by title, each tagged PS1 or PS2. The title
+- **One block per game**, five to a row, sorted by title. The title
   is the image's file name without its tags, such as `(USA)` or
   `(Disc 1)`. A name that is all tags shows the serial.
-- **Discs of a set** are one row: files whose names differ only in their
-  tags, one with `(Disc N)`. Disc 1 starts; Left / Right picks another.
+- **Each block** shows the icon of the game's first save on its memory
+  cards; a PS1 icon animates at the console's pace. A game with no save
+  shows its picture from the last time you quit it, and one never played
+  shows its title.
+- **Discs of a set** are one block, with the disc count in its corner:
+  files whose names differ only in their tags, one with `(Disc N)`. Disc 1
+  starts; `[` / `]` picks another.
   A `.cue` and its `.bin` are one disc.
 - **One title in several regions** gets the region added, such as
   `God Hand (Japan)`.
@@ -65,11 +70,12 @@ same into a folder you name. The folder must be missing or empty.
 
 | Action | Keyboard | Controller | Mouse |
 |---|---|---|---|
-| Move up or down | Up / Down | D-pad or left stick | Wheel |
-| Move a page | Page Up / Page Down | L1 / R1 (LB / RB) | |
-| Play the disc (list) | Return | A | Double-click |
+| Move between games (list) | Arrows | D-pad or left stick | Wheel (a row at a time) |
+| Move up or down (settings) | Up / Down | D-pad or left stick | Wheel |
+| Move a page | Page Up / Page Down | L2 / R2 (LT / RT) | |
+| Play the disc (list) | Return | A | Double-click the block |
 | Play the disc (either screen) | | Start | |
-| Pick another disc of a set (list) | Left / Right | D-pad or left stick left / right | |
+| Pick another disc of a set (list) | [ / ] | L1 / R1 (LB / RB) | |
 | Open the settings (list) | Tab | X | |
 | Switch this disc / all discs (settings) | Tab | X | |
 | Change a setting | Left / Right, or Return for the next choice | D-pad or left stick left / right, or A | Double-click the row |
