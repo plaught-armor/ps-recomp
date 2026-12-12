@@ -31,9 +31,17 @@
 // the listing are fetched only when a game gets as far as needing them,
 // kept as <data>/covers/<repo>.dat and <repo>.names (one name a line), and
 // fetched again only when the kept one does not have what a game needs,
-// once a start. No curl: no covers, one line on stderr. The "Download
-// covers" setting (core .Covers, "0" off) stops new fetches; covers already
-// kept still show.
+// once a start.
+//
+// The same thread fetches a PS2 game's save icon from ps2iodb
+// (icon_db.odin) when its icon_dir has none, after its cover: the folder
+// icon_db_pick finds for the game's name (then for the name the dat gives
+// its serial) in the repository's listing, kept as
+// <data>/covers/ps2iodb.names (one folder a line) and fetched again as the
+// others are. A game with no folder there leaves <id>.icon.miss holding
+// MISS_MARK. No curl: no covers and no icons, one line on stderr. The
+// "Download covers" setting (core .Covers, "0" off) stops new fetches;
+// covers and icons already kept still show.
 package play
 
 import "core:fmt"
@@ -87,12 +95,19 @@ cover_fetch: proc(url, out: string) -> Cover_Got = curl_fetch
 @(private = "file")
 COVER_LINK_MAX :: 256
 
+// What the fetch thread gets a game: its cover, its icon.
+@(private = "file")
+Cover_Want :: enum u8 {
+	Cover,
+	Icon,
+}
+
 // The fetch thread and its work: games' ids, systems, plain cover names
-// (cover_name) and serials, heap allocated, freed when the thread is
-// joined. index holds each system's dat and listing (0 PS1, 1 PS2) once a
+// (cover_name), serials and wants, heap allocated, freed when the thread is
+// joined. index holds each system's dat and listings (0 PS1, 1 PS2) once a
 // game needs them, the thread's own, freed when it ends. got counts covers
-// kept so far, busy is set while the thread runs, stop asks it to end
-// after its current fetch.
+// and icons kept so far, busy is set while the thread runs, stop asks it to
+// end after its current fetch.
 @(private = "file")
 Cover_Worker :: struct {
 	thread:  ^thread.Thread,
@@ -101,30 +116,33 @@ Cover_Worker :: struct {
 	systems: []string,
 	names:   []string,
 	serials: []string,
+	wants:   []bit_set[Cover_Want],
 	index:   [2]Cover_Index,
 	got:     int,
 	busy:    bool,
 	stop:    bool,
 }
 
-// One system's look-up files: its Redump dat and its Named_Boxarts listing
-// (a name a line), nil until a game needs them; fresh when fetched this
-// start, so not fetched again.
+// One system's look-up files: its Redump dat, its Named_Boxarts listing (a
+// name a line) and, for PS2, ps2iodb's listing (a folder a line), nil until
+// a game needs them; fresh when fetched this start, so not fetched again.
 @(private = "file")
 Cover_Index :: struct {
-	dat:         []u8,
-	names:       []u8,
-	dat_fresh:   bool,
-	names_fresh: bool,
+	files: [Cover_File][]u8,
+	fresh: [Cover_File]bool,
 }
 
 // The look-up files of the index, each a file of the data directory's
-// covers folder named for the system's repository.
+// covers folder: named for the system's repository, or ps2iodb.names.
 @(private = "file")
 Cover_File :: enum {
 	Dat,
 	Names,
+	Icons,
 }
+
+// A game's record of no icon in ps2iodb: <data>/covers/<id> then this.
+ICON_MISS :: ".icon.miss"
 
 @(private = "file")
 worker: Cover_Worker
@@ -229,10 +247,11 @@ cover_dat_name :: proc(dat: []u8, serial: string) -> string {
 	return rest[:end] if end >= 0 else ""
 }
 
-// The names of the .png files in a GitHub git trees answer (JSON), without
-// ".png", one a line. A name with an escape in it is left out: the
-// repositories make '"' and '\' '_'.
-cover_list_names :: proc(json: []u8, allocator := context.allocator) -> []u8 {
+// The paths in a GitHub git trees answer (JSON) that start with prefix and
+// end with suffix, without them, one a line: by default the names of its
+// .png files. A path with an escape in it is left out (the repositories
+// make '"' and '\' '_'), and so is one with a '/' left.
+cover_list_names :: proc(json: []u8, prefix := "", suffix := ".png", allocator := context.allocator) -> []u8 {
 	b := strings.builder_make(0, len(json) / 8, allocator)
 	s := string(json)
 	for {
@@ -251,8 +270,12 @@ cover_list_names :: proc(json: []u8, allocator := context.allocator) -> []u8 {
 		}
 		name := s[:end]
 		s = s[end + 1:]
-		if strings.has_suffix(name, ".png") && strings.index_byte(name, '\\') < 0 {
-			strings.write_string(&b, name[:len(name) - len(".png")])
+		if len(name) <= len(prefix) + len(suffix) || !strings.has_prefix(name, prefix) || !strings.has_suffix(name, suffix) {
+			continue
+		}
+		name = name[len(prefix):len(name) - len(suffix)]
+		if strings.index_byte(name, '\\') < 0 && strings.index_byte(name, '/') < 0 {
+			strings.write_string(&b, name)
 			strings.write_byte(&b, '\n')
 		}
 	}
@@ -297,14 +320,14 @@ cover_list_pick :: proc(names, title, serial: string) -> string {
 }
 
 // name's title: the part before its first " (", spaces cut.
-@(private = "file")
+@(private)
 cover_lead :: proc(name: string) -> string {
 	cut := strings.index(name, " (")
 	return strings.trim_space(name[:cut if cut >= 0 else len(name)])
 }
 
 // s with every byte but A-Z a-z 0-9 - . _ ~ written %XX.
-@(private = "file")
+@(private)
 url_encode :: proc(s: string, allocator := context.allocator) -> string {
 	b := strings.builder_make(0, len(s) * 3, allocator)
 	for c in transmute([]u8)s {
@@ -345,12 +368,21 @@ covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global:
 	systems := make([dynamic]string)
 	names := make([dynamic]string)
 	serials := make([dynamic]string)
+	wants := make([dynamic]bit_set[Cover_Want])
+	missed :: proc(data, id, ext: string) -> bool {
+		mark, err := os.read_entire_file(cover_path(data, id, ext), context.temp_allocator)
+		return err == nil && string(mark) == MISS_MARK
+	}
 	for g in games {
 		id := cover_id(g, discs)
-		if cover_kept(data, id) {
-			continue
+		want: bit_set[Cover_Want]
+		if !cover_kept(data, id) && !missed(data, id, ".miss") {
+			want += {.Cover}
 		}
-		if mark, err := os.read_entire_file(cover_path(data, id, ".miss"), context.temp_allocator); err == nil && string(mark) == MISS_MARK {
+		if g.system == "ps2" && !icon_kept(data, id) && !missed(data, id, ICON_MISS) {
+			want += {.Icon}
+		}
+		if want == {} {
 			continue
 		}
 		d := discs[g.discs[0]]
@@ -358,9 +390,11 @@ covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global:
 		append(&systems, strings.clone(d.info[.System]))
 		append(&names, cover_name(d.info[.Path]))
 		append(&serials, strings.clone(d.info[.Serial]))
+		append(&wants, want)
 	}
 	if len(ids) == 0 {
 		free_strings(ids[:], systems[:], names[:], serials[:])
+		delete(wants)
 		return
 	}
 	dir, _ := filepath.join({data, "covers"})
@@ -368,9 +402,10 @@ covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global:
 		fmt.eprintln("play: cannot make", dir)
 		delete(dir)
 		free_strings(ids[:], systems[:], names[:], serials[:])
+		delete(wants)
 		return
 	}
-	worker.dir, worker.ids, worker.systems, worker.names, worker.serials = dir, ids[:], systems[:], names[:], serials[:]
+	worker.dir, worker.ids, worker.systems, worker.names, worker.serials, worker.wants = dir, ids[:], systems[:], names[:], serials[:], wants[:]
 	sync.atomic_store(&worker.stop, false)
 	sync.atomic_store(&worker.busy, true)
 	worker.thread = thread.create_and_start_with_data(&worker, cover_work)
@@ -406,9 +441,10 @@ covers_wait :: proc() {
 	}
 	thread.destroy(worker.thread)
 	free_strings(worker.ids, worker.systems, worker.names, worker.serials)
+	delete(worker.wants)
 	delete(worker.dir)
 	worker.thread, worker.dir = nil, ""
-	worker.ids, worker.systems, worker.names, worker.serials = nil, nil, nil, nil
+	worker.ids, worker.systems, worker.names, worker.serials, worker.wants = nil, nil, nil, nil, nil
 }
 
 @(private = "file")
@@ -421,30 +457,62 @@ free_strings :: proc(lists: ..[]string) {
 	}
 }
 
-// The fetch thread: each game's cover in turn.
+// The fetch thread: each game's cover, then its icon, in turn.
 @(private = "file")
 cover_work :: proc(p: rawptr) {
 	w := (^Cover_Worker)(p)
 	defer sync.atomic_store(&w.busy, false)
 	defer for &x in w.index {
-		delete(x.dat)
-		delete(x.names)
+		for b in x.files {
+			delete(b)
+		}
 		x = {}
 	}
-	for _, i in w.ids {
-		if sync.atomic_load(&w.stop) {
-			break
-		}
-		got := cover_get(w, i)
-		free_all(context.temp_allocator)
-		if got == .No_Tool {
-			fmt.eprintln("play: no curl to fetch cover art with")
-			break
-		}
-		if got == .Got {
-			sync.atomic_add(&w.got, 1)
+	games: for _, i in w.ids {
+		for want in w.wants[i] {
+			if sync.atomic_load(&w.stop) {
+				break games
+			}
+			got := cover_get(w, i) if want == .Cover else icon_get(w, i)
+			free_all(context.temp_allocator)
+			if got == .No_Tool {
+				fmt.eprintln("play: no curl to fetch cover art with")
+				break games
+			}
+			if got == .Got {
+				sync.atomic_add(&w.got, 1)
+			}
 		}
 	}
+}
+
+// Fetch game i of the work's icon from ps2iodb into its icon_dir, from the
+// folder icon_db_pick finds for its name, else for the name the dat gives
+// its serial; record its miss as <id>.icon.miss when there is none or it
+// does not convert. A fetch that fails another way leaves no record.
+@(private = "file")
+icon_get :: proc(work: ^Cover_Worker, i: int) -> Cover_Got {
+	dir, id, plain, serial := work.dir, work.ids[i], work.names[i], work.serials[i]
+	part, _ := filepath.join({dir, strings.concatenate({id, ".icon.part"}, context.temp_allocator)}, context.temp_allocator)
+	defer os.remove(part)
+	miss, _ := filepath.join({dir, strings.concatenate({id, ICON_MISS}, context.temp_allocator)}, context.temp_allocator)
+	pick :: proc(slugs, title, _: string) -> string {return icon_db_pick(slugs, title)}
+	slug := cover_index_find(work, "ps2", .Icons, plain, "", pick)
+	if slug == "" {
+		if dat := cover_index_name(work, "ps2", serial); dat != "" {
+			slug = cover_index_find(work, "ps2", .Icons, dat, "", pick)
+		}
+	}
+	got := Cover_Got.Missing
+	if slug != "" {
+		got = icon_db_get(filepath.dir(dir), part, id, slug)
+	}
+	if got == .Missing {
+		_ = os.write_entire_file(miss, transmute([]u8)string(MISS_MARK))
+	} else if got == .Got {
+		_ = os.remove(miss)
+	}
+	return got
 }
 
 // Fetch game i of the work's cover into its folder as <id>.ppm, asking its
@@ -517,59 +585,64 @@ cover_get :: proc(work: ^Cover_Worker, i: int) -> Cover_Got {
 	return got
 }
 
-// The name the system's Redump dat gives serial, read from the kept dat,
-// fetched when there is none or the kept one lacks serial (once a start);
-// "" when the dat does not have it. The name is in the work's index.
+// The name the system's Redump dat gives serial (cover_index_find); "" when
+// the dat does not have it.
 @(private = "file")
 cover_index_name :: proc(work: ^Cover_Worker, system, serial: string) -> string {
 	if serial == "" {
 		return ""
 	}
-	x := &work.index[1 if system == "ps2" else 0]
-	if x.dat == nil {
-		x.dat = cover_index_read(work.dir, system, .Dat)
-	}
-	name := cover_dat_name(x.dat, serial)
-	if name == "" && !x.dat_fresh {
-		x.dat_fresh = true
-		if fresh := cover_index_fetch(work.dir, system, .Dat); fresh != nil {
-			delete(x.dat)
-			x.dat = fresh
-			name = cover_dat_name(x.dat, serial)
-		}
-	}
-	return name
+	find :: proc(dat, _, serial: string) -> string {return cover_dat_name(transmute([]u8)dat, serial)}
+	return cover_index_find(work, system, .Dat, "", serial, find)
 }
 
 // The closest name to plain in the system's Named_Boxarts listing
-// (cover_list_pick), read from the kept listing, fetched when there is
-// none or the kept one has no match (once a start), and logged with the
-// game's id; "" when the listing has none. The name is in the work's index.
+// (cover_list_pick, cover_index_find), logged with the game's id; "" when
+// the listing has none.
 @(private = "file")
 cover_index_pick :: proc(work: ^Cover_Worker, id, system, plain, serial: string) -> string {
-	x := &work.index[1 if system == "ps2" else 0]
-	if x.names == nil {
-		x.names = cover_index_read(work.dir, system, .Names)
-	}
-	pick := cover_list_pick(string(x.names), plain, serial)
-	if pick == "" && !x.names_fresh {
-		x.names_fresh = true
-		if fresh := cover_index_fetch(work.dir, system, .Names); fresh != nil {
-			delete(x.names)
-			x.names = fresh
-			pick = cover_list_pick(string(x.names), plain, serial)
-		}
-	}
+	pick := cover_index_find(work, system, .Names, plain, serial, cover_list_pick)
 	if pick != "" {
 		fmt.eprintfln("play: cover for %s: closest listed name to %q is %q", id, plain, pick)
 	}
 	return pick
 }
 
-// <dir>/<repo>.dat or <repo>.names for system.
+// What find finds for name and serial in the system's look-up file, read
+// from the kept file, fetched when there is none or the kept one has no
+// match (once a start); "" when the file has none. The answer is in the
+// work's index.
+@(private = "file")
+cover_index_find :: proc(work: ^Cover_Worker, system: string, file: Cover_File, name, serial: string, find: proc(body, name, serial: string) -> string) -> string {
+	x := &work.index[1 if system == "ps2" else 0]
+	if x.files[file] == nil {
+		x.files[file] = cover_index_read(work.dir, system, file)
+	}
+	found := find(string(x.files[file]), name, serial)
+	if found == "" && !x.fresh[file] {
+		x.fresh[file] = true
+		if fresh := cover_index_fetch(work.dir, system, file); fresh != nil {
+			delete(x.files[file])
+			x.files[file] = fresh
+			found = find(string(x.files[file]), name, serial)
+		}
+	}
+	return found
+}
+
+// <dir>/<repo>.dat or <repo>.names for system, or <dir>/ps2iodb.names.
 @(private = "file")
 cover_index_path :: proc(dir, system: string, file: Cover_File) -> string {
-	p, _ := filepath.join({dir, strings.concatenate({cover_repo(system), ".dat" if file == .Dat else ".names"}, context.temp_allocator)}, context.temp_allocator)
+	base: string
+	switch file {
+	case .Dat:
+		base = strings.concatenate({cover_repo(system), ".dat"}, context.temp_allocator)
+	case .Names:
+		base = strings.concatenate({cover_repo(system), ".names"}, context.temp_allocator)
+	case .Icons:
+		base = "ps2iodb.names"
+	}
+	p, _ := filepath.join({dir, base}, context.temp_allocator)
 	return p
 }
 
@@ -580,8 +653,8 @@ cover_index_read :: proc(dir, system: string, file: Cover_File) -> []u8 {
 	return body if err == nil else nil
 }
 
-// Fetch the look-up file and keep it (the listing as cover_list_names
-// makes it): its body, heap allocated; nil when the fetch fails.
+// Fetch the look-up file and keep it (a listing as cover_list_names makes
+// it): its body, heap allocated; nil when the fetch fails.
 @(private = "file")
 cover_index_fetch :: proc(dir, system: string, file: Cover_File) -> []u8 {
 	path := cover_index_path(dir, system, file)
@@ -593,6 +666,8 @@ cover_index_fetch :: proc(dir, system: string, file: Cover_File) -> []u8 {
 		url = fmt.tprintf("%s/%s.dat", cover_dat_base, url_encode("Sony - PlayStation 2" if system == "ps2" else "Sony - PlayStation", context.temp_allocator))
 	case .Names:
 		url = fmt.tprintf("%s/%s/git/trees/master:Named_Boxarts", cover_list_base, cover_repo(system))
+	case .Icons:
+		url = icon_db_list
 	}
 	if cover_fetch(url, part) != .Got {
 		return nil
@@ -601,8 +676,14 @@ cover_index_fetch :: proc(dir, system: string, file: Cover_File) -> []u8 {
 	if err != nil {
 		return nil
 	}
-	if file == .Names {
+	switch file {
+	case .Dat:
+	case .Names:
 		names := cover_list_names(body)
+		delete(body)
+		body = names
+	case .Icons:
+		names := cover_list_names(body, ICON_DB_PREFIX, ICON_DB_SYS)
 		delete(body)
 		body = names
 	}

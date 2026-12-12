@@ -56,25 +56,25 @@ CARD_BLOCK :: 8192
 CARD_SAVES :: 15
 @(private = "file")
 DIR_FIRST :: 0x51
-@(private = "file")
+@(private)
 ICON_SYS_BYTES :: 964
-@(private = "file")
+@(private)
 ICON_SYS_LIST :: 0x104
-@(private = "file")
+@(private)
 ICON_NAME :: 64
-@(private = "file")
+@(private)
 SYS_LIGHT_DIR :: 0x50
-@(private = "file")
+@(private)
 SYS_LIGHT_COL :: 0x80
-@(private = "file")
+@(private)
 SYS_AMBIENT :: 0xb0
-@(private = "file")
+@(private)
 ICO_MAGIC :: 0x00010000
-@(private = "file")
+@(private)
 ICO_HEADER :: 20
-@(private = "file")
+@(private)
 ICO_SHAPES :: 16
-@(private = "file")
+@(private)
 ICO_TEX :: 128
 // The most saves of one PS2 card looked at.
 @(private = "file")
@@ -113,7 +113,33 @@ game_icon :: proc(data: string, g: Game, discs: []Library_Disc, allocator := con
 	if icon := card_icon(data, g, discs, allocator); icon.kind != .None {
 		return icon
 	}
+	if icon := kept_icon(data, g, discs, allocator); icon.kind != .None {
+		return icon
+	}
 	return {kind = .Case, frames = 1, cover = cover_kept(data, cover_id(g, discs))}
+}
+
+// <data>/icons/<id>: the icon kept for the game whose first disc is id when
+// its cards have none, as a PS2 save keeps one (icon.sys and the .ico it
+// names). The cover thread keeps ps2iodb's there (icon_db.odin).
+icon_dir :: proc(data, id: string, allocator := context.temp_allocator) -> string {
+	p, _ := filepath.join({data, "icons", id}, allocator)
+	return p
+}
+
+// Whether id's icon_dir has an icon.sys: an icon is kept there.
+icon_kept :: proc(data, id: string) -> bool {
+	p, _ := filepath.join({icon_dir(data, id), "icon.sys"}, context.temp_allocator)
+	return os.exists(p)
+}
+
+// The icon kept for game g in its icon_dir, None without one.
+kept_icon :: proc(data: string, g: Game, discs: []Library_Disc, allocator := context.allocator) -> Save_Icon {
+	if g.system != "ps2" {
+		return {}
+	}
+	icon, _ := ps2_save_icon(icon_dir(data, cover_id(g, discs)), allocator)
+	return icon
 }
 
 // The icon of game g's first save on its discs' cards, None without one.
@@ -243,27 +269,37 @@ ps2_card_icon :: proc(dir: string, allocator := context.allocator) -> (icon: Sav
 		if info.type != .Directory {
 			continue
 		}
-		sys_path, _ := filepath.join({info.fullpath, "icon.sys"}, context.temp_allocator)
-		sys, serr := os.read_entire_file(sys_path, context.allocator)
-		if serr != nil {
-			continue
-		}
-		defer delete(sys)
-		name, nok := icon_sys_list(sys)
-		if !nok {
-			fmt.eprintln("launcher: not an icon.sys, no icon from it:", sys_path)
-			continue
-		}
-		ico_path, _ := filepath.join({info.fullpath, name}, context.temp_allocator)
-		ico, ierr := os.read_entire_file(ico_path, context.allocator)
-		if ierr != nil {
-			fmt.eprintln("launcher: icon.sys names a missing icon:", ico_path)
-			continue
-		}
-		defer delete(ico)
-		if icon, ok = ps2_icon(ico, icon_sys_light(sys), allocator); ok {
+		if icon, ok = ps2_save_icon(info.fullpath, allocator); ok {
 			return
 		}
+	}
+	return
+}
+
+// The list icon of the PS2 save in dir, its icon.sys's light on it. A dir
+// without an icon.sys is no icon, quietly; one whose files do not decode is
+// logged.
+@(private = "file")
+ps2_save_icon :: proc(dir: string, allocator := context.allocator) -> (icon: Save_Icon, ok: bool) {
+	sys_path, _ := filepath.join({dir, "icon.sys"}, context.temp_allocator)
+	sys, serr := os.read_entire_file(sys_path, context.allocator)
+	if serr != nil {
+		return
+	}
+	defer delete(sys)
+	name, nok := icon_sys_list(sys)
+	if !nok {
+		fmt.eprintln("launcher: not an icon.sys, no icon from it:", sys_path)
+		return
+	}
+	ico_path, _ := filepath.join({dir, name}, context.temp_allocator)
+	ico, ierr := os.read_entire_file(ico_path, context.allocator)
+	if ierr != nil {
+		fmt.eprintln("launcher: icon.sys names a missing icon:", ico_path)
+		return
+	}
+	defer delete(ico)
+	if icon, ok = ps2_icon(ico, icon_sys_light(sys), allocator); !ok {
 		fmt.eprintln("launcher: not a PS2 icon, no icon from it:", ico_path)
 	}
 	return
@@ -277,17 +313,21 @@ icon_sys_list :: proc(sys: []u8) -> (name: string, ok: bool) {
 	field := sys[ICON_SYS_LIST:][:ICON_NAME]
 	n := 0
 	for n < ICON_NAME && field[n] != 0 {
-		c := field[n]
-		if c == '/' || c == '\\' || c < 0x20 || c >= 0x7f {
-			return
-		}
 		n += 1
 	}
 	name = string(field[:n])
-	if n == 0 || name == "." || name == ".." {
-		return "", false
+	return name, plain_name(name)
+}
+
+// Whether name is one file's plain name: printable ASCII, no path, not
+// "." or "..".
+plain_name :: proc(name: string) -> bool {
+	for c in transmute([]u8)name {
+		if c == '/' || c == '\\' || c < 0x20 || c >= 0x7f {
+			return false
+		}
 	}
-	return name, true
+	return name != "" && name != "." && name != ".."
 }
 
 // An icon.sys's light for its icon (ps2savetools; sceMcIconSys): three

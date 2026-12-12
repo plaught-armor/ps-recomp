@@ -595,8 +595,8 @@ launcher_next_frame :: proc(l: ^Launcher) -> int {
 // PAL vblanks between looks for fetched covers while the fetch runs.
 COVER_POLL :: 25
 
-// Put the covers the fetch thread kept since the last look on the cases
-// of the grid items with no save icon.
+// Put the icons the fetch thread kept since the last look in place of the
+// cases of the grid items with no save icon, and its covers on the others.
 @(private = "file")
 launcher_covers :: proc(l: ^Launcher) {
 	got := covers_got()
@@ -609,7 +609,16 @@ launcher_covers :: proc(l: ^Launcher) {
 		return
 	}
 	for g, i in l.games {
-		if i < len(l.icons) && l.icons[i].kind == .Case && !l.icons[i].cover && cover_kept(data, cover_id(g, l.discs[:])) {
+		if i >= len(l.icons) || l.icons[i].kind != .Case {
+			continue
+		}
+		// A fetched icon takes the case's place; it is the library's, as
+		// game_icon's are, its drawing the icon arena's.
+		if icon := kept_icon(data, g, l.discs[:], virtual.arena_allocator(&l.lib_arena)); icon.kind != .None {
+			l.icons[i] = icon
+			continue
+		}
+		if !l.icons[i].cover && cover_kept(data, cover_id(g, l.discs[:])) {
 			// The case is made again, with its cover, when next drawn; the
 			// old one stays in the icon arena until the layout changes.
 			l.icons[i].cover = true

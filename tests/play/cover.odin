@@ -47,6 +47,94 @@ fake_fetch :: proc(url, out: string) -> play.Cover_Got {
 	return .Got
 }
 
+// Make ps2iodb's folder slug in the test's fake one: an iconsys.json whose
+// list icon is 01.ico, its .obj obj and its .png, 128x128, red with a blue
+// bottom row.
+ps2iodb_folder :: proc(slug, obj: string) -> bool {
+	dir, _ := filepath.join({tmp, "iodb", slug}, context.temp_allocator)
+	if os.make_directory_all(dir) != nil {
+		return false
+	}
+	pix := make([]u8, 128 * 128 * 3, context.temp_allocator)
+	for i in 0 ..< 128 * 128 {
+		pix[3 * i + (2 if i >= 127 * 128 else 0)] = 0xff
+	}
+	sys := `{"directory":"BASLUS-00001","normal":"01.ico","light1Dir":[0,0,1,0],"light1Col":[1,1,1,0],"ambiLightCol":[0.25,0.25,0.25,0]}`
+	in_dir := proc(dir, base: string) -> string {
+		p, _ := filepath.join({dir, base}, context.temp_allocator)
+		return p
+	}
+	ok := os.write_entire_file(in_dir(dir, "iconsys.json"), transmute([]u8)sys) == nil
+	ok = ok && os.write_entire_file(in_dir(dir, "01.ico.obj"), transmute([]u8)obj) == nil
+	return ok && core.png_write(in_dir(dir, "01.ico.png"), pix, 128, 128, 3)
+}
+
+// ps2iodb: a title's folder name, Roman numerals as digits in a second
+// try, a "-save" or "-main" folder before a shorter one; an iconsys.json
+// made an icon.sys; an .obj and .png made an .ico (positions -x, -y, z in
+// 4096ths, colour and alpha in 255ths, texture rows bottom up), and not
+// for an .obj out of corner order or a texture of another size.
+test_icon_db :: proc() {
+	name :: "icon_db"
+	for c in ([?][3]string {
+			{"Jak II", "0", "jakii"},
+			{"Jak II", "1", "jak2"},
+			{"Final Fantasy X-2: Last Mission", "0", "finalfantasyx2lastmission"},
+			{"Grand Theft Auto III", "1", "grandtheftauto3"},
+			{"I, Robot", "1", "irobot"},
+			{"Ace Combat XXXIX", "1", "acecombat39"},
+		}) {
+		got := play.icon_db_slug(c[0], c[1] == "1", context.temp_allocator)
+		check(name, got == c[2], fmt.tprintf("slug of %q: %q", c[0], got))
+	}
+	slugs := "acecombat5-normalsave\nacecombat5-x\nburnout3\nburnout3takedownx\njak2\njakx\nratchet-ab\nratchet-a\nratchetandclankgoingcommando\nshadowofthecolossus\n"
+	for c in ([?][2]string {
+			{"Jak II (USA)", "jak2"},
+			{"Jak X (USA)", "jakx"},
+			{"Ace Combat 5 (USA)", "acecombat5-normalsave"},
+			{"Ratchet (USA)", "ratchet-a"},
+			{"Shadow of the Colossus", "shadowofthecolossus"},
+			{"Shadow", ""},
+			{"Burnout 3 - Takedown (USA)", "burnout3"},
+			{"Ratchet & Clank - Going Commando", "ratchetandclankgoingcommando"},
+			{"Jak - Combat", ""},
+			{"Jak", ""},
+		}) {
+		got := play.icon_db_pick(slugs, c[0])
+		check(name, got == c[1], fmt.tprintf("pick for %q: %q", c[0], got))
+	}
+
+	_, normal, sok := play.icon_db_sys(transmute([]u8)string(`{"normal":"a.ico","light1Dir":[0,0,1,0]}`))
+	check(name, sok && normal == "a.ico", fmt.tprint("iconsys.json:", sok, normal))
+	_, _, sok = play.icon_db_sys(transmute([]u8)string(`{"normal":"../a.ico"}`))
+	check(name, !sok, "iconsys.json: a path is no icon name")
+
+	obj := "v 1 2 3 0.5 1 0 #1\nv 0 0 0 1 1 1\nv -1 0.5 0 0 0 0 #0.25\nvn 0 0 1\nvn 0 0 1\nvn 0 0 1\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1/1 2/2/2 3/3/3\n"
+	if !ps2iodb_folder("unit", obj) {
+		check(name, false, "cannot write the folder")
+		return
+	}
+	pic_path, _ := filepath.join({tmp, "iodb", "unit", "01.ico.png"}, context.temp_allocator)
+	pic, _ := os.read_entire_file(pic_path, context.temp_allocator)
+	ico, iok := play.icon_db_ico(transmute([]u8)obj, pic, context.temp_allocator)
+	s16 := proc(b: []u8, at: int) -> int {return int(i16(u16(b[at]) | u16(b[at + 1]) << 8))}
+	check(name, iok && len(ico) == 20 + 3 * 24 + 20 + 128 * 128 * 2, fmt.tprint("ico:", iok, len(ico)))
+	if iok && len(ico) == 20 + 3 * 24 + 20 + 128 * 128 * 2 {
+		check(name, s16(ico, 16) == 3 && s16(ico, 4) == 1, "ico header: 3 vertices, 1 shape")
+		v := ico[20:]
+		check(name, s16(v, 0) == -4096 && s16(v, 2) == -8192 && s16(v, 4) == 12288, fmt.tprint("position -x -y z:", s16(v, 0), s16(v, 2), s16(v, 4)))
+		check(name, v[20] == 128 && v[21] == 255 && v[22] == 0 && v[23] == 255, fmt.tprint("colour, alpha:", v[20:24]))
+		check(name, v[2 * 24 + 23] == 64 && v[24 + 23] == 128, fmt.tprint("alpha given, alpha left out:", v[2 * 24 + 23], v[24 + 23]))
+		check(name, s16(v, 2 * 24 + 18) == 4096 && s16(v, 24 + 16) == 4096, "uv in 4096ths")
+		tex := ico[20 + 3 * 24 + 20:]
+		check(name, u16(s16(tex, 0)) == 0x8000 | 31 << 10 && u16(s16(tex, 2 * 128 * 127)) == 0x8000 | 31, fmt.tprintf("texture rows bottom up: %4x %4x", u16(s16(tex, 0)), u16(s16(tex, 2 * 128 * 127))))
+	}
+	_, iok = play.icon_db_ico(transmute([]u8)string("v 0 0 0 1 1 1\nv 0 0 0 1 1 1\nv 0 0 0 1 1 1\nvn 0 0 1\nvn 0 0 1\nvn 0 0 1\nvt 0 0\nvt 0 0\nvt 0 0\nf 1/1/1 3/3/3 2/2/2\n"), pic, context.temp_allocator)
+	check(name, !iok, "ico: corners out of order")
+	_, iok = play.icon_db_ico(transmute([]u8)obj, nil, context.temp_allocator)
+	check(name, !iok, "ico: no texture")
+}
+
 // Cover art. Names: the file name without its extension and " (Disc N)"
 // tag, the characters libretro swaps made '_', the URL %-encoded under the
 // system's repository; a serial's name from a Redump dat; the closest name
@@ -127,7 +215,7 @@ test_covers :: proc() {
 	check(name, play.cover_dat_name(transmute([]u8)dat, "SLUS-7") == "Dat Name (USA, Canada)", "dat name by serial")
 	check(name, play.cover_dat_name(transmute([]u8)dat, "SLUS-") == "" && play.cover_dat_name(transmute([]u8)dat, "") == "", "dat: a serial's start or none is no match")
 	pretty := "{\n  \"tree\": [\n    {\n      \"path\": \"A (USA).png\",\n      \"mode\": \"100644\"\n    },\n    {\n      \"path\": \"Q \\\"x\\\".png\"\n    },\n    {\n      \"path\": \"notes.txt\"\n    }\n  ]\n}"
-	names := string(play.cover_list_names(transmute([]u8)pretty, context.temp_allocator))
+	names := string(play.cover_list_names(transmute([]u8)pretty, allocator = context.temp_allocator))
 	check(name, names == "A (USA)\n", fmt.tprintf("listing names: %q", names))
 	for c in ([?][3]string {
 			{"Listed Game", "SLUS-9", "Listed Game (USA) (Rev 2)"},
@@ -163,8 +251,10 @@ test_covers :: proc() {
 	// name, then the dat and the listing, fetched once for all), SLUS-4 1,
 	// SLUS-5 2, SLES-6 4 (4 names), SLUS-7 4 (2 names, the dat name and its
 	// symlink), SLUS-8 5 (4 names, a symlink), SLUS-9 6 (4 names, the
-	// listed name and its symlink).
-	check(name, fetches == 29, fmt.tprint("fetches:", fetches))
+	// listed name and its symlink); then ps2iodb's listing, not there yet,
+	// so each game's icon is a miss.
+	check(name, fetches == 30, fmt.tprint("fetches:", fetches))
+	check(name, exists(covers, "SLUS-1", play.ICON_MISS) && exists(covers, "SLUS-9", play.ICON_MISS), "no ps2iodb listing: icon misses")
 	check(name, exists(covers, "SLUS-5", play.COVER_EXT) && !exists(covers, "SLUS-5", ".miss"), "a cover found under the serial's region")
 	check(name, exists(covers, "SLES-6", ".miss"), "a miss under every name")
 	check(name, exists(covers, "SLUS-7", play.COVER_EXT) && !exists(covers, "SLUS-7", ".miss"), "a cover found under the dat's name, its old miss gone")
@@ -192,6 +282,32 @@ test_covers :: proc() {
 	play.covers_start(data, games, discs[:], {})
 	play.covers_wait()
 	check(name, fetches == 1, fmt.tprint("a start after: only the failure asked again:", fetches))
+
+	// ps2iodb: a listing of two folders, "wide" an icon of one triangle and
+	// "nope" one whose .obj does not convert; SLUS-1 (Wide) and SLUS-3
+	// (Nope) asked again.
+	ok = ps2iodb_folder("wide", "v 1 2 3 0.5 1 0 #1\nv 0 0 0 1 1 1\nv -1 0.5 0 0 0 0 #0.25\nvn 0 0 1\nvn 0 0 1\nvn 0 0 1\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1/1 2/2/2 3/3/3\n")
+	ok = ok && ps2iodb_folder("nope", "v 0 0 0 1 1 1\nvn 0 0 1\nvt 0 0\nf 1/1/1 1/1/1 1/1/1\n")
+	tree := `{"tree":[{"path":"website/public/icons/nope"},{"path":"website/public/icons/nope/iconsys.json"},{"path":"website/public/icons/wide/01.ico.obj"},{"path":"website/public/icons/wide/iconsys.json"}]}`
+	ok = ok && os.write_entire_file(file(tmp, "iodb_tree.json"), transmute([]u8)tree) == nil
+	check(name, ok, "ps2iodb's files")
+	_ = os.remove(file(covers, "SLUS-1" + play.ICON_MISS))
+	_ = os.remove(file(covers, "SLUS-3" + play.ICON_MISS))
+	fetches = 0
+	play.covers_start(data, games, discs[:], {})
+	play.covers_wait()
+	// SLUS-4's cover failure, the listing, then 3 files of each folder.
+	check(name, fetches == 8, fmt.tprint("ps2iodb fetches:", fetches))
+	iok := play.icon_kept(data, "SLUS-1") && os.exists(file(play.icon_dir(data, "SLUS-1"), play.ICON_KEPT))
+	check(name, iok && !exists(covers, "SLUS-1", play.ICON_MISS), "a ps2iodb icon kept, its miss gone")
+	check(name, !play.icon_kept(data, "SLUS-3") && exists(covers, "SLUS-3", play.ICON_MISS), "an icon that does not convert kept as a miss")
+	inames, _ := os.read_entire_file(file(covers, "ps2iodb.names"), context.temp_allocator)
+	check(name, string(inames) == "nope\nwide\n", fmt.tprintf("the ps2iodb listing kept: %q", inames))
+	fetches = 0
+	play.covers_start(data, games, discs[:], {})
+	play.covers_wait()
+	check(name, fetches == 1, fmt.tprint("a start after ps2iodb: only the failure asked again:", fetches))
+
 	off: core.Settings
 	off.set, off.value[.Covers] = {.Covers}, "0"
 	_ = os.remove(file(covers, "SLUS-3.miss"))
@@ -211,10 +327,12 @@ test_covers :: proc() {
 	_, _, _, cok = play.cover_read(data, "SLUS-3")
 	check(name, !cok && play.cover_kept(data, "SLUS-1") && !play.cover_kept(data, "SLUS-3"), "no cover, none read")
 
-	// Order: a save icon beats the case; every game has a case, with its
-	// cover when one is kept.
-	icon := play.game_icon(data, games[0], discs[:], context.temp_allocator)
+	// Order: a save icon beats a kept icon, which beats the case; every game
+	// has a case, with its cover when one is kept.
+	icon := play.game_icon(data, games[1], discs[:], context.temp_allocator)
 	check(name, icon.kind == .Case && icon.cover, fmt.tprint("cover icon:", icon.kind, icon.cover))
+	icon = play.game_icon(data, games[0], discs[:], context.temp_allocator)
+	check(name, icon.kind == .PS2 && icon.model != nil, fmt.tprint("kept icon over cover:", icon.kind))
 	icon = play.game_icon(data, games[2], discs[:], context.temp_allocator)
 	check(name, icon.kind == .Case && !icon.cover, fmt.tprint("no cover:", icon.kind, icon.cover))
 	cards, _ := filepath.join({data, "discs", discs[0].id}, context.temp_allocator)

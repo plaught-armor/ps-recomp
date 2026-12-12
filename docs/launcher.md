@@ -17,7 +17,8 @@ Run `play-bin` with no disc to open it:
   glows. The title is the image's file name without its tags, such as
   `(USA)` or `(Disc 1)`. A name that is all tags shows the serial.
 - **Each item** is a 3D object that turns while it is selected: the icon
-  of the game's first save on its memory cards, or else the game's case.
+  of the game's first save on its memory cards, else a PS2 game's
+  [downloaded icon](#cover-art), else the game's case.
   A PS2 icon is lit by its save's own lights. A PS1 icon is a flat card
   that animates at the console's pace. A case has the game's cover art on
   its front, or its title when there is no cover: upright with a blue
@@ -66,8 +67,17 @@ the background. It never waits for the download.
   A game the repository has no cover for under any of these names leaves
   `<disc id>.miss`, and is not asked for again. Delete that file to ask
   again. A failed download is tried again at the next start.
-- The download runs `curl`. Without it there are no covers. The web
-  build has none.
+- **PS2 save icons** come from [ps2iodb](https://github.com/issung/ps2iodb),
+  for a game with no save of its own yet. **This sends your game titles
+  to a second host**: the launcher downloads ps2iodb's folder list from
+  `api.github.com` once, then asks `raw.githubusercontent.com` for the
+  folder named after the title, such as `jak2` for `Jak II`. The same
+  **Download covers** setting turns it off.
+- An icon is kept in `icons/<disc id>/` in the data folder, as a memory
+  card keeps a save's icon. A game ps2iodb has no icon for leaves
+  `covers/<disc id>.icon.miss`. Delete that file to ask again.
+- The download runs `curl`. Without it there are no covers or icons. The
+  web build has none.
 
 ## Playing
 
