@@ -62,6 +62,10 @@ ICON_SYS_LIST :: 0x104
 @(private)
 ICON_NAME :: 64
 @(private)
+SYS_BG_ALPHA :: 0x0c
+@(private)
+SYS_BG_COL :: 0x10
+@(private)
 SYS_LIGHT_DIR :: 0x50
 @(private)
 SYS_LIGHT_COL :: 0x80
@@ -101,6 +105,16 @@ Save_Icon :: struct {
 	step:   int,
 	frame:  int,
 	saved:  bool, // from the game's own save (card_icon)
+	back:   Icon_Back, // a PS2 icon's icon.sys background
+}
+
+// An icon.sys's background (sceMcIconSys bgColor and bgTransparency), which
+// a PS2's browser shows behind the icon: its corners' colours, top left, top
+// right, bottom left and bottom right, 0xrrggbb, and how opaque it is, from
+// 0 (none) to 128.
+Icon_Back :: struct {
+	col:   [4]u32,
+	alpha: u8,
 }
 
 // <data>/icons/<id>: the icon kept for the game whose first disc is id when
@@ -117,12 +131,17 @@ icon_dir :: proc(data, id: string, allocator := context.temp_allocator) -> strin
 ICON_PS1_KEPT :: "ps1.title"
 
 // Whether id's icon_dir has an icon.sys or a PS1 icon's frames: an icon is
-// kept there.
+// kept there. An icon.sys kept before icon_keep kept the background
+// (ICON_SYS_KEPT not at ICON_SYS_MARK) is not, so the cover thread gets the
+// icon again, unless a run found it in RAM.
 icon_kept :: proc(data, id: string) -> bool {
 	dir := icon_dir(data, id)
 	p, _ := filepath.join({dir, "icon.sys"}, context.temp_allocator)
 	q, _ := filepath.join({dir, ICON_PS1_KEPT}, context.temp_allocator)
-	return os.exists(p) || os.exists(q)
+	if sys, err := os.read_entire_file(p, context.temp_allocator); err == nil {
+		return len(sys) > ICON_SYS_MARK && sys[ICON_SYS_MARK] == ICON_SYS_KEPT || icon_ram_kept(data, id)
+	}
+	return os.exists(q)
 }
 
 // The icon of the first save on the cards of disc id of system (ps1 or
@@ -282,6 +301,23 @@ ps2_save_icon :: proc(dir: string, allocator := context.allocator) -> (icon: Sav
 	if icon, ok = ps2_icon(ico, icon_sys_light(sys), allocator); !ok {
 		fmt.eprintln("launcher: not a PS2 icon, no icon from it:", ico_path)
 	}
+	icon.back = icon_sys_back(sys)
+	return
+}
+
+// An icon.sys's background; none for a file that is not an icon.sys. A
+// colour channel is kept within 0 to 255, the opacity within 0 to 128.
+icon_sys_back :: proc(sys: []u8) -> (back: Icon_Back) {
+	if len(sys) != ICON_SYS_BYTES || string(sys[:4]) != "PS2D" {
+		return
+	}
+	back.alpha = u8(clamp(i32(u32le(sys, SYS_BG_ALPHA)), 0, 128))
+	for k in 0 ..< 4 {
+		for c in 0 ..< 3 {
+			v := clamp(i32(u32le(sys, SYS_BG_COL + k * 16 + c * 4)), 0, 255)
+			back.col[k] |= u32(v) << u32(16 - 8 * c)
+		}
+	}
 	return
 }
 
@@ -311,8 +347,8 @@ plain_name :: proc(name: string) -> bool {
 }
 
 // An icon.sys's light for its icon (ps2savetools; sceMcIconSys): three
-// directional lights and the ambient. The launcher draws icons over its
-// own background, so icon.sys's four background corner colours go unread. A light's direction is the way it shines, in the model's space
+// directional lights and the ambient (its background is icon_sys_back's).
+// A light's direction is the way it shines, in the model's space
 // (y down, the viewer on -z): it lights a vertex by the dot of the vertex's
 // normal with the direction reversed, as libvu0's sceVu0NormalLightMatrix
 // builds its rows from the negated, normalized lights (PS2Recomp's
@@ -382,20 +418,21 @@ icon_shade :: proc(light: Icon_Light, n: [3]f32) -> [3]f32 {
 SPIN_VBLANKS :: 2
 SPIN_STEPS :: 150
 
-// The spin step a selected PS2 icon shows vblank PAL vblanks in.
+// A full turn's step vblank PAL vblanks in (icon_rock swings through it).
 icon_spin :: proc(vblank: u64) -> int {
 	return int(vblank / SPIN_VBLANKS % SPIN_STEPS)
 }
 
-// How far a selected case swings each way, in spin steps: 60 degrees, so
-// its back (no picture on it) never shows.
-CASE_ROCK :: SPIN_STEPS / 6
+// How far a selected grid item (a case or a save icon) swings each way, in
+// spin steps: 60 degrees, so a case's back (no picture on it) and a flat
+// PS1 icon's edge never show.
+ICON_ROCK :: SPIN_STEPS / 6
 
-// The spin step a selected case shows vblank PAL vblanks in: a swing to
-// CASE_ROCK steps each way and back, one a turn of icon_spin's.
-case_rock :: proc(vblank: u64) -> int {
+// The spin step a selected grid item shows vblank PAL vblanks in: a swing
+// to ICON_ROCK steps each way and back, one a turn of icon_spin's.
+icon_rock :: proc(vblank: u64) -> int {
 	a := f32(icon_spin(vblank)) * 2 * math.PI / SPIN_STEPS
-	return int(math.round(f32(CASE_ROCK) * math.sin(a)))
+	return int(math.round(f32(ICON_ROCK) * math.sin(a)))
 }
 
 // A grid item's model, kept to draw it again at another size, spin step or

@@ -283,8 +283,11 @@ launcher_pointer :: proc(l: ^Launcher, e: Pointer_Event) -> Action {
 			l.touch = nil
 			if t.dragging {
 				// Snap to the nearer row.
-				pitch := max(l.layout.row_pitch, 1)
-				l.top, l.scroll = (l.top * pitch + l.scroll + pitch / 2) / pitch, 0
+				if l.top + 1 < len(l.grid) && 2 * l.scroll >= row_y(l, l.top + 1) - row_y(l, l.top) {
+					l.top += 1
+				}
+				l.scroll = 0
+				grid_clamp(l)
 				return .None
 			}
 		}
@@ -315,10 +318,11 @@ touch_move :: proc(l: ^Launcher, e: Pointer_Event) {
 	if l.screen != .List {
 		return
 	}
-	pitch, cols := max(lo.row_pitch, 1), max(lo.cols, 1)
-	most := max((len(l.games) + cols - 1) / cols - lo.grid_rows, 0) * pitch
-	at := clamp(t.top0 * pitch - dy, 0, most)
-	l.top, l.scroll = at / pitch, at % pitch
+	if len(l.grid) == 0 {
+		return
+	}
+	at := clamp(row_y(l, clamp(t.top0, 0, len(l.grid) - 1)) - dy, 0, grid_most(l))
+	l.top, l.scroll = row_at_y(l, at)
 }
 
 // A click or tap released on what it pressed.

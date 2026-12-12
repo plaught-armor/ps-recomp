@@ -245,15 +245,15 @@ test_save_icon :: proc() {
 	for c in ([?][2]int{{0, 0}, {1, 0}, {2, 1}, {299, 149}, {300, 0}, {301, 0}}) {
 		check(name, play.icon_spin(u64(c[0])) == c[1], fmt.tprint("spin at vblank", c[0], play.icon_spin(u64(c[0]))))
 	}
-	// A case swings to CASE_ROCK steps each way and back, never further.
-	for c in ([?][2]int{{0, 0}, {75, play.CASE_ROCK}, {150, 0}, {225, -play.CASE_ROCK}, {300, 0}}) {
-		check(name, play.case_rock(u64(c[0])) == c[1], fmt.tprint("case swing at vblank", c[0], play.case_rock(u64(c[0]))))
+	// An item swings to ICON_ROCK steps each way and back, never further.
+	for c in ([?][2]int{{0, 0}, {75, play.ICON_ROCK}, {150, 0}, {225, -play.ICON_ROCK}, {300, 0}}) {
+		check(name, play.icon_rock(u64(c[0])) == c[1], fmt.tprint("swing at vblank", c[0], play.icon_rock(u64(c[0]))))
 	}
 	widest := 0
 	for v in 0 ..< 300 {
-		widest = max(widest, abs(play.case_rock(u64(v))))
+		widest = max(widest, abs(play.icon_rock(u64(v))))
 	}
-	check(name, widest == play.CASE_ROCK, fmt.tprint("case swing widest:", widest))
+	check(name, widest == play.ICON_ROCK, fmt.tprint("swing widest:", widest))
 
 	// On disc, under a data directory of the test's own.
 	data, _ := filepath.join({tmp, "icon_data"}, context.temp_allocator)
@@ -325,7 +325,7 @@ test_launcher_grid :: proc() {
 	}
 	games[2].title = "Breath of Fire IV Utsurowazaru Mono"
 	games[GAMES - 1].discs = index[GAMES - 1:]
-	l.games = games
+	play.launcher_set_games(&l, games)
 	W, H :: 480, 360
 	play.launcher_resize(&l, W, H)
 	lo := l.layout
@@ -354,13 +354,16 @@ test_launcher_grid :: proc() {
 	}
 
 	at :: proc(l: ^play.Launcher, i: int) -> (x, y: int) {
-		lo := l.layout
-		return lo.grid_x + i % lo.cols * lo.pitch, lo.list_y + (i / lo.cols - l.top) * lo.row_pitch
+		r := l.grid_row[i]
+		y, _ = play.row_shown(l, r)
+		return l.layout.grid_x + (i - l.grid[r].first) * l.layout.pitch, y
 	}
 	x6, y6 := at(&l, 6)
 	x11, y11 := at(&l, 11)
-	x12, y12 := at(&l, 12)
-	check(name, play.launcher_block_at(&l, lo.grid_x, lo.list_y) == 0 && play.launcher_block_at(&l, x6 + lo.block - 1, y6 + lo.block - 1) == 6 && play.launcher_block_at(&l, x11, y11) == 11, "blocks by point")
+	x12, y12 := x11 + lo.pitch, y11
+	x0, y0 := at(&l, 0)
+	check(name, play.launcher_block_at(&l, x0, y0) == 0 && play.launcher_block_at(&l, x6 + lo.block - 1, y6 + lo.block - 1) == 6 && play.launcher_block_at(&l, x11, y11) == 11, fmt.tprint("blocks by point:", y0, y6, y11, lo.grid_h, l.top, play.launcher_block_at(&l, x0, y0), play.launcher_block_at(&l, x6 + lo.block - 1, y6 + lo.block - 1), play.launcher_block_at(&l, x11, y11)))
+	check(name, play.launcher_block_at(&l, x0, lo.list_y) == -1, "the heading row holds no block")
 	check(name, play.launcher_block_at(&l, x6 + lo.block, y6) == -1 && play.launcher_block_at(&l, x6, y6 + lo.block) == -1 && play.launcher_block_at(&l, x12, y12) == -1 && play.launcher_block_at(&l, lo.grid_x - 1, lo.list_y) == -1, "gaps and past the last game")
 
 	// A 3-frame PS1 icon on game 0, a 2-frame one on game 1.
@@ -433,4 +436,72 @@ test_launcher_grid :: proc() {
 	fw := (b - 2) * 5 / 7
 	cx := x3 + (b - fw) / 2
 	check(name, px[(y3 + b / 2) * W + x3 + 1] != 0x24262c && px[(y3 + b / 2) * W + x3 + 1] != 0x1e3c9c && px[(y3 + b / 2) * W + cx + 3] == 0x1e3c9c && px[(y3 + b - 4) * W + cx + fw - 4] == 0x24262c, fmt.tprintf("a PS2 case: %6x %6x %6x", px[(y3 + b / 2) * W + x3 + 1], px[(y3 + b / 2) * W + cx + 3], px[(y3 + b - 4) * W + cx + fw - 4]))
+}
+
+// test_launcher_sections: PS2 games, then PS1 games, each under its heading
+// row and starting a row; up and down cross a heading to the next row of
+// games, and a heading row holds no block.
+test_launcher_sections :: proc() {
+	name :: "launcher_sections"
+	data, _ := filepath.join({tmp, "sections_data"}, context.temp_allocator)
+	old := core.env("DATA")
+	os.set_env(core.env_name("DATA"), data)
+	defer os.set_env(core.env_name("DATA"), old)
+	l: play.Launcher
+	defer play.launcher_destroy(&l)
+	N :: 10
+	l.discs = make([dynamic]play.Library_Disc, N, context.temp_allocator)
+	index := [N]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+	games := make([]play.Game, N, context.temp_allocator)
+	// 7 PS2 games: a row of GRID_COLS (5), a short row of 2; 3 PS1.
+	for &g, i in games {
+		sys := "ps2" if i < 7 else "ps1"
+		l.discs[i].id = fmt.tprintf("SLUS-%05d.x", i)
+		l.discs[i].info[.System], l.discs[i].info[.Path] = sys, fmt.tprintf("/g/%d.iso", i)
+		g.title, g.system, g.discs = fmt.tprintf("Game %d", i), sys, index[i:][:1]
+	}
+	play.launcher_set_games(&l, games)
+	play.launcher_resize(&l, 480, 360)
+	lo := l.layout
+	heads := 0
+	for g in l.grid {
+		heads += 1 if g.count == 0 else 0
+	}
+	check(name, lo.cols == 5 && len(l.grid) == 5 && heads == 2 && l.grid[0].count == 0 && l.grid[3].count == 0 && l.grid[2].count == 2 && l.grid[4].first == 7, fmt.tprint("grid:", lo.cols, l.grid))
+	moves := [?]struct {
+		from: int,
+		a:    play.Action,
+		game: int,
+	} {
+		{1, .Down, 6}, // into the short last PS2 row's column
+		{3, .Down, 6}, // past its end: its last
+		{6, .Down, 8}, // across the PlayStation heading, its column
+		{5, .Down, 7},
+		{7, .Up, 5}, // up from the first PS1 row, across the heading
+		{9, .Up, 6}, // its column past the short row's end: its last
+		{2, .Up, 0}, // past the first row: the first game
+		{8, .Down, 9}, // past the last row: the last game
+		{6, .Right, 7}, // left and right go by the list
+		{7, .Left, 6},
+	}
+	for m in moves {
+		play.launcher_select_row(&l, m.from)
+		_ = play.launcher_step(&l, m.a)
+		check(name, l.game == m.game, fmt.tprintf("%v from %d: %d, want %d", m.a, m.from, l.game, m.game))
+	}
+	// Hit tests: each heading row holds no block; the blocks below do.
+	play.launcher_select_row(&l, 0)
+	for r in 0 ..< len(l.grid) {
+		y, shown := play.row_shown(&l, r)
+		if !shown {
+			continue
+		}
+		if l.grid[r].count == 0 {
+			for x := lo.grid_x; x < lo.grid_x + lo.cols * lo.pitch; x += lo.pitch / 2 {
+				check(name, play.launcher_block_at(&l, x, y) == -1 && play.launcher_block_at(&l, x, y + lo.head - 1) == -1, fmt.tprint("a block in heading row", r, "at", x))
+			}
+		} else {
+			check(name, play.launcher_block_at(&l, lo.grid_x, y) == l.grid[r].first, fmt.tprint("row", r, "block:", play.launcher_block_at(&l, lo.grid_x, y)))
+		}
+	}
 }

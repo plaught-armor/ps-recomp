@@ -117,7 +117,18 @@ Layout :: struct {
 	row_pitch:   int, // from one grid row's top to the next's
 	grid_x:      int, // the first item's left, the item centred in its cell
 	cols:        int, // grid items in a row: GRID_COLS
-	grid_rows:   int, // grid rows that fit
+	grid_rows:   int, // grid rows of games that fit, no heading among them
+	grid_h:      int, // the grid's height, from list_y to a line above the footer
+	head:        int, // a section heading's row: its height
+}
+
+// A row of the grid (launcher_set_games): a section's heading, count 0, or
+// up to GRID_COLS of its games from first; heads counts the headings above
+// it, system is its section's.
+Grid_Row :: struct {
+	first, count: int,
+	heads:        int,
+	system:       string,
 }
 
 // The grid's items in a row, whatever the window's width.
@@ -145,9 +156,11 @@ Drop_Tally :: struct {
 Launcher :: struct {
 	discs:      [dynamic]Library_Disc,
 	games:      []Game, // the list's rows (games.odin), over discs
+	grid:       []Grid_Row, // the grid's rows, over games
+	grid_row:   []int, // each game's row in grid
 	game:       int, // the selected row of games
 	sel:        int, // the selected game's chosen disc, its index in discs
-	top:        int, // the list's first row shown
+	top:        int, // the grid's first row shown
 	screen:     Screen,
 	row:        int, // the settings screen's selected row
 	row_top:    int, // the settings screen's first row shown
@@ -199,13 +212,13 @@ launcher_reload :: proc(l: ^Launcher, path: string) -> bool {
 	keep := library_path(path) if path != "" else ""
 	free_all(virtual.arena_allocator(&l.lib_arena))
 	free_all(virtual.arena_allocator(&l.icon_arena))
-	l.discs, l.games, l.icons = {}, {}, {}
+	l.discs, l.games, l.icons, l.grid, l.grid_row = {}, {}, {}, {}, {}
 	discs, ok := library_load(virtual.arena_allocator(&l.lib_arena))
 	if !ok {
 		return false
 	}
 	l.discs = discs
-	l.games = library_games(l.discs[:], virtual.arena_allocator(&l.lib_arena))
+	launcher_set_games(l, library_games(l.discs[:], virtual.arena_allocator(&l.lib_arena)))
 	l.icons = make([]Save_Icon, len(l.games), virtual.arena_allocator(&l.lib_arena))
 	if data, has_data := core.data_dir(context.temp_allocator); has_data {
 		for g, i in l.games {
@@ -232,6 +245,117 @@ launcher_reload :: proc(l: ^Launcher, path: string) -> bool {
 	}
 	launcher_select(l)
 	return true
+}
+
+// Make games the list's, laid out in the grid's rows: each run of one
+// system's games (library_games sorts them so) a section, its heading's row
+// and then its games, GRID_COLS to a row, the next section on a new row.
+// The rows live in the library's arena.
+launcher_set_games :: proc(l: ^Launcher, games: []Game) {
+	alloc := virtual.arena_allocator(&l.lib_arena)
+	grid := make([dynamic]Grid_Row, 0, len(games) / GRID_COLS + 8, alloc)
+	l.games, l.grid_row = games, make([]int, len(games), alloc)
+	heads := 0
+	for i := 0; i < len(games); {
+		end := i + 1
+		for end < len(games) && games[end].system == games[i].system {
+			end += 1
+		}
+		append(&grid, Grid_Row{first = i, heads = heads, system = games[i].system})
+		heads += 1
+		for at := i; at < end; at += GRID_COLS {
+			for k in at ..< min(at + GRID_COLS, end) {
+				l.grid_row[k] = len(grid)
+			}
+			append(&grid, Grid_Row{first = at, count = min(GRID_COLS, end - at), heads = heads, system = games[i].system})
+		}
+		i = end
+	}
+	l.grid = grid[:]
+}
+
+// Grid row r's top, from the first row's: a row of games takes row_pitch,
+// a heading head.
+row_y :: proc(l: ^Launcher, r: int) -> int {
+	h := l.grid[r].heads
+	return (r - h) * l.layout.row_pitch + h * l.layout.head
+}
+
+// The last row the grid's top comes to: the first from which every row to
+// the last fits.
+@(private = "file")
+grid_last_top :: proc(l: ^Launcher) -> int {
+	t := len(l.grid) - 1
+	end := row_y(l, t) + l.layout.block
+	for t > 0 && end - row_y(l, t - 1) <= l.layout.grid_h {
+		t -= 1
+	}
+	return t
+}
+
+// How far the grid scrolls at most: to grid_last_top's row, so a drag stops
+// where the keys do.
+@(private)
+grid_most :: proc(l: ^Launcher) -> int {
+	if len(l.grid) == 0 {
+		return 0
+	}
+	return row_y(l, grid_last_top(l))
+}
+
+// The grid row at scroll offset at (row_y's measure) and how far into it.
+row_at_y :: proc(l: ^Launcher, at: int) -> (r, into: int) {
+	for r + 1 < len(l.grid) && row_y(l, r + 1) <= at {
+		r += 1
+	}
+	return r, at - row_y(l, r)
+}
+
+// Where grid row r's top is on the picture, and whether it is drawn: from
+// row l.top, l.scroll pixels up, each row whose block (a heading's text)
+// fits above the grid's bottom, or in part while a drag scrolls; the top
+// row always, in part when the grid is shorter than a block.
+row_shown :: proc(l: ^Launcher, r: int) -> (y: int, shown: bool) {
+	lo := l.layout
+	if r < l.top || r >= len(l.grid) {
+		return
+	}
+	y = lo.list_y + row_y(l, r) - row_y(l, l.top) - l.scroll
+	need := lo.head if l.grid[r].count == 0 else lo.block
+	return y, y < lo.list_y + lo.grid_h && (l.scroll > 0 || r == l.top || y + need <= lo.list_y + lo.grid_h)
+}
+
+// The game a step up (dir -1) or down (1) from game i comes to: the one in
+// its column in the next row of games, past a section's heading, or that
+// row's last when it is shorter; past the grid's first row the first game,
+// past its last the last.
+grid_step :: proc(l: ^Launcher, i, dir: int) -> int {
+	if i < 0 || i >= len(l.grid_row) {
+		return i
+	}
+	r := l.grid_row[i]
+	c := i - l.grid[r].first
+	n := r + dir
+	for n >= 0 && n < len(l.grid) && l.grid[n].count == 0 {
+		n += dir
+	}
+	if n < 0 {
+		return 0
+	}
+	if n >= len(l.grid) {
+		return len(l.games) - 1
+	}
+	return l.grid[n].first + min(c, l.grid[n].count - 1)
+}
+
+// Scroll the grid no further than grid_most: the first row shown the
+// lowest whose rows to the last fill the grid.
+grid_clamp :: proc(l: ^Launcher) {
+	if len(l.grid) == 0 {
+		l.top = 0
+		return
+	}
+	l.top = clamp(l.top, 0, grid_last_top(l))
 }
 
 // Select library disc i: its game's row, that disc chosen (an image of
@@ -287,6 +411,8 @@ launcher_resize :: proc(l: ^Launcher, w, h: int) {
 	lo.row_pitch = lo.block + gap
 	lo.grid_x = lo.margin + (lo.pitch - lo.block) / 2
 	lo.grid_rows = max((lo.footer_y - lo.line - lo.list_y + gap) / lo.row_pitch, 1)
+	lo.grid_h = max(lo.footer_y - lo.line - lo.list_y, 0)
+	lo.head = 2 * lo.line
 	if lo.block != l.layout.block {
 		// Each icon is drawn again at the new size, each case made again.
 		free_all(virtual.arena_allocator(&l.icon_arena))
@@ -335,20 +461,19 @@ launcher_step :: proc(l: ^Launcher, a: Action) -> Command {
 	switch l.screen {
 	case .List:
 		move := 0
-		cols := max(l.layout.cols, 1)
 		#partial switch a {
-		case .Up:
-			move = -cols
-		case .Down:
-			move = cols
+		case .Up, .Down, .Page_Up, .Page_Down:
+			// By rows of games, across the sections' headings.
+			n := 1 if a == .Up || a == .Down else max(l.layout.grid_rows, 1)
+			to := l.game
+			for _ in 0 ..< n {
+				to = grid_step(l, to, -1 if a == .Up || a == .Page_Up else 1)
+			}
+			launcher_select_row(l, to)
 		case .Left:
 			move = -1
 		case .Right:
 			move = 1
-		case .Page_Up:
-			move = -cols * max(l.layout.grid_rows, 1)
-		case .Page_Down:
-			move = cols * max(l.layout.grid_rows, 1)
 		case .Prev_Disc, .Next_Disc:
 			g := &l.games[l.game]
 			if n := len(g.discs); n > 1 {
@@ -560,42 +685,36 @@ launcher_row_at :: proc(l: ^Launcher, x, y: int) -> int {
 }
 
 // The game whose grid block holds picture point (x, y) on the list screen,
-// or -1: on the settings screen, between blocks, past the last game, or
-// above the grid or below it (a block a drag shows in part there included).
+// or -1: on the settings screen, between blocks, past a row's last game, on
+// a section's heading, on a row not drawn (row_shown), or above the grid or
+// below it (a block a drag shows in part there included).
 launcher_block_at :: proc(l: ^Launcher, x, y: int) -> int {
 	lo := l.layout
-	bottom := lo.list_y + (lo.grid_rows - 1) * lo.row_pitch + lo.block
-	if l.screen != .List || lo.pitch <= 0 || lo.row_pitch <= 0 || x < lo.grid_x || y < lo.list_y || y >= bottom {
+	if l.screen != .List || len(l.grid) == 0 || lo.pitch <= 0 || x < lo.grid_x || y < lo.list_y || y >= lo.list_y + lo.grid_h {
 		return -1
 	}
-	gy := y - lo.list_y + l.scroll
-	c, r := (x - lo.grid_x) / lo.pitch, gy / lo.row_pitch
-	if c >= lo.cols || r > lo.grid_rows || (x - lo.grid_x) % lo.pitch >= lo.block || gy % lo.row_pitch >= lo.block {
+	r, into := row_at_y(l, y - lo.list_y + row_y(l, l.top) + l.scroll)
+	c := (x - lo.grid_x) / lo.pitch
+	if _, shown := row_shown(l, r); !shown || c >= l.grid[r].count || (x - lo.grid_x) % lo.pitch >= lo.block || into >= lo.block {
 		return -1
 	}
-	i := (l.top + r) * lo.cols + c
-	return i if i < len(l.games) else -1
+	return l.grid[r].first + c
 }
 
 // PAL vblanks from l.vblank until a PS1 icon on the grid shows its next
 // frame or the selected PS2 icon its next spin step, -1 when none animates:
 // the window redraws then.
 launcher_next_frame :: proc(l: ^Launcher) -> int {
-	lo := l.layout
 	if l.screen != .List {
 		return -1
 	}
-	first := l.top * lo.cols
 	next := -1
-	for i in first ..< min(first + lo.cols * lo.grid_rows, len(l.icons)) {
-		per := icon_pace(l.icons[i].frames) if l.icons[i].kind == .PS1 else 0
-		if l.icons[i].kind != .None && i == l.game {
-			// Every frame pace is a multiple of the spin's.
-			per = SPIN_VBLANKS
+	for r in l.top ..< len(l.grid) {
+		if _, shown := row_shown(l, r); !shown {
+			break
 		}
-		if per > 0 {
-			n := int(per - l.vblank % per)
-			next = n if next < 0 else min(next, n)
+		for i in l.grid[r].first ..< min(l.grid[r].first + l.grid[r].count, len(l.icons)) {
+			next = icon_next(l, i, next)
 		}
 	}
 	if covers_busy() {
@@ -603,6 +722,22 @@ launcher_next_frame :: proc(l: ^Launcher) -> int {
 		next = COVER_POLL if next < 0 else min(next, COVER_POLL)
 	}
 	return next
+}
+
+// The sooner of soonest and the PAL vblanks until game i's item next changes,
+// soonest while it does not animate (-1 for none yet).
+@(private = "file")
+icon_next :: proc(l: ^Launcher, i, soonest: int) -> int {
+	per := icon_pace(l.icons[i].frames) if l.icons[i].kind == .PS1 else 0
+	if l.icons[i].kind != .None && i == l.game {
+		// Every frame pace is a multiple of the spin's.
+		per = SPIN_VBLANKS
+	}
+	if per <= 0 {
+		return soonest
+	}
+	n := int(per - l.vblank % per)
+	return n if soonest < 0 else min(soonest, n)
 }
 
 // PAL vblanks between looks for fetched covers while the fetch runs.
@@ -697,11 +832,20 @@ launcher_select :: proc(l: ^Launcher) {
 @(private = "file")
 keep_visible :: proc(l: ^Launcher) {
 	rows := max(l.layout.rows, 1)
-	// l.top counts grid rows.
-	cols, grid := max(l.layout.cols, 1), max(l.layout.grid_rows, 1)
-	at := l.game / cols
-	l.top = clamp(l.top, max(at - grid + 1, 0), at)
-	l.top = clamp(l.top, 0, max((len(l.games) + cols - 1) / cols - grid, 0))
+	// The selected game's row shows, a section's first row with its
+	// heading when both fit, and the grid's rows fill it to the last.
+	if l.game >= 0 && l.game < len(l.grid_row) {
+		r := l.grid_row[l.game]
+		want := r
+		if r > 0 && l.grid[r - 1].count == 0 && row_y(l, r) + l.layout.block - row_y(l, r - 1) <= l.layout.grid_h {
+			want = r - 1
+		}
+		l.top = min(l.top, want)
+		for l.top < want && row_y(l, r) + l.layout.block - row_y(l, l.top) > l.layout.grid_h {
+			l.top += 1
+		}
+	}
+	grid_clamp(l)
 	l.row_top = clamp(l.row_top, max(l.row - rows + 1, 0), l.row)
 	l.row_top = clamp(l.row_top, 0, max(len(launcher_choices(l)) - rows, 0))
 }
@@ -877,9 +1021,14 @@ Color :: enum u32 {
 @(private = "file")
 LIBRARY_W :: 18
 
-// How much white the selected item's glow adds at its centre, of 255.
+// How much white the selected item's glow adds at its centre, of 255; an
+// item under the pointer's, and one pressed.
 @(private = "file")
 GLOW :: 150
+@(private = "file")
+HOVER_GLOW :: GLOW / 3
+@(private = "file")
+PRESS_GLOW :: GLOW * 2 / 3
 
 // Draw the launcher into px, an XRGB picture l.layout.w by l.layout.h.
 launcher_draw :: proc(l: ^Launcher, px: []u32) {
@@ -901,7 +1050,7 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 			if l.scroll > 0 {
 				// A drag shows a row in part above the grid and one below:
 				// the background again over what they draw past it.
-				bottom := lo.list_y + (lo.grid_rows - 1) * lo.row_pitch + lo.block
+				bottom := lo.list_y + lo.grid_h
 				gradient(px, lo.w, lo.h, 0, lo.list_y)
 				gradient(px, lo.w, lo.h, bottom, lo.h)
 				draw_header(l, px, l.games[l.game], d)
@@ -953,44 +1102,86 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 	}
 }
 
-// The grid's blocks from row l.top, l.scroll pixels up while a drag
-// scrolls it (a row more then, shown in part), the selected one's glow under
-// them, a frame round the block under the mouse or pressed.
+// The grid's rows drawn (row_shown), from l.top: each section's heading,
+// its system's name with a rule after it, and the blocks, the selected
+// one's glow under them.
 @(private = "file")
 draw_grid :: proc(l: ^Launcher, px: []u32) {
 	lo := l.layout
-	cell :: proc(l: ^Launcher, at: int) -> (x, y: int) {
-		lo := l.layout
-		return lo.grid_x + at % lo.cols * lo.pitch, lo.list_y + at / lo.cols * lo.row_pitch - l.scroll
-	}
-	first := l.top * lo.cols
-	last := min(first + lo.cols * (lo.grid_rows + (1 if l.scroll > 0 else 0)), len(l.games))
-	// The glow first: the items over it, a neighbour's too.
-	if l.game >= first && l.game < last {
-		gx, gy := cell(l, l.game - first)
-		glow(px, lo, gx + lo.block / 2, gy + lo.block / 2, lo.block * 3 / 4)
-	}
-	for i in first ..< last {
-		x, y := cell(l, i - first)
-		draw_block(l, px, i, x, y)
-	}
+	// The glows first, the items over them, a neighbour's too: the
+	// selected item's (its icon.sys background's colour, a PS2 icon with
+	// one), then a smaller, weaker one under the pointer (stronger while
+	// pressed) on an item that is not selected.
 	hover := launcher_hover(l)
-	for t, k in ([2]Target{hover, l.press}) {
-		if t.kind == .Block && t.index >= first && t.index < last {
-			x, y := cell(l, t.index - first)
-			frame(px, lo, x - lo.scale, y - lo.scale, lo.block + 2 * lo.scale, .White if k == 0 else .Title)
+	for t, k in ([3]Target{{kind = .Block, index = l.game}, hover, l.press}) {
+		if t.kind != .Block || t.index < 0 || t.index >= len(l.grid_row) || (k > 0 && t.index == l.game) {
+			continue
+		}
+		r := l.grid_row[t.index]
+		gy, shown := row_shown(l, r)
+		if !shown {
+			continue
+		}
+		gx := lo.grid_x + (t.index - l.grid[r].first) * lo.pitch
+		cx, cy := gx + lo.block / 2, gy + lo.block / 2
+		if k > 0 {
+			glow(px, lo, cx, cy, lo.block * 5 / 8, HOVER_GLOW if k == 1 else PRESS_GLOW)
+		} else if t.index < len(l.icons) && l.icons[t.index].back.alpha > 0 {
+			glow(px, lo, cx, cy, lo.block * 3 / 4, tint = back_tint(l.icons[t.index].back))
+		} else {
+			glow(px, lo, cx, cy, lo.block * 3 / 4)
+		}
+	}
+	step := core.FONT_GLYPH * lo.scale
+	for r in l.top ..< len(l.grid) {
+		y, shown := row_shown(l, r)
+		if !shown {
+			break
+		}
+		g := l.grid[r]
+		if g.count == 0 {
+			name := system_heading(g.system)
+			ty := y + (lo.head - step) / 2
+			text(px, lo, lo.margin, ty, name, .Text, lo.wide_w / max(step, 1))
+			rx := lo.margin + (len(name) + 1) * step
+			fill(px, lo.w, rx, ty + step / 2, max(lo.margin + lo.wide_w - rx, 0), lo.scale, .Dim)
+			continue
+		}
+		for k in 0 ..< g.count {
+			draw_block(l, px, g.first + k, lo.grid_x + k * lo.pitch, y)
 		}
 	}
 }
 
-// A square outline of side n at (x, y), a scale's pixels thick.
+// A grid section's heading: its system's name.
 @(private = "file")
-frame :: proc(px: []u32, lo: Layout, x, y, n: int, c: Color) {
-	t := lo.scale
-	fill(px, lo.w, x, y, n, t, c)
-	fill(px, lo.w, x, y + n - t, n, t, c)
-	fill(px, lo.w, x, y, t, n, c)
-	fill(px, lo.w, x + n - t, y, t, n, c)
+system_heading :: proc(system: string) -> string {
+	switch system {
+	case "ps2":
+		return "PlayStation 2"
+	case "ps1":
+		return "PlayStation"
+	}
+	return strings.to_upper(system, context.temp_allocator)
+}
+
+// The colour of a selected icon's glow on its icon.sys background: the
+// corners' mean, made as bright as it goes (its strongest channel 255), so
+// a dark blue glows blue.
+@(private = "file")
+back_tint :: proc(back: Icon_Back) -> u32 {
+	sum: [3]u32
+	for c in back.col {
+		for k in 0 ..< 3 {
+			sum[k] += c >> u32(16 - 8 * k) & 255
+		}
+	}
+	top := max(sum[0], sum[1], sum[2], 1)
+	out: u32
+	for k in 0 ..< 3 {
+		out |= sum[k] * 255 / top << u32(16 - 8 * k)
+	}
+	return out
 }
 
 // The footer's buttons (launcher_buttons), each its label on a box: lighter
@@ -1117,10 +1308,11 @@ gradient :: proc(px: []u32, w, h: int, y0 := 0, y1 := max(int)) {
 	}
 }
 
-// Add white to px within r of (cx, cy), GLOW of it at the centre, fading
-// to none at r: the selected item's glow.
+// Add tint (white unless given) to px within r of (cx, cy), peak of it
+// (of 255) at the centre, fading to none at r: the selected item's glow,
+// and a weaker one under the pointer.
 @(private = "file")
-glow :: proc(px: []u32, lo: Layout, cx, cy, r: int) {
+glow :: proc(px: []u32, lo: Layout, cx, cy, r: int, peak: f32 = GLOW, tint: u32 = 0xffffff) {
 	if r <= 0 {
 		return
 	}
@@ -1132,11 +1324,11 @@ glow :: proc(px: []u32, lo: Layout, cx, cy, r: int) {
 			if t <= 0 {
 				continue
 			}
-			add := u32(t * t * GLOW + 0.5)
+			add := t * t * peak / 255
 			c := px[y * lo.w + x]
 			out: u32
 			for sh in ([?]u32{0, 8, 16}) {
-				out |= min((c >> sh & 255) + add, 255) << sh
+				out |= min((c >> sh & 255) + u32(add * f32(tint >> sh & 255) + 0.5), 255) << sh
 			}
 			px[y * lo.w + x] = out
 		}
@@ -1162,7 +1354,7 @@ draw_block :: proc(l: ^Launcher, px: []u32, i, x, y: int) {
 		icon := &l.icons[i]
 		step := 0
 		if i == l.game {
-			step = case_rock(l.vblank) if icon.kind == .Case else icon_spin(l.vblank)
+			step = icon_rock(l.vblank)
 		}
 		icon_draw(icon, b, step, icon_frame(icon^, l.vblank), virtual.arena_allocator(&l.icon_arena))
 		blit(px, lo, icon.px, b, b, x, y, b, b)

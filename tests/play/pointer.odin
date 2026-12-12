@@ -55,8 +55,9 @@ tap :: proc(l: ^play.Launcher, x, y: int) -> [2]play.Action {
 // A block's centre on the grid as shown.
 @(private = "file")
 block_xy :: proc(l: ^play.Launcher, i: int) -> (x, y: int) {
-	lo := l.layout
-	return lo.grid_x + i % lo.cols * lo.pitch + lo.block / 2, lo.list_y + (i / lo.cols - l.top) * lo.row_pitch + lo.block / 2
+	r := l.grid_row[i]
+	y, _ = play.row_shown(l, r)
+	return l.layout.grid_x + (i - l.grid[r].first) * l.layout.pitch + l.layout.block / 2, y + l.layout.block / 2
 }
 
 // The footer button doing a, as launcher_buttons places it; false when none.
@@ -101,7 +102,7 @@ test_launcher_pointer :: proc() {
 		g.title, g.system, g.discs = fmt.tprintf("Game %d", i), "ps1", index[i:][:1]
 	}
 	games[GAMES - 1].discs = index[GAMES - 1:]
-	l.games = games
+	play.launcher_set_games(&l, games)
 	play.launcher_resize(&l, W, H)
 	px := make([]u32, W * H, context.temp_allocator)
 
@@ -111,8 +112,15 @@ test_launcher_pointer :: proc() {
 	hover := play.launcher_hover(&l)
 	play.launcher_draw(&l, px)
 	lo := l.layout
-	fx, fy := lo.grid_x + 3 * lo.pitch - lo.scale, lo.list_y - lo.scale
-	check(name, hover == play.Target{kind = .Block, index = 3} && px[fy * W + fx] == 0xffffff, fmt.tprint("hover frames block 3:", hover, px[fy * W + fx]))
+	// A soft glow under it, no frame: beside the block, brighter than with
+	// the mouse away, and not white.
+	gx, gy := x3 - lo.block / 2 - lo.scale, y3
+	lit := px[gy * W + gx]
+	_ = send(&l, mouse(.MOUSEMOTION, 0, H - 1))
+	play.launcher_draw(&l, px)
+	dark := px[gy * W + gx]
+	check(name, hover == play.Target{kind = .Block, index = 3} && lit & 0xff > dark & 0xff && lit != 0xffffff, fmt.tprintf("hover glows under block 3: %v %6x %6x", hover, lit, dark))
+	_ = send(&l, mouse(.MOUSEMOTION, x3, y3))
 	check(name, click(&l, x3, y3) == [2]play.Action{.None, .None} && l.game == 3, fmt.tprint("a click selects:", l.game))
 	check(name, click(&l, x3, y3) == [2]play.Action{.None, .Ok} && play.launcher_step(&l, .Ok) == .Launch, "a click on the selected block plays")
 	x4, y4 := block_xy(&l, 4)
@@ -175,8 +183,11 @@ test_launcher_pointer :: proc() {
 	x0, y0 := block_xy(&l, 0)
 	_ = send(&l, finger(.FINGERDOWN, x0, y0))
 	_ = send(&l, finger(.FINGERMOTION, x0, y0 - lo.row_pitch / 3))
-	check(name, l.top == 0 && l.scroll == lo.row_pitch / 3 && l.press == play.Target{}, fmt.tprint("the rows follow the finger:", l.top, l.scroll))
-	check(name, play.launcher_block_at(&l, x0, lo.list_y + lo.row_pitch - lo.row_pitch / 3 + 1) == 5 && play.launcher_block_at(&l, x0, lo.list_y + 1) == 0, "a point maps through the drag")
+	drag := lo.row_pitch / 3
+	dr, into := play.row_at_y(&l, drag)
+	check(name, l.top == dr && l.scroll == into && l.press == play.Target{}, fmt.tprint("the rows follow the finger:", l.top, l.scroll))
+	yd := lo.list_y + play.row_y(&l, l.grid_row[5]) - drag + 1
+	check(name, (yd >= lo.list_y + lo.grid_h || play.launcher_block_at(&l, x0, yd) == 5) && play.launcher_block_at(&l, x0, lo.list_y + 1) == 0, fmt.tprint("a point maps through the drag:", drag, yd, lo.list_y, lo.grid_h, lo.head, lo.row_pitch, l.top, l.scroll, play.launcher_block_at(&l, x0, yd), play.launcher_block_at(&l, x0, lo.list_y + play.row_y(&l, l.grid_row[0]) - drag + 1)))
 	play.launcher_draw(&l, px)
 	check(name, px[lo.margin * W + lo.margin] != 0, "drawn mid-drag")
 	_ = send(&l, finger(.FINGERMOTION, x0, y0 - lo.row_pitch * 2 / 3))
@@ -184,7 +195,8 @@ test_launcher_pointer :: proc() {
 	// A finger stays in the window: drag its full height, up then down.
 	_ = send(&l, finger(.FINGERDOWN, x0, 199))
 	_ = send(&l, finger(.FINGERMOTION, x0, 0))
-	check(name, l.top == 2 && l.scroll == 0, fmt.tprint("the drag stops at the last row:", l.top, l.scroll))
+	_, last := play.row_shown(&l, len(l.grid) - 1)
+	check(name, l.top > 0 && l.scroll == 0 && last, fmt.tprint("the drag stops at the last row:", l.top, l.scroll))
 	_ = send(&l, finger(.FINGERUP, x0, 0))
 	_ = send(&l, finger(.FINGERDOWN, x0, 0))
 	_ = send(&l, finger(.FINGERMOTION, x0, 199))

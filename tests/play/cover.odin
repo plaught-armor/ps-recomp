@@ -107,9 +107,15 @@ test_icon_db :: proc() {
 		check(name, got == c[1], fmt.tprintf("pick for %q: %q", c[0], got))
 	}
 
-	_, normal, sok := play.icon_db_sys(transmute([]u8)string(`{"normal":"a.ico","light1Dir":[0,0,1,0]}`))
+	_, _, normal, sok := play.icon_db_sys(transmute([]u8)string(`{"normal":"a.ico","light1Dir":[0,0,1,0]}`))
 	check(name, sok && normal == "a.ico", fmt.tprint("iconsys.json:", sok, normal))
-	_, _, sok = play.icon_db_sys(transmute([]u8)string(`{"normal":"../a.ico"}`))
+	// The background: bgOpacity and the four corners' #rrggbb.
+	_, back, _, bok := play.icon_db_sys(transmute([]u8)string(`{"normal":"a.ico","bgOpacity":128,"bgColTL":"#0d4993","bgColTR":"#0d4993","bgColBL":"#116f0a","bgColBR":"#000001"}`))
+	check(name, bok && back.alpha == 128 && back.col == {0x0d4993, 0x0d4993, 0x116f0a, 0x000001}, fmt.tprint("iconsys.json background:", bok, back))
+	// icon_sys_make writes it where a card's icon.sys has it, marked kept.
+	sys := play.icon_sys_make(play.ICON_LIGHT_FLAT, back)
+	check(name, play.icon_sys_back(sys[:]) == back && sys[play.ICON_SYS_MARK] == play.ICON_SYS_KEPT, fmt.tprint("icon.sys background:", play.icon_sys_back(sys[:])))
+	_, _, _, sok = play.icon_db_sys(transmute([]u8)string(`{"normal":"../a.ico"}`))
 	check(name, !sok, "iconsys.json: a path is no icon name")
 
 	obj := "v 1 2 3 0.5 1 0 #1\nv 0 0 0 1 1 1\nv -1 0.5 0 0 0 0 #0.25\nvn 0 0 1\nvn 0 0 1\nvn 0 0 1\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1/1 2/2/2 3/3/3\n"
@@ -440,6 +446,19 @@ test_covers :: proc() {
 	check(name, fetches == 8, fmt.tprint("ps2iodb fetches:", fetches))
 	iok := play.icon_kept(data, "SLUS-1") && os.exists(file(play.icon_dir(data, "SLUS-1"), play.ICON_KEPT))
 	check(name, iok && !exists(covers, "SLUS-1", play.ICON_MISS), "a ps2iodb icon kept, its miss gone")
+	// An icon.sys kept without the mark (before the background was kept) is
+	// no kept icon: the cover thread gets it again.
+	{
+		sys_path := file(play.icon_dir(data, "SLUS-1"), "icon.sys")
+		old, _ := os.read_entire_file(sys_path, context.temp_allocator)
+		unmarked := slice.clone(old, context.temp_allocator)
+		if len(unmarked) > play.ICON_SYS_MARK {
+			unmarked[play.ICON_SYS_MARK] = 0
+		}
+		_ = os.write_entire_file(sys_path, unmarked)
+		check(name, len(old) > play.ICON_SYS_MARK && !play.icon_kept(data, "SLUS-1"), "an unmarked icon.sys is no kept icon")
+		_ = os.write_entire_file(sys_path, old)
+	}
 	check(name, !play.icon_kept(data, "SLUS-3") && exists(covers, "SLUS-3", play.ICON_MISS), "an icon that does not convert kept as a miss")
 	inames, _ := os.read_entire_file(file(covers, "ps2iodb.names"), context.temp_allocator)
 	check(name, string(inames) == "nope\nwide\n", fmt.tprintf("the ps2iodb listing kept: %q", inames))

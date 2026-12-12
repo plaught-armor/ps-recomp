@@ -45,8 +45,8 @@ disc_name :: proc(path: string) -> (title: string, disc: int) {
 	return
 }
 
-// The library's games, sorted by title (case ignored, then system, region
-// and serial). Images of one disc id (a .cue and its .bin) are one disc, the
+// The library's games, sorted by system (PS2's first, then PS1's, then any
+// other's by name), then by title (case ignored), region and serial. Images of one disc id (a .cue and its .bin) are one disc, the
 // .cue kept. Discs whose file names carry a "(Disc N)" tag and give the same
 // title, system and region are one game, its discs in disc order. A title
 // the player gave in disc.tsv (one other than the volume label) wins over
@@ -180,6 +180,19 @@ fold_compare :: proc(a, b: string) -> int {
 	return len(a) - len(b)
 }
 
+// Where a system's games come in the library: PS2's first, then PS1's,
+// then any other's.
+@(private = "file")
+system_rank :: proc(system: string) -> int {
+	switch system {
+	case "ps2":
+		return 0
+	case "ps1":
+		return 1
+	}
+	return 2
+}
+
 @(private = "file")
 same_row :: proc(a, b: Game) -> bool {
 	return a.system == b.system && fold_compare(a.title, b.title) == 0
@@ -187,11 +200,14 @@ same_row :: proc(a, b: Game) -> bool {
 
 @(private = "file")
 game_less :: proc(a, b: Game) -> bool {
-	if c := fold_compare(a.title, b.title); c != 0 {
-		return c < 0
+	if ra, rb := system_rank(a.system), system_rank(b.system); ra != rb {
+		return ra < rb
 	}
 	if a.system != b.system {
 		return a.system < b.system
+	}
+	if c := fold_compare(a.title, b.title); c != 0 {
+		return c < 0
 	}
 	if ra, rb := serial_region(a.serial), serial_region(b.serial); ra != rb {
 		return ra < rb

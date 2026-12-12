@@ -11,10 +11,23 @@ import "core:strings"
 // The name a kept icon's .ico has in its icon_dir.
 ICON_KEPT :: "list.ico"
 
-// An icon.sys naming ICON_KEPT as its icons, with light's lights. Only what
-// the launcher reads is written: no title, no background.
-icon_sys_make :: proc(light: Icon_Light) -> (sys: [ICON_SYS_BYTES]u8) {
+// Where a kept icon.sys has ICON_SYS_KEPT: a byte a card's icon.sys leaves
+// 0 (ps2savetools: unknown), which marks one kept with its background.
+ICON_SYS_MARK :: 4
+ICON_SYS_KEPT :: 1
+
+// An icon.sys naming ICON_KEPT as its icons, with light's lights and back
+// as its background, marked ICON_SYS_KEPT. Only what the launcher reads is
+// written: no title.
+icon_sys_make :: proc(light: Icon_Light, back: Icon_Back) -> (sys: [ICON_SYS_BYTES]u8) {
 	copy(sys[:], "PS2D")
+	sys[ICON_SYS_MARK] = ICON_SYS_KEPT
+	put32(sys[:], SYS_BG_ALPHA, u32(back.alpha))
+	for k in 0 ..< 4 {
+		for c in 0 ..< 3 {
+			put32(sys[:], SYS_BG_COL + k * 16 + c * 4, back.col[k] >> u32(16 - 8 * c) & 255)
+		}
+	}
 	for i in 0 ..< 3 {
 		for k in 0 ..< 3 {
 			put32(sys[:], SYS_LIGHT_DIR + i * 16 + 4 * k, transmute(u32)light.dir[i][k])
@@ -42,17 +55,17 @@ icon_ram_kept :: proc(data, id: string) -> bool {
 	return os.exists(p)
 }
 
-// Keep ico, lit by light, as game id's icon in icon_dir: ICON_KEPT, then
+// Keep ico, lit by light, on back, as game id's icon in icon_dir: ICON_KEPT, then
 // the icon.sys (last: an icon_dir with one has its icon), each through a
 // .tmp. An icon found in RAM is left in place, true; ram keeps this one as
 // that, then its mark.
 @(private)
-icon_keep :: proc(data, id: string, ico: []u8, light: Icon_Light, ram := false) -> bool {
+icon_keep :: proc(data, id: string, ico: []u8, light: Icon_Light, back := Icon_Back{}, ram := false) -> bool {
 	if !ram && icon_ram_kept(data, id) {
 		return true
 	}
 	dir := icon_dir_make(data, id) or_return
-	sys := icon_sys_make(light)
+	sys := icon_sys_make(light, back)
 	return keep_file(dir, ICON_KEPT, ico) && keep_file(dir, "icon.sys", sys[:]) && (!ram || keep_file(dir, ICON_RAM_KEPT, nil))
 }
 

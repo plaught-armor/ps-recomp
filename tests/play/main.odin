@@ -257,6 +257,7 @@ main :: proc() {
 	test_launcher()
 	test_save_icon()
 	test_launcher_grid()
+	test_launcher_sections()
 	test_launcher_pointer()
 	if os.remove_all(tmp) != nil {
 		check("", false, fmt.tprintf("cannot remove %s", tmp))
@@ -2355,11 +2356,16 @@ test_launcher :: proc() {
 	play.launcher_resize(&l, W, H)
 
 	step :: proc(l: ^play.Launcher, a: play.Action) -> play.Command {return play.launcher_step(l, a)}
+	// PS2 first: game 0 is b in the PlayStation 2 section, game 1 is a
+	// under the PlayStation heading. Moves cross the heading both ways.
+	check(name, l.game == 0 && l.sel == 1 && len(l.grid) == 4 && l.grid[0].count == 0 && l.grid[2].count == 0, fmt.tprint("two sections:", l.game, l.sel, l.grid))
 	_ = step(&l, .Down)
 	_ = step(&l, .Page_Down)
-	check(name, l.game == 1 && l.sel == 1, fmt.tprint("down past the end:", l.game, l.sel))
+	check(name, l.game == 1 && l.sel == 0, fmt.tprint("down past the end:", l.game, l.sel))
 	_ = step(&l, .Page_Up)
-	check(name, l.game == 0 && l.sel == 0, fmt.tprint("page up:", l.game, l.sel))
+	check(name, l.game == 0 && l.sel == 1, fmt.tprint("page up:", l.game, l.sel))
+	_ = step(&l, .Down)
+	check(name, l.game == 1 && l.sel == 0, fmt.tprint("down into the PS1 section:", l.game, l.sel))
 	check(name, step(&l, .Ok) == .Launch && step(&l, .Quit) == .Quit, "ok, quit")
 
 	// PS1 settings: GPU vk, sw, unset; the file holds only what is set.
@@ -2392,7 +2398,7 @@ test_launcher :: proc() {
 	check(name, l.screen == .List && l.toast == "", "back to the list")
 
 	// PS2 settings: SCALE steps back from unset to 8.
-	_ = step(&l, .Down)
+	_ = step(&l, .Up)
 	_ = step(&l, .Menu)
 	check(name, len(play.launcher_choices(&l)) == 4, "ps2 settings screen")
 	_ = step(&l, .Down)
@@ -2455,10 +2461,10 @@ test_launcher :: proc() {
 	core.thumb_path = core.disc_path(b_dir, .Thumb, context.temp_allocator)
 	core.thumb_save(red, 320, 320, 240, .Xrgb)
 	core.thumb_path = ""
-	check(name, play.launcher_reload(&l, b) && l.sel == 1 && l.icons[1].kind == .Case && !l.icons[1].cover, "a thumbnail is no picture")
+	check(name, play.launcher_reload(&l, b) && l.sel == 1 && l.icons[0].kind == .Case && !l.icons[0].cover, "a thumbnail is no picture")
 	play.covers_wait()
 	covers, _ := filepath.join({data, "covers"}, context.temp_allocator)
-	cover_ppm, _ := filepath.join({covers, fmt.tprintf("%s%s", play.cover_id(l.games[1], l.discs[:]), play.COVER_EXT)}, context.temp_allocator)
+	cover_ppm, _ := filepath.join({covers, fmt.tprintf("%s%s", play.cover_id(l.games[0], l.discs[:]), play.COVER_EXT)}, context.temp_allocator)
 	red_rgb := make([]u8, play.COVER_BOX * play.COVER_BOX * 3, context.temp_allocator)
 	for i in 0 ..< play.COVER_BOX * play.COVER_BOX {
 		red_rgb[3 * i] = 0xff
@@ -2467,25 +2473,32 @@ test_launcher :: proc() {
 	if os.write_entire_file(cover_ppm, core.ppm_encode(play.COVER_BOX, play.COVER_BOX, red_rgb)) != nil {
 		check(name, false, "cannot write the cover")
 	}
-	check(name, play.launcher_reload(&l, b) && l.sel == 1 && l.icons[1].kind == .Case && l.icons[1].cover, "reload keeps b with its cover")
+	check(name, play.launcher_reload(&l, b) && l.sel == 1 && l.icons[0].kind == .Case && l.icons[0].cover, "reload keeps b with its cover")
 	px := make([]u32, W * H, context.temp_allocator)
-	play.launcher_draw(&l, px)
 	lo = l.layout
-	b1 := lo.grid_x + lo.pitch
-	check(name, l.icons[1].cover && !l.icons[0].cover, fmt.tprint("covers:", l.icons[0].cover, l.icons[1].cover))
-	// The selected item glows: above it, lighter than above the one left of
-	// it, though the background darkens to the right; no box round it.
-	above, beside := px[(lo.list_y - 2) * W + b1 + lo.block / 2], px[(lo.list_y - 2) * W + lo.grid_x + lo.block / 2]
+	yb, _ := play.row_shown(&l, l.grid_row[0])
+	ya, _ := play.row_shown(&l, l.grid_row[1])
+	// The selected item glows: above it, lighter than there with the other
+	// game selected; no box round it.
+	_ = step(&l, .Down)
+	play.launcher_draw(&l, px)
+	beside := px[(yb - 2) * W + lo.grid_x + lo.block / 2]
+	_ = step(&l, .Up)
+	play.launcher_draw(&l, px)
+	above := px[(yb - 2) * W + lo.grid_x + lo.block / 2]
+	check(name, l.icons[0].cover && !l.icons[1].cover, fmt.tprint("covers:", l.icons[0].cover, l.icons[1].cover))
 	check(name, above & 0xff > beside & 0xff + 10 && !has_color(px, W, 0, lo.list_y, W, H - lo.list_y, 0x2c4c70), fmt.tprintf("selected item: %6x over %6x", above, beside))
-	check(name, px[(lo.list_y + lo.block / 2) * W + b1 + lo.block / 2] == 0xff0000, "the item's cover")
-	check(name, has_color(px, W, lo.grid_x, lo.list_y, lo.block, lo.block, 0xffffff), "a game never played: its title")
+	check(name, px[(yb + lo.block / 2) * W + lo.grid_x + lo.block / 2] == 0xff0000, "the item's cover")
+	check(name, has_color(px, W, lo.grid_x, ya, lo.block, lo.block, 0xffffff), "a game never played: its title")
 	// The cover shows only in its item, nowhere larger.
 	reds := 0
 	for c in px {
 		reds += 1 if c == 0xff0000 else 0
 	}
 	check(name, reds > 0 && reds <= lo.block * lo.block, fmt.tprintf("the cover's %d pixels, a %d item", reds, lo.block))
-	check(name, play.launcher_block_at(&l, b1, lo.list_y) == 1 && play.launcher_block_at(&l, lo.grid_x + lo.block, lo.list_y) == -1 && play.launcher_block_at(&l, b1 + lo.pitch, lo.list_y) == -1 && play.launcher_block_at(&l, 0, lo.list_y) == -1 && play.launcher_row_at(&l, lo.margin, lo.list_y) == -1, "block at a point")
+	// Blocks by point; a heading row holds none.
+	check(name, play.launcher_block_at(&l, lo.grid_x, yb) == 0 && play.launcher_block_at(&l, lo.grid_x, ya) == 1 && play.launcher_block_at(&l, lo.grid_x + lo.block, yb) == -1 && play.launcher_block_at(&l, lo.grid_x + lo.pitch, yb) == -1 && play.launcher_block_at(&l, 0, yb) == -1 && play.launcher_row_at(&l, lo.margin, lo.list_y) == -1, "block at a point")
+	check(name, play.launcher_block_at(&l, lo.grid_x, lo.list_y) == -1 && play.launcher_block_at(&l, lo.grid_x + lo.block / 2, ya - 2) == -1, "a heading row holds no block")
 
 	// A title with runes outside ASCII: each such rune one blank cell, the
 	// ASCII after it at its rune's cell, in the header's title line at the
@@ -2645,9 +2658,13 @@ test_launcher :: proc() {
 	check(name, lo.rows == 2 && lo.grid_rows == 1 && len(l.games) == 6, fmt.tprintf("a short window: %d rows, %d grid rows, %d games", lo.rows, lo.grid_rows, len(l.games)))
 	play.launcher_select_row(&l, 0)
 	_ = step(&l, .Down)
-	check(name, l.game == 5 && l.top == 1 && play.launcher_block_at(&l, lo.grid_x, lo.list_y) == 5 && play.launcher_block_at(&l, lo.grid_x + lo.pitch, lo.list_y) == -1, fmt.tprintf("grid scrolled: game %d top %d", l.game, l.top))
+	// Down from the PS2 section's one game: the PS1 section's first, at
+	// the top (its heading too when both fit).
+	r1 := l.grid_row[1]
+	y1, shown1 := play.row_shown(&l, r1)
+	check(name, l.game == 1 && (l.top == r1 - 1 || l.top == r1) && shown1 && play.launcher_block_at(&l, lo.grid_x, y1) == 1, fmt.tprintf("grid scrolled: game %d top %d row %d y %d %v grid_h %d", l.game, l.top, r1, y1, shown1, lo.grid_h))
 	_ = step(&l, .Page_Up)
-	check(name, l.game == 0 && l.top == 0, fmt.tprintf("grid page up: game %d top %d", l.game, l.top))
+	check(name, l.game == 0 && l.top == l.grid_row[0], fmt.tprintf("grid page up: game %d top %d", l.game, l.top))
 	_ = step(&l, .Menu)
 	_ = step(&l, .Menu)
 	_ = step(&l, .Down)
@@ -2787,18 +2804,18 @@ test_launcher_games :: proc() {
 		discs:         [3]int,
 		n:             int,
 	} {
-		{"Breath of Fire IV", "ps1", {16, 0, 0}, 1},
-		{"Breath of Fire IV - Utsurowazaru Mono (Japan)", "ps1", {17, 0, 0}, 1},
-		{"Final Fantasy VII (SCUS-94163)", "ps1", {1, 3, 4}, 3},
-		{"Final Fantasy VII (SLUS-00002)", "ps1", {15, 0, 0}, 1},
 		{"God Hand (Europe)", "ps2", {7, 0, 0}, 1},
 		{"God Hand (Japan)", "ps2", {8, 0, 0}, 1},
 		{"God Hand (USA)", "ps2", {9, 0, 0}, 1},
 		{"ico", "ps2", {13, 0, 0}, 1},
 		{"Jak and Daxter - The Precursor Legacy", "ps2", {12, 0, 0}, 1},
-		{"Kept Title", "ps1", {14, 0, 0}, 1},
 		{"noserial.j", "ps2", {11, 0, 0}, 1},
 		{"SLUS-20312", "ps2", {10, 0, 0}, 1},
+		{"Breath of Fire IV", "ps1", {16, 0, 0}, 1},
+		{"Breath of Fire IV - Utsurowazaru Mono (Japan)", "ps1", {17, 0, 0}, 1},
+		{"Final Fantasy VII (SCUS-94163)", "ps1", {1, 3, 4}, 3},
+		{"Final Fantasy VII (SLUS-00002)", "ps1", {15, 0, 0}, 1},
+		{"Kept Title", "ps1", {14, 0, 0}, 1},
 		{"Star Ocean - The Second Story", "ps1", {6, 5, 0}, 2},
 	}
 	check(name, len(games) == len(expect), fmt.tprintf("%d games", len(games)))

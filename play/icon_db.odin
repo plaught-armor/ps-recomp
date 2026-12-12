@@ -42,10 +42,16 @@ ICON_DB_SYS :: "/iconsys.json"
 ICON_DB_VERTS :: 1 << 16
 
 // What ps2iodb's iconsys.json gives that the launcher reads: the list
-// icon's name and the icon.sys's lights, each [x, y, z, w].
+// icon's name, the icon.sys's lights, each [x, y, z, w], and its
+// background, each corner "#rrggbb".
 @(private = "file")
 Icon_Db_Sys :: struct {
 	normal:  string,
+	opacity: int `json:"bgOpacity"`,
+	tl:      string `json:"bgColTL"`,
+	tr:      string `json:"bgColTR"`,
+	bl:      string `json:"bgColBL"`,
+	br:      string `json:"bgColBR"`,
 	ambient: [4]f32 `json:"ambiLightCol"`,
 	light1:  [4]f32 `json:"light1Dir"`,
 	light2:  [4]f32 `json:"light2Dir"`,
@@ -163,9 +169,10 @@ icon_db_find :: proc(slugs, lead: string) -> string {
 	return ""
 }
 
-// The lights of ps2iodb's iconsys.json, and its list icon's name in the
-// folder. Not ok for a body that is not such a file.
-icon_db_sys :: proc(body: []u8) -> (light: Icon_Light, normal: string, ok: bool) {
+// The lights and background of ps2iodb's iconsys.json, and its list icon's
+// name in the folder. Not ok for a body that is not such a file; a corner
+// that is not "#rrggbb" is black.
+icon_db_sys :: proc(body: []u8) -> (light: Icon_Light, back: Icon_Back, normal: string, ok: bool) {
 	v: Icon_Db_Sys
 	if json.unmarshal(body, &v, allocator = context.temp_allocator) != nil || !plain_name(v.normal) {
 		return
@@ -176,7 +183,14 @@ icon_db_sys :: proc(body: []u8) -> (light: Icon_Light, normal: string, ok: bool)
 		light.dir[i], light.col[i] = dirs[i].xyz, cols[i].xyz
 	}
 	light.ambient = v.ambient.xyz
-	return light, v.normal, true
+	for c, k in ([4]string{v.tl, v.tr, v.bl, v.br}) {
+		if len(c) == 7 && c[0] == '#' {
+			n, nok := strconv.parse_uint(c[1:], 16)
+			back.col[k] = u32(n) if nok else 0
+		}
+	}
+	back.alpha = u8(clamp(v.opacity, 0, 128))
+	return light, back, v.normal, true
 }
 
 // A PS2 .ico of one shape from ps2iodb's .obj of an icon and its .png
@@ -295,7 +309,7 @@ icon_db_get :: proc(data, part, id, slug: string) -> Cover_Got {
 	if got != .Got {
 		return got
 	}
-	light, normal, ok := icon_db_sys(body)
+	light, back, normal, ok := icon_db_sys(body)
 	if !ok {
 		fmt.eprintfln("play: ps2iodb's %s: no icon in its iconsys.json", slug)
 		return .Missing
@@ -316,7 +330,7 @@ icon_db_get :: proc(data, part, id, slug: string) -> Cover_Got {
 		fmt.eprintfln("play: ps2iodb's %s/%s is not an icon the launcher draws", slug, normal)
 		return .Missing
 	}
-	if !icon_keep(data, id, ico, light) {
+	if !icon_keep(data, id, ico, light, back) {
 		return .Failed
 	}
 	fmt.eprintfln("play: icon for %s from ps2iodb's %s/%s, %d vertices", id, slug, normal, ico_verts(ico))
