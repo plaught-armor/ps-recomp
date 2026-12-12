@@ -28,6 +28,7 @@ odin run tests/gs_decode -collection:ps=.
 odin run tests/gs_scanout -collection:ps=.
 odin run tests/gs_upload -collection:ps=.
 odin run tests/gs_hw -collection:ps=.
+odin run tests/gs_texpack -collection:ps=.
 odin run tests/vu_macro -collection:ps=.
 odin run tests/vu_micro -collection:ps=.
 odin run tests/vu_native -collection:ps=. -o:speed
@@ -179,6 +180,7 @@ from the jobs beside it.
 | `names` | `recomp --names`' pieces: the difflib port's ratio, matching blocks and opcodes equal Python difflib's, a body's relocated fields masked and its calls kept, canonical names, SDK versions from PsIIlib strings |
 | `gs_hw` | The Vulkan GS against the software GS, bit for bit, at scales 1 to 3, run twice each: sprites that sample the buffers they draw: the frame as CT32 (decoded, and too big to decode at scale 3), as PSMT8 through a CLUT, in region repeat, on the top pages wrapping to page 0, sampled past its buffer's width, and the depth buffer as a texture; and a decoded texture sampled again after PSMT8 rows uploaded over it at an odd width, and after one page of it uploaded again; and two sprites on one state, the second sampling what the first drew. Without a Vulkan device it prints `gs_hw: skip, no Vulkan device` and exits 0, which is a skip, not a pass |
 | `gs_band` | Banded software drawing on 1, 2, 4 and 8 workers against drawing in order, bit for bit, on random streams that reach each hazard that makes a join |
+| `gs_texpack` | The texture pack's checks: every PS2 alpha from 0 to 0x80 survives a dump and a pack load; only file names in the pack's form (a texture format, a power-of-2 size up to 1024, a patch inside its texture) are read, any other is refused |
 | `vu` | VU0 microprograms from the EE, macro flags |
 | `vu_macro` | The EE recompiler's VU0 macro code against the interpreter |
 | `ee_emit` | The EE recompiler's inline MMI, multiply-add and FPU code against the interpreter |
@@ -709,6 +711,9 @@ odin check psx -no-entry-point -collection:ps=. -vet -strict-style
 odin check recomp -collection:ps=. -vet -strict-style
 odin check recomp -collection:ps=. -target:wasi_wasm32 -vet -strict-style
 odin check tests/core -collection:ps=. -vet -strict-style
+odin check play -collection:ps=. -vet -strict-style
+odin check play -collection:ps=. -target:wasi_wasm32 -vet -strict-style
+odin check play -collection:ps=. -target:darwin_arm64 -vet -strict-style
 ```
 
 The runtime packages (`core`, `core/disc`, `core/learnfile`, `psx`, `ps2`,
