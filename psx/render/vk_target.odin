@@ -428,7 +428,7 @@ vk_vram_sync :: proc() #no_bounds_check {
 	g := &gpu_vk
 	gpu := ([^]u16)(g.vram.ptr)
 	for cy in 0 ..< i32(len(Cells)) {
-		row := raster.reads[cy]
+		row := raster.reads.pages[cy] | raster.reads.cluts[cy]
 		for row != 0 {
 			a := i32(intrinsics.count_trailing_zeros(row))
 			run := i32(intrinsics.count_trailing_zeros(~(row >> u32(a))))
