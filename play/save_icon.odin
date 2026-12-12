@@ -1,4 +1,3 @@
-#+build !wasi
 // The save icons of the launcher's block grid: each game's first save on
 // its own memory cards, decoded once per launcher_reload.
 //
@@ -101,22 +100,7 @@ Save_Icon :: struct {
 	side:   int,
 	step:   int,
 	frame:  int,
-}
-
-// The icon of game g's first save, looking at each of its discs' cards in
-// turn: a PS1 game's slot1.mcd then slot2.mcd, a PS2 game's memcard0 then
-// memcard1 saves by name (ps2/iop/mcserv.odin). A file that is there but
-// does not decode is logged and passed over. With no save icon, the game's
-// case, with its cover when one is kept. A save state's thumbnail is never
-// a game's picture.
-game_icon :: proc(data: string, g: Game, discs: []Library_Disc, allocator := context.allocator) -> Save_Icon {
-	if icon := card_icon(data, g, discs, allocator); icon.kind != .None {
-		return icon
-	}
-	if icon := kept_icon(data, g, discs, allocator); icon.kind != .None {
-		return icon
-	}
-	return {kind = .Case, frames = 1, cover = cover_kept(data, cover_id(g, discs))}
+	saved:  bool, // from the game's own save (card_icon)
 }
 
 // <data>/icons/<id>: the icon kept for the game whose first disc is id when
@@ -141,54 +125,33 @@ icon_kept :: proc(data, id: string) -> bool {
 	return os.exists(p) || os.exists(q)
 }
 
-// The icon kept for game g in its icon_dir, None without one.
-kept_icon :: proc(data: string, g: Game, discs: []Library_Disc, allocator := context.allocator) -> Save_Icon {
-	dir := icon_dir(data, cover_id(g, discs))
-	switch g.system {
-	case "ps2":
-		icon, _ := ps2_save_icon(dir, allocator)
-		return icon
-	case "ps1":
-		p, _ := filepath.join({dir, ICON_PS1_KEPT}, context.temp_allocator)
-		b, err := os.read_entire_file(p, context.temp_allocator)
-		if err != nil {
-			return {}
-		}
-		icon, _ := ps1_title_icon(b, allocator)
-		return icon
-	}
-	return {}
-}
-
-// The icon of game g's first save on its discs' cards, None without one.
-@(private = "file")
-card_icon :: proc(data: string, g: Game, discs: []Library_Disc, allocator := context.allocator) -> Save_Icon {
-	for k in g.discs {
-		disc_dir, _ := filepath.join({data, "discs", discs[k].id}, context.temp_allocator)
-		dir := core.disc_path(disc_dir, .Cards, context.temp_allocator)
-		if g.system == "ps2" {
-			for port in ([?]string{"memcard0", "memcard1"}) {
-				saves, _ := filepath.join({dir, port}, context.temp_allocator)
-				if icon, ok := ps2_card_icon(saves, allocator); ok {
-					return icon
-				}
-			}
-			continue
-		}
-		for slot in ([?]string{"slot1.mcd", "slot2.mcd"}) {
-			path, _ := filepath.join({dir, slot}, context.temp_allocator)
-			card, err := os.read_entire_file(path, context.allocator)
-			if err != nil {
-				continue
-			}
-			defer delete(card)
-			icon, found, bad := ps1_icon(card, allocator)
-			if bad {
-				fmt.eprintln("launcher: not a PS1 memory card, no icon from it:", path)
-			}
-			if found {
+// The icon of the first save on the cards of disc id of system (ps1 or
+// ps2), None without one.
+disc_card_icon :: proc(data, id, system: string, allocator := context.allocator) -> Save_Icon {
+	disc_dir, _ := filepath.join({data, "discs", id}, context.temp_allocator)
+	dir := core.disc_path(disc_dir, .Cards, context.temp_allocator)
+	if system == "ps2" {
+		for port in ([?]string{"memcard0", "memcard1"}) {
+			saves, _ := filepath.join({dir, port}, context.temp_allocator)
+			if icon, ok := ps2_card_icon(saves, allocator); ok {
 				return icon
 			}
+		}
+		return {}
+	}
+	for slot in ([?]string{"slot1.mcd", "slot2.mcd"}) {
+		path, _ := filepath.join({dir, slot}, context.temp_allocator)
+		card, err := os.read_entire_file(path, context.allocator)
+		if err != nil {
+			continue
+		}
+		defer delete(card)
+		icon, found, bad := ps1_icon(card, allocator)
+		if bad {
+			fmt.eprintln("launcher: not a PS1 memory card, no icon from it:", path)
+		}
+		if found {
+			return icon
 		}
 	}
 	return {}
@@ -297,7 +260,6 @@ ps2_card_icon :: proc(dir: string, allocator := context.allocator) -> (icon: Sav
 // The list icon of the PS2 save in dir, its icon.sys's light on it. A dir
 // without an icon.sys is no icon, quietly; one whose files do not decode is
 // logged.
-@(private = "file")
 ps2_save_icon :: proc(dir: string, allocator := context.allocator) -> (icon: Save_Icon, ok: bool) {
 	sys_path, _ := filepath.join({dir, "icon.sys"}, context.temp_allocator)
 	sys, serr := os.read_entire_file(sys_path, context.allocator)
@@ -780,3 +742,57 @@ s16le :: proc(b: []u8, o: int) -> i16 {return i16(u16le(b, o))}
 
 @(private = "file")
 u32le :: proc(b: []u8, o: int) -> u32 {return u32(u16le(b, o)) | u32(u16le(b, o + 2)) << 16}
+
+// The length of the PS1 save's title and icon frames that start b, as a
+// save's look (ps1_frame) and ps1_title_icon decodes them; 0 when b does not
+// start with them. b must hold at least 2 frames, a title's header.
+@(private)
+ps1_title_at :: proc(b: []u8) -> int {
+	if b[0] != 'S' || b[1] != 'C' || b[2] < 0x11 || b[2] > 0x13 || b[3] < 1 || b[3] > 15 || b[4] < 0x81 || b[4] > 0x83 {
+		return 0
+	}
+	size := (1 + int(b[2]) - 0x10) * CARD_FRAME
+	if size > len(b) || !ps1_frame(b) {
+		return 0
+	}
+	if _, ok := ps1_title_icon(b[:size], context.temp_allocator); !ok {
+		return 0
+	}
+	return size
+}
+
+// Whether a title frame looks as a save's does, not as other bytes that
+// start with "SC": its title (0x04 to 0x43) Shift-JIS pairs and ASCII up to
+// a 0, zeros after it; 0x44 to 0x4F, reserved, all 0; a palette of two
+// colours or more.
+@(private = "file")
+ps1_frame :: proc(title: []u8) -> bool {
+	i := 0x04
+	for i < 0x44 && title[i] != 0 {
+		c := title[i]
+		switch {
+		case c >= 0x20 && c < 0x7f:
+			i += 1
+		case (c >= 0x81 && c <= 0x9f) || (c >= 0xe0 && c <= 0xef):
+			t := title[i + 1]
+			if i + 1 >= 0x44 || t < 0x40 || t == 0x7f || t > 0xfc {
+				return false
+			}
+			i += 2
+		case:
+			return false
+		}
+	}
+	for b in title[i:0x50] {
+		if b != 0 {
+			return false
+		}
+	}
+	first := u16(title[0x60]) | u16(title[0x61]) << 8
+	for c in 1 ..< 16 {
+		if u16(title[0x60 + 2 * c]) | u16(title[0x61 + 2 * c]) << 8 != first {
+			return true
+		}
+	}
+	return false
+}

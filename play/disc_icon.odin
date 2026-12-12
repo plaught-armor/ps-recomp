@@ -154,8 +154,7 @@ disc_ps1_icon :: proc(d: ^disc.Disc, files: []Disc_File, data, id: string) -> Co
 					continue
 				}
 				title := b[:size]
-				dir, dok := icon_dir_make(data, id)
-				if !dok || !keep_file(dir, ICON_PS1_KEPT, title) {
+				if !icon_keep_ps1(data, id, title) {
 					return .Failed
 				}
 				fmt.eprintfln("play: icon for %s from its disc's %s at %x", id, f.path, at - valid + i)
@@ -171,58 +170,4 @@ disc_ps1_icon :: proc(d: ^disc.Disc, files: []Disc_File, data, id: string) -> Co
 		}
 	}
 	return .Missing
-}
-
-// The length of the PS1 save's title and icon frames that start b, as a
-// save's look (ps1_frame) and ps1_title_icon decodes them; 0 when b does not
-// start with them. b must hold at least 2 frames, a title's header.
-@(private)
-ps1_title_at :: proc(b: []u8) -> int {
-	if b[0] != 'S' || b[1] != 'C' || b[2] < 0x11 || b[2] > 0x13 || b[3] < 1 || b[3] > 15 || b[4] < 0x81 || b[4] > 0x83 {
-		return 0
-	}
-	size := (1 + int(b[2]) - 0x10) * CARD_FRAME
-	if size > len(b) || !ps1_frame(b) {
-		return 0
-	}
-	if _, ok := ps1_title_icon(b[:size], context.temp_allocator); !ok {
-		return 0
-	}
-	return size
-}
-
-// Whether a title frame looks as a save's does, not as other bytes that
-// start with "SC": its title (0x04 to 0x43) Shift-JIS pairs and ASCII up to
-// a 0, zeros after it; 0x44 to 0x4F, reserved, all 0; a palette of two
-// colours or more.
-@(private = "file")
-ps1_frame :: proc(title: []u8) -> bool {
-	i := 0x04
-	for i < 0x44 && title[i] != 0 {
-		c := title[i]
-		switch {
-		case c >= 0x20 && c < 0x7f:
-			i += 1
-		case (c >= 0x81 && c <= 0x9f) || (c >= 0xe0 && c <= 0xef):
-			t := title[i + 1]
-			if i + 1 >= 0x44 || t < 0x40 || t == 0x7f || t > 0xfc {
-				return false
-			}
-			i += 2
-		case:
-			return false
-		}
-	}
-	for b in title[i:0x50] {
-		if b != 0 {
-			return false
-		}
-	}
-	first := u16(title[0x60]) | u16(title[0x61]) << 8
-	for c in 1 ..< 16 {
-		if u16(title[0x60 + 2 * c]) | u16(title[0x61 + 2 * c]) << 8 != first {
-			return true
-		}
-	}
-	return false
 }

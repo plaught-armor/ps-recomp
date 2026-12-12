@@ -208,7 +208,7 @@ launcher_reload :: proc(l: ^Launcher, path: string) -> bool {
 		if gpath, gok := core.settings_global_path(context.temp_allocator); gok {
 			global = core.settings_load(gpath, context.temp_allocator)
 		}
-		covers_start(data, l.games, l.discs[:], global)
+		covers_start(data, l.games, l.discs[:], global, l.icons)
 		l.cover_seen = covers_got()
 	}
 	l.game = clamp(l.game, 0, max(len(l.games) - 1, 0))

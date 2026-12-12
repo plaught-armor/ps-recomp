@@ -17,9 +17,10 @@ Run `play-bin` with no disc to open it:
   glows. The title is the image's file name without its tags, such as
   `(USA)` or `(Disc 1)`. A name that is all tags shows the serial.
 - **Each item** is a 3D object that turns while it is selected: the icon
-  of the game's first save on its memory cards, else a PS2 game's
-  [downloaded icon](#cover-art), else an [icon from the game's
-  disc](#cover-art), else the game's case.
+  of the game's first save on its memory cards, else an [icon from the
+  game's memory](#cover-art), else a PS2 game's [downloaded
+  icon](#cover-art), else an [icon from the game's disc](#cover-art),
+  else the game's case.
   A PS2 icon is lit by its save's own lights. A PS1 icon is a flat card
   that animates at the console's pace. A case has the game's cover art on
   its front, or its title when there is no cover: upright with a blue
@@ -81,11 +82,13 @@ the background. It never waits for the download.
   disc, a save's title block and icon frames inside a file, as the game
   writes them to the card, smallest file first. A PS1 disc is read
   whole at worst, which takes seconds.
-- **Icons from the game's memory:** while a game with no icon kept
-  plays, its console RAM is read a little each frame for a save icon the
-  game has loaded: a PS2 `.ico`, or a PS1 save's title block and icon
-  frames. The first one found is kept, and the launcher shows it from
-  then on. A game with its own save shows that save's icon first.
+- **Icons from the game's memory:** while a game plays with no save of
+  its own on the disc's cards, and no icon found this way before, its
+  console RAM is read a little each frame for a save icon the game has
+  loaded: a PS2 `.ico`, or a PS1 save's title block and icon frames.
+  The first one found is the game's own icon: it is kept in place of a
+  downloaded or disc icon, and the launcher shows it from then on. The
+  web build reads RAM too, and keeps the icon in its stored data.
 - An icon is kept in `icons/<disc id>/` in the data folder, as a memory
   card keeps a save's icon. A game ps2iodb has no icon for leaves
   `covers/<disc id>.icon.miss`, and a disc with none leaves

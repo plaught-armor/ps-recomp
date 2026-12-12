@@ -21,7 +21,6 @@ import "core:image"
 import "core:image/png"
 import "core:math"
 import "core:os"
-import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 
@@ -37,9 +36,6 @@ icon_db_list := "https://api.github.com/repos/issung/ps2iodb/git/trees/main?recu
 // ICON_DB_SYS.
 ICON_DB_PREFIX :: "website/public/icons/"
 ICON_DB_SYS :: "/iconsys.json"
-
-// The name a kept icon's .ico has in its icon_dir.
-ICON_KEPT :: "list.ico"
 
 // The most vertices a converted icon has: more is no save icon.
 @(private = "file")
@@ -181,47 +177,6 @@ icon_db_sys :: proc(body: []u8) -> (light: Icon_Light, normal: string, ok: bool)
 	}
 	light.ambient = v.ambient.xyz
 	return light, v.normal, true
-}
-
-// An icon.sys naming ICON_KEPT as its icons, with light's lights. Only what
-// the launcher reads is written: no title, no background.
-icon_sys_make :: proc(light: Icon_Light) -> (sys: [ICON_SYS_BYTES]u8) {
-	copy(sys[:], "PS2D")
-	for i in 0 ..< 3 {
-		for k in 0 ..< 3 {
-			put32(sys[:], SYS_LIGHT_DIR + i * 16 + 4 * k, transmute(u32)light.dir[i][k])
-			put32(sys[:], SYS_LIGHT_COL + i * 16 + 4 * k, transmute(u32)light.col[i][k])
-		}
-	}
-	for k in 0 ..< 3 {
-		put32(sys[:], SYS_AMBIENT + 4 * k, transmute(u32)light.ambient[k])
-	}
-	// The list, copy and delete icons, one after another.
-	for k in 0 ..< 3 {
-		copy(sys[ICON_SYS_LIST + k * ICON_NAME:], ICON_KEPT)
-	}
-	return sys
-}
-
-// Keep ico, lit by light, as game id's icon in icon_dir: ICON_KEPT, then
-// the icon.sys (last: an icon_dir with one has its icon), each through a
-// .tmp.
-@(private)
-icon_keep :: proc(data, id: string, ico: []u8, light: Icon_Light) -> bool {
-	dir := icon_dir_make(data, id) or_return
-	sys := icon_sys_make(light)
-	return keep_file(dir, ICON_KEPT, ico) && keep_file(dir, "icon.sys", sys[:])
-}
-
-// Game id's icon_dir, made if it is not there.
-@(private)
-icon_dir_make :: proc(data, id: string) -> (dir: string, ok: bool) {
-	dir = icon_dir(data, id)
-	if err := os.make_directory_all(dir); err != nil && !(err == .Exist && os.is_dir(dir)) {
-		fmt.eprintln("play: cannot make", dir)
-		return dir, false
-	}
-	return dir, true
 }
 
 // A PS2 .ico of one shape from ps2iodb's .obj of an icon and its .png
@@ -381,19 +336,6 @@ icon_db_fetch :: proc(url, part: string) -> (body: []u8, got: Cover_Got) {
 	return body, .Got
 }
 
-// Write body as dir's file name, through name.tmp.
-@(private)
-keep_file :: proc(dir, name: string, body: []u8) -> bool {
-	out, _ := filepath.join({dir, name}, context.temp_allocator)
-	tmp := strings.concatenate({out, ".tmp"}, context.temp_allocator)
-	if os.write_entire_file(tmp, body) != nil || os.rename(tmp, out) != nil {
-		_ = os.remove(tmp)
-		fmt.eprintln("play: cannot keep", out)
-		return false
-	}
-	return true
-}
-
 // Read len(out) numbers off s's fields.
 @(private = "file")
 floats :: proc(s: ^string, out: []f32) -> bool {
@@ -405,17 +347,6 @@ floats :: proc(s: ^string, out: []f32) -> bool {
 		v = strconv.parse_f32(field) or_return
 	}
 	return true
-}
-
-@(private = "file")
-put16 :: proc(b: []u8, o: int, v: u16) {
-	b[o], b[o + 1] = u8(v), u8(v >> 8)
-}
-
-@(private = "file")
-put32 :: proc(b: []u8, o: int, v: u32) {
-	put16(b, o, u16(v))
-	put16(b, o + 2, u16(v >> 16))
 }
 
 // An .ico's vertex count, from its header.

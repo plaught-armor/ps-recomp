@@ -357,8 +357,10 @@ cover_id :: proc(g: Game, discs: []Library_Disc) -> string {
 
 // Start fetching the covers and icons of games that have neither one kept
 // nor a miss record, unless the last fetch is still running: from the
-// network only when covers are on, from each game's own disc always.
-covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global: core.Settings) {
+// network only when covers are on, from each game's own disc always. No
+// icon is fetched for a game whose icons (game_icon's, by games) say it has
+// its own save.
+covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global: core.Settings, icons: []Save_Icon = nil) {
 	if worker.thread != nil {
 		if sync.atomic_load(&worker.busy) {
 			return
@@ -376,13 +378,14 @@ covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global:
 		mark, err := os.read_entire_file(cover_path(data, id, ext), context.temp_allocator)
 		return err == nil && string(mark) == MISS_MARK
 	}
-	for g in games {
+	for g, i in games {
 		id := cover_id(g, discs)
 		want: bit_set[Cover_Want]
 		if on && !cover_kept(data, id) && !missed(data, id, ".miss") {
 			want += {.Cover}
 		}
-		if (g.system == "ps1" || g.system == "ps2") && !icon_kept(data, id) {
+		saved := i < len(icons) && icons[i].saved
+		if (g.system == "ps1" || g.system == "ps2") && !saved && !icon_kept(data, id) {
 			if on && g.system == "ps2" && !missed(data, id, ICON_MISS) {
 				want += {.Icon}
 			}

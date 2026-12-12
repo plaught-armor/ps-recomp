@@ -202,8 +202,10 @@ test_disc_icon :: proc(ico: []u8) {
 
 // Icons from RAM: a PS2 .ico that starts a word, read on past the bytes a
 // step looks at, and not one whose normals are not unit length; a PS1 title
-// frame, not one whose palette is one colour. Each kept icon is the game's
-// icon, and a game with one kept looks no more.
+// frame, not one whose palette is one colour; an icon behind more decoys
+// than one look takes, found on a later look. Each kept icon is the game's
+// icon, kept over one kept before (as ps2iodb's), and a game with one kept
+// from RAM looks no more.
 @(private = "file")
 test_harvest :: proc(ico: []u8) {
 	name := "icons from RAM"
@@ -231,6 +233,25 @@ test_harvest :: proc(ico: []u8) {
 		if play.harvest_step(clear) {break}
 	}
 	check(name, !play.icon_kept(data, "SLUS-90012"), "PS2 decoy: no icon kept")
+	behind := make([]u8, 256 * 1024, context.temp_allocator)
+	for k in 0 ..< 5 {copy(behind[0x100 + k * 0x1000:], decoy)}
+	copy(behind[0x8000:], ico)
+	check(name, play.harvest_init(data, "SLUS-90014", true), "PS2 behind 5 decoys: looks")
+	found := false
+	for _ in 0 ..< 4 {
+		if found = play.harvest_step(behind); found {break}
+	}
+	check(name, found && play.icon_ram_kept(data, "SLUS-90014"), "PS2 behind 5 decoys: kept")
+	other := play.icon_dir(data, "SLUS-90015")
+	_ = os.make_directory_all(other)
+	over_sys, _ := filepath.join({other, "icon.sys"}, context.temp_allocator)
+	over_path, _ := filepath.join({other, play.ICON_KEPT}, context.temp_allocator)
+	_ = os.write_entire_file(over_sys, decoy)
+	_ = os.write_entire_file(over_path, decoy)
+	check(name, play.harvest_init(data, "SLUS-90015", true), "PS2 over a kept icon: looks")
+	over := play.harvest_step(ram)
+	over_body, _ := os.read_entire_file(over_path, context.temp_allocator)
+	check(name, over && string(over_body) == string(ico) && play.icon_ram_kept(data, "SLUS-90015"), "PS2 over a kept icon: RAM's wins")
 	title := make([]u8, 3 * 128, context.temp_allocator)
 	copy(title, "SC\x12\x01\x82\x60")
 	for c in 0 ..< 16 {title[0x60 + 2 * c] = u8(c)}
@@ -418,6 +439,15 @@ test_covers :: proc() {
 	play.covers_start(data, games, discs[:], {})
 	play.covers_wait()
 	check(name, fetches == 1, fmt.tprint("a start after ps2iodb: only the failure asked again:", fetches))
+	_ = os.remove(file(covers, "SLUS-3" + play.ICON_MISS))
+	saved := make([]play.Save_Icon, len(games), context.temp_allocator)
+	for g, i in games {
+		if discs[g.discs[0]].id == "SLUS-3" {saved[i].saved = true}
+	}
+	fetches = 0
+	play.covers_start(data, games, discs[:], {}, saved)
+	play.covers_wait()
+	check(name, fetches == 1 && !exists(covers, "SLUS-3", play.ICON_MISS), fmt.tprint("a game with its own save: no ps2iodb icon asked:", fetches))
 
 	off: core.Settings
 	off.set, off.value[.Covers] = {.Covers}, "0"

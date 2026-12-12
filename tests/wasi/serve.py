@@ -29,8 +29,8 @@ them from there, as a picked disc is; --store url reads them by URL instead.
 from the /data that stored, so it takes the native code a player's run
 takes (a build with a commit only: a -dirty build's blobs are never taken).
 The page runs it until it exits or for --seconds, then posts each file the
-module wrote, and ring.pcm (every sample it queued for the audio device),
-to /file/<name>, which the server writes beside <result.json>, and then its
+module wrote, ring.pcm (every sample it queued for the audio device) and
+the run's gamedata.tsv when it wrote one, to /file/<name>, which the server writes beside <result.json>, and then its
 state ({isolated, frames, capture, audio, sabUpload, done, store, firstPresentMs,
 files, log, errors, ...}), which the server writes to <result.json>.
 Every response carries COOP, COEP and CORP, so the page is

@@ -24,9 +24,10 @@
 // Once the first frame is drawn the page presses A on it and the Z key for
 // half a second each (not with input=0, which leaves emulation untouched),
 // then, when the module exits or after <n> seconds (default 20), posts
-// each file the module wrote, and ring.pcm (every sample it queued), to
-// `file/<name>`, then window.testState() to `result`, both on the same
-// origin (tests/wasi/serve.py --play).
+// each file the module wrote, ring.pcm (every sample it queued) and the
+// run's gamedata.tsv when it wrote one, to `file/<name>`, then
+// window.testState() to `result`, both on the same origin
+// (tests/wasi/serve.py --play).
 //
 // Netplay, &net=<room>&player=1|2 (tests/wasi/serve.py --net): the module
 // plays that slot of a two-player session (PS_NET_PEER=<room>,
@@ -1105,7 +1106,9 @@ async function selfTest(limit, input) {
 	await sleep(1000); // the last log lines
 	const report = await testState();
 	const dir = netRoom !== null ? `p${netPlayer}/` : "";
-	for (const [name, bytes] of written) {
+	// The run's game data as the page last got it, for Send (gamedataIssue).
+	const posted = gamedata === null ? written : [...written, ["gamedata.tsv", gamedata]];
+	for (const [name, bytes] of posted) {
 		const r = await fetch(`file/${dir}${encodeURIComponent(name)}`, { method: "POST", body: bytes }).catch((e) => e);
 		if (!r.ok) report.errors.push(`file/${dir}${name}: ${r.status ?? r.message}`);
 	}

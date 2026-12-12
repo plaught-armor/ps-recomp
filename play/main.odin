@@ -622,21 +622,17 @@ play :: proc(image: string) -> int {
 	return 0 if psx.run(b) else 1
 }
 
-// Whether a run looks for its game's icon in RAM (harvest.odin); not on
-// the web, whose page shows no icons.
+// Whether a run looks for its game's icon in RAM (harvest.odin), on every
+// target: the web page shows no icons, but its runs find them all the same.
 @(private = "file")
 harvest_on :: proc(id: string, ps2: bool) -> bool {
-	when ODIN_OS == .WASI {
-		return false
-	} else {
-		data := core.data_dir(context.temp_allocator) or_return
-		return harvest_init(data, id, ps2)
-	}
+	data := core.data_dir(context.temp_allocator) or_return
+	return harvest_init(data, id, ps2)
 }
 
 // A run's vblank hook: midload's, then the icon harvest's.
 @(private = "file")
 run_vblank :: proc() {
 	midload_vblank()
-	when ODIN_OS != .WASI {harvest_vblank()}
+	harvest_vblank()
 }
