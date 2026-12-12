@@ -39,10 +39,6 @@ ICON_PS1 :: 16
 ICON_PS2 :: 96
 // The most frames a PS1 icon has.
 ICON_FRAMES :: 3
-// A game's thumbnail shrunk for its block, when it has no save icon: the
-// size of a block's inside at scale 2, so a 960 x 720 window draws it 1:1.
-ICON_THUMB_W :: 96
-ICON_THUMB_H :: 72
 
 @(private = "file")
 CARD_BYTES :: 128 * 1024
@@ -84,13 +80,13 @@ Icon_Kind :: enum u8 {
 	None,
 	PS1,
 	PS2,
-	Thumb, // no save icon: the game's thumbnail (core/thumb.odin), shrunk
+	Cover, // no save icon: the game's cover art (cover.odin), shrunk
 }
 
 // A decoded icon: ARGB pixels, alpha 0 where clear. PS1: frames images of
 // ICON_PS1 x ICON_PS1, one after another; PS2: one ICON_PS2 x ICON_PS2,
-// its model at spin step step; Thumb: one ICON_THUMB_W x ICON_THUMB_H,
-// opaque.
+// its model at spin step step; Cover: one ICON_PS2 x ICON_PS2, the cover
+// centred in it.
 Save_Icon :: struct {
 	kind:   Icon_Kind,
 	frames: int,
@@ -102,47 +98,17 @@ Save_Icon :: struct {
 // The icon of game g's first save, looking at each of its discs' cards in
 // turn: a PS1 game's slot1.mcd then slot2.mcd, a PS2 game's memcard0 then
 // memcard1 saves by name (ps2/iop/mcserv.odin). A file that is there but
-// does not decode is logged and passed over. With no save icon, the
-// thumbnail of the disc the game has chosen, else of its next disc that has
-// one; None when no disc has one either: a game never played.
+// does not decode is logged and passed over. With no save icon, the game's
+// cover art; None without that either. A save state's thumbnail is never a
+// game's picture.
 game_icon :: proc(data: string, g: Game, discs: []Library_Disc, allocator := context.allocator) -> Save_Icon {
 	if icon := card_icon(data, g, discs, allocator); icon.kind != .None {
 		return icon
 	}
-	n := len(g.discs)
-	for j in 0 ..< n {
-		disc_dir, _ := filepath.join({data, "discs", discs[g.discs[(g.disc + j) % n]].id}, context.temp_allocator)
-		thumb := core.thumb_load(core.disc_path(disc_dir, .Thumb, context.temp_allocator), context.allocator)
-		if thumb != nil {
-			defer delete(thumb)
-			return thumb_icon(thumb, allocator)
-		}
+	if px := cover_load(data, cover_id(g, discs), ICON_PS2, allocator); px != nil {
+		return {kind = .Cover, frames = 1, px = px}
 	}
 	return {}
-}
-
-// A THUMB_W x THUMB_H RGB888 thumbnail shrunk to ICON_THUMB_W x
-// ICON_THUMB_H, each pixel the average of its box.
-thumb_icon :: proc(thumb: []u8, allocator := context.allocator) -> Save_Icon {
-	px := make([]u32, ICON_THUMB_W * ICON_THUMB_H, allocator)
-	for ty in 0 ..< ICON_THUMB_H {
-		y0 := ty * core.THUMB_H / ICON_THUMB_H
-		y1 := max((ty + 1) * core.THUMB_H / ICON_THUMB_H, y0 + 1)
-		for tx in 0 ..< ICON_THUMB_W {
-			x0 := tx * core.THUMB_W / ICON_THUMB_W
-			x1 := max((tx + 1) * core.THUMB_W / ICON_THUMB_W, x0 + 1)
-			sum: [3]int
-			for y in y0 ..< y1 {
-				for x in x0 ..< x1 {
-					o := (y * core.THUMB_W + x) * 3
-					sum += {int(thumb[o]), int(thumb[o + 1]), int(thumb[o + 2])}
-				}
-			}
-			k := (y1 - y0) * (x1 - x0)
-			px[ty * ICON_THUMB_W + tx] = 0xff000000 | u32(sum[0] / k) << 16 | u32(sum[1] / k) << 8 | u32(sum[2] / k)
-		}
-	}
-	return {kind = .Thumb, frames = 1, px = px}
 }
 
 // The icon of game g's first save on its discs' cards, None without one.

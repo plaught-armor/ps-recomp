@@ -1,0 +1,159 @@
+package main
+
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:slice"
+import "core:strings"
+import "ps:core"
+import "ps:play"
+
+// The fetches the fake fetcher was asked for.
+fetches: int
+
+// A fetcher with no network: a file:// URL, its %XX undone, is copied to
+// out when it is there and missing when not; a name with "Fail" in it
+// fails.
+fake_fetch :: proc(url, out: string) -> play.Cover_Got {
+	fetches += 1
+	if !strings.has_prefix(url, "file://") {
+		return .Failed
+	}
+	path := url[len("file://"):]
+	b := strings.builder_make(context.temp_allocator)
+	for i := 0; i < len(path); i += 1 {
+		if path[i] == '%' && i + 2 < len(path) {
+			v := 0
+			for c in transmute([]u8)path[i + 1:i + 3] {
+				v = v * 16 + int(c - '0' if c <= '9' else c - 'A' + 10)
+			}
+			strings.write_byte(&b, u8(v))
+			i += 2
+		} else {
+			strings.write_byte(&b, path[i])
+		}
+	}
+	file := strings.to_string(b)
+	if strings.contains(file, "Fail") {
+		return .Failed
+	}
+	body, err := os.read_entire_file(file, context.temp_allocator)
+	if err != nil {
+		return .Missing
+	}
+	if os.write_entire_file(out, body) != nil {
+		return .Failed
+	}
+	return .Got
+}
+
+// Cover art. Names: the file name without its extension and " (Disc N)"
+// tag, the characters libretro swaps made '_', the URL %-encoded under the
+// system's repository. The fetch (a fake one, from a file:// repository):
+// a cover kept as <id>.ppm shrunk to fit COVER_BOX, a symlink followed, a
+// 404 kept as <id>.miss and not asked again, a failure leaving nothing and
+// asked again, the setting off asking for nothing. Order: a save icon
+// before the cover, the cover before the title; a game with no cover shows
+// its title in the panel.
+test_covers :: proc() {
+	name :: "covers"
+	for c in ([?][2]string {
+			{"/g/Final Fantasy VII (USA) (Disc 2).cue", "Final Fantasy VII (USA)"},
+			{"Ratchet & Clank: Up Your Arsenal (USA).iso", "Ratchet _ Clank_ Up Your Arsenal (USA)"},
+			{"a*`<>?|\"b.chd", "a_______b"},
+			{"Xenogears (USA) (disc 12) (Rev 1).bin", "Xenogears (USA) (Rev 1)"},
+			{"Odd (Disc X) (Disc).iso", "Odd (Disc X) (Disc)"},
+		}) {
+		got := play.cover_name(c[0], context.temp_allocator)
+		check(name, got == c[1], fmt.tprintf("name of %q: %q", c[0], got))
+	}
+	url := play.cover_url("ps2", "Ratchet _ Clank (USA)", context.temp_allocator)
+	check(name, url == fmt.tprintf("%s/Sony_-_PlayStation_2/master/Named_Boxarts/Ratchet%%20_%%20Clank%%20%%28USA%%29.png", play.cover_base), fmt.tprint("ps2 url:", url))
+	url = play.cover_url("ps1", "A~b.c-d", context.temp_allocator)
+	check(name, url == fmt.tprintf("%s/Sony_-_PlayStation/master/Named_Boxarts/A~b.c-d.png", play.cover_base), fmt.tprint("ps1 url:", url))
+
+	// A repository of two covers, one of them a symlink to the other.
+	repo, _ := filepath.join({tmp, "covers_repo", "Sony_-_PlayStation_2", "master", "Named_Boxarts"}, context.temp_allocator)
+	if os.make_directory_all(repo) != nil {
+		check(name, false, "cannot make the repository")
+		return
+	}
+	// 200 x 100, red, then a blue column on the right.
+	W_ :: 200
+	H_ :: 100
+	pix := make([]u8, W_ * H_ * 3, context.temp_allocator)
+	for i in 0 ..< W_ * H_ {
+		pix[3 * i] = 0xff
+		if i % W_ >= W_ - 10 {
+			pix[3 * i], pix[3 * i + 2] = 0, 0xff
+		}
+	}
+	file := proc(dir, base: string) -> string {
+		p, _ := filepath.join({dir, base}, context.temp_allocator)
+		return p
+	}
+	ok := core.png_write(file(repo, "Wide (USA).png"), pix, W_, H_, 3)
+	ok = ok && os.write_entire_file(file(repo, "Wide (Europe).png"), transmute([]u8)string("Wide (USA).png")) == nil
+	check(name, ok, "the repository's files")
+
+	data, _ := filepath.join({tmp, "cover_data"}, context.temp_allocator)
+	discs := [?]play.Library_Disc{{id = "SLUS-1"}, {id = "SLES-2"}, {id = "SLUS-3"}, {id = "SLUS-4"}}
+	paths := [?]string{"/d/Wide (USA).iso", "/d/Wide (Europe).iso", "/d/Nope (USA).iso", "/d/Fail (USA).iso"}
+	games := make([]play.Game, len(discs), context.temp_allocator)
+	for &d, i in discs {
+		d.info[.System], d.info[.Path] = "ps2", paths[i]
+		games[i] = {title = fmt.tprint("Game", i), system = "ps2", discs = slice.clone([]int{i}, context.temp_allocator)}
+	}
+	covers, _ := filepath.join({data, "covers"}, context.temp_allocator)
+	exists := proc(dir, id, ext: string) -> bool {return os.exists(fmt.tprintf("%s/%s%s", dir, id, ext))}
+
+	fetches = 0
+	play.covers_start(data, games, discs[:], {})
+	play.covers_wait()
+	// 4 games, the symlink one fetch more.
+	check(name, fetches == 5, fmt.tprint("fetches:", fetches))
+	check(name, exists(covers, "SLUS-1", ".ppm") && exists(covers, "SLES-2", ".ppm"), "a cover and a symlinked one kept")
+	check(name, exists(covers, "SLUS-3", ".miss") && !exists(covers, "SLUS-3", ".ppm"), "a 404 kept as a miss")
+	check(name, !exists(covers, "SLUS-4", ".miss") && !exists(covers, "SLUS-4", ".ppm") && !exists(covers, "SLUS-4", ".part"), "a failure leaves nothing")
+	if body, err := os.read_entire_file(file(covers, "SLUS-1.ppm"), context.temp_allocator); err == nil {
+		w, h, _, pok := core.ppm_parse(body)
+		check(name, pok && w == play.COVER_BOX && h == play.COVER_BOX * H_ / W_, fmt.tprint("kept size:", w, h))
+	} else {
+		check(name, false, "no SLUS-1.ppm")
+	}
+	fetches = 0
+	play.covers_start(data, games, discs[:], {})
+	play.covers_wait()
+	check(name, fetches == 1, fmt.tprint("a start after: only the failure asked again:", fetches))
+	off: core.Settings
+	off.set, off.value[.Covers] = {.Covers}, "0"
+	_ = os.remove(file(covers, "SLUS-3.miss"))
+	fetches = 0
+	play.covers_start(data, games, discs[:], off)
+	play.covers_wait()
+	check(name, fetches == 0, fmt.tprint("setting off:", fetches))
+
+	// The cover square: centred, clear above and below a wide cover.
+	n := play.ICON_PS2
+	px := play.cover_load(data, "SLUS-1", n, context.temp_allocator)
+	check(name, len(px) == n * n, fmt.tprint("cover pixels:", len(px)))
+	if len(px) == n * n {
+		check(name, px[0] == 0 && px[(n / 2) * n + 1] == 0xffff0000 && px[(n / 2) * n + n - 2] == 0xff0000ff && px[(n - 1) * n] == 0, fmt.tprintf("cover square: %8x %8x %8x", px[0], px[(n / 2) * n + 1], px[(n / 2) * n + n - 2]))
+	}
+	check(name, play.cover_load(data, "SLUS-3", n, context.temp_allocator) == nil, "no cover, no pixels")
+
+	// Order: a save icon beats the cover; the cover beats nothing.
+	icon := play.game_icon(data, games[0], discs[:], context.temp_allocator)
+	check(name, icon.kind == .Cover && len(icon.px) == n * n, fmt.tprint("cover icon:", icon.kind))
+	icon = play.game_icon(data, games[2], discs[:], context.temp_allocator)
+	check(name, icon.kind == .None, fmt.tprint("no cover:", icon.kind))
+	cards, _ := filepath.join({data, "discs", discs[0].id}, context.temp_allocator)
+	cards = core.disc_path(cards, .Cards, context.temp_allocator)
+	games[0].system = "ps1"
+	if os.make_directory_all(cards) == nil && os.write_entire_file(file(cards, "slot1.mcd"), ps1_card()) == nil {
+		icon = play.game_icon(data, games[0], discs[:], context.temp_allocator)
+		check(name, icon.kind == .PS1, fmt.tprint("save icon over cover:", icon.kind))
+	} else {
+		check(name, false, "cannot write the card")
+	}
+}

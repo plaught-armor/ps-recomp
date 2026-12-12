@@ -81,8 +81,10 @@
 //   (test_launcher_fit), and play.log's plain lines (test_log_strip). The
 //   block grid's moves, disc switch, hit test, PS1 icon frames, badge and
 //   wrapped titles (test_launcher_grid); save icons decoded from a PS1 card
-//   and PS2 icons the test builds, broken ones passed over, and a
-//   thumbnail for a game with no save (test_save_icon).
+//   and PS2 icons the test builds, broken ones passed over, and never a
+//   save state's thumbnail (test_save_icon). Cover art (test_covers): names
+//   and URLs, a fake fetcher's kept covers, symlinks, misses and failures,
+//   the setting off, and a save icon before the cover.
 // - vu_captures: a PS2 disc's VU capture files name the native blob's key
 //   (play.native_captures): none, or one with no entry, keeps the key of a
 //   blob without captures; a capture with an entry needs a new blob, which
@@ -207,6 +209,8 @@ main :: proc() {
 		fmt.eprintln("FAIL play: build with -define:COMMIT=test")
 		os.exit(1)
 	}
+	// No network: covers come from the test's own files.
+	play.cover_fetch = fake_fetch
 	err: os.Error
 	tmp, err = os.make_directory_temp("", "ps_play_test_*", context.allocator)
 	if err != nil {
@@ -214,6 +218,7 @@ main :: proc() {
 		os.exit(1)
 	}
 	data, _ := filepath.join({tmp, "data"}, context.allocator)
+	play.cover_base = strings.concatenate({"file://", tmp, "/covers_repo"})
 	os.set_env(core.env_name("DATA"), data)
 	os.set_env(core.env_name("HEADLESS"), "1")
 	os.set_env(core.env_name("FRAMES"), fmt.tprint(FRAMES))
@@ -241,6 +246,7 @@ main :: proc() {
 	test_press_watch()
 	test_ramdiff()
 	test_log_strip()
+	test_covers()
 	test_launcher_fit()
 	test_launcher_games()
 	test_launcher()
@@ -2393,7 +2399,7 @@ test_launcher :: proc() {
 	// global file; clearing a row a file lacks writes nothing.
 	g_set, _ := core.settings_global_path(context.temp_allocator)
 	_ = step(&l, .Menu)
-	check(name, l.screen == .Settings && l.scope == .Global && l.row == 0 && len(play.launcher_choices(&l)) == 5, "all discs screen")
+	check(name, l.screen == .Settings && l.scope == .Global && l.row == 0 && len(play.launcher_choices(&l)) == len(play.GLOBAL_CHOICES), "all discs screen")
 	_ = step(&l, .Down)
 	_ = step(&l, .Down)
 	_ = step(&l, .Right)
@@ -2435,23 +2441,36 @@ test_launcher :: proc() {
 	_ = step(&l, .Back)
 	check(name, l.screen == .List, "Esc/B back to the list")
 
-	// The picture: the selected block edged, its thumbnail in it and in the
-	// panel, a game never played its title; blocks by point.
+	// The picture: the selected block edged, its cover in it and in the
+	// panel, a game never played its title; blocks by point. A save state's
+	// thumbnail is not a game's picture.
 	red := make([]u32, 320 * 240, context.temp_allocator)
 	slice.fill(red, 0xff0000)
 	core.thumb_path = core.disc_path(b_dir, .Thumb, context.temp_allocator)
 	core.thumb_save(red, 320, 320, 240, .Xrgb)
 	core.thumb_path = ""
-	check(name, play.launcher_reload(&l, b) && l.sel == 1 && l.thumb != nil, "reload keeps b with its thumbnail")
+	check(name, play.launcher_reload(&l, b) && l.sel == 1 && l.cover == nil && l.icons[1].kind == .None, "a thumbnail is no picture")
+	play.covers_wait()
+	covers, _ := filepath.join({data, "covers"}, context.temp_allocator)
+	cover_ppm, _ := filepath.join({covers, fmt.tprintf("%s.ppm", play.cover_id(l.games[1], l.discs[:]))}, context.temp_allocator)
+	red_rgb := make([]u8, play.COVER_BOX * play.COVER_BOX * 3, context.temp_allocator)
+	for i in 0 ..< play.COVER_BOX * play.COVER_BOX {
+		red_rgb[3 * i] = 0xff
+	}
+	_ = os.make_directory_all(covers)
+	if os.write_entire_file(cover_ppm, core.ppm_encode(play.COVER_BOX, play.COVER_BOX, red_rgb)) != nil {
+		check(name, false, "cannot write the cover")
+	}
+	check(name, play.launcher_reload(&l, b) && l.sel == 1 && l.cover != nil, "reload keeps b with its cover")
 	px := make([]u32, W * H, context.temp_allocator)
 	play.launcher_draw(&l, px)
 	lo = l.layout
 	b1 := lo.margin + lo.pitch
-	check(name, l.icons[1].kind == .Thumb && l.icons[0].kind == .None, fmt.tprint("icons:", l.icons[0].kind, l.icons[1].kind))
+	check(name, l.icons[1].kind == .Cover && l.icons[0].kind == .None, fmt.tprint("icons:", l.icons[0].kind, l.icons[1].kind))
 	check(name, px[(lo.list_y + 1) * W + b1 + 1] == 0x2c4c70 && px[(lo.list_y + 1) * W + lo.margin + 1] == 0x262c34 && px[(lo.list_y - 1) * W + b1] == 0x7aa8e0, "selected block")
-	check(name, px[(lo.list_y + lo.block / 2) * W + b1 + lo.block / 2] == 0xff0000, "the block's thumbnail")
+	check(name, px[(lo.list_y + lo.block / 2) * W + b1 + lo.block / 2] == 0xff0000, "the block's cover")
 	check(name, has_color(px, W, lo.margin, lo.list_y, lo.block, lo.block, 0xd8d8d8), "a game never played: its title")
-	check(name, px[lo.list_y * W + lo.panel_x] == 0xff0000 && px[(lo.list_y + core.THUMB_H - 1) * W + lo.panel_x + core.THUMB_W - 1] == 0xff0000, "thumbnail")
+	check(name, px[lo.list_y * W + lo.panel_x] == 0xff0000 && px[(lo.list_y + play.COVER_BOX * lo.scale - 1) * W + lo.panel_x + play.COVER_BOX * lo.scale - 1] == 0xff0000, "the panel's cover")
 	check(name, play.launcher_block_at(&l, b1, lo.list_y) == 1 && play.launcher_block_at(&l, lo.margin + lo.block, lo.list_y) == -1 && play.launcher_block_at(&l, b1 + lo.pitch, lo.list_y) == -1 && play.launcher_block_at(&l, 0, lo.list_y) == -1 && play.launcher_row_at(&l, lo.margin, lo.list_y) == -1, "block at a point")
 
 	// A title with runes outside ASCII: each such rune one blank cell, the
@@ -2462,8 +2481,12 @@ test_launcher :: proc() {
 	play.launcher_draw(&l, px)
 	runes := utf8.rune_count_in_string(TITLE)
 	check(name, core.THUMB_W / core.FONT_GLYPH > runes, "the title fits its line")
-	bad := glyph_cells(px, W, lo.panel_x, lo.list_y + core.THUMB_H * lo.scale + lo.line, lo.scale, TITLE)
+	bad := glyph_cells(px, W, lo.panel_x, lo.list_y + play.COVER_BOX * lo.scale + lo.line, lo.scale, TITLE)
 	check(name, bad == "", fmt.tprint("panel title:", bad))
+	// Without its cover the panel shows the title in the cover's box.
+	l.cover = nil
+	play.launcher_draw(&l, px)
+	check(name, has_color(px, W, lo.panel_x, lo.list_y, play.COVER_BOX * lo.scale, play.COVER_BOX * lo.scale, 0xd8d8d8) && px[lo.list_y * W + lo.panel_x] == 0x262c34, "no cover: the title in the panel")
 
 	// Export: Y exports on the list and clears on the settings screen; the
 	// disc goes to <root>/<title as a file name>, then to "<name> 2".
@@ -2615,9 +2638,9 @@ test_launcher :: proc() {
 	for _ in 0 ..< 4 {
 		_ = step(&l, .Up)
 	}
-	check(name, l.row == 4 && l.row_top == 3, fmt.tprintf("settings up past the top: row %d top %d", l.row, l.row_top))
+	check(name, l.row == 5 && l.row_top == 4, fmt.tprintf("settings up past the top: row %d top %d", l.row, l.row_top))
 	_ = step(&l, .Page_Up)
-	check(name, l.row == 2 && l.row_top == 2, fmt.tprintf("settings page up: row %d top %d", l.row, l.row_top))
+	check(name, l.row == 3 && l.row_top == 3, fmt.tprintf("settings page up: row %d top %d", l.row, l.row_top))
 	_ = step(&l, .Back)
 	play.launcher_resize(&l, W, H)
 

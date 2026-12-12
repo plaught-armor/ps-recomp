@@ -18,8 +18,8 @@ Run `play-bin` with no disc to open it:
 - **Each block** shows the icon of the game's first save on its memory
   cards; a PS1 icon animates at the console's pace, and a PS2 icon is lit
   by its save's own lights and turns while its block is selected. A game with no save
-  shows its picture from the last time you quit it, and one never played
-  shows its title.
+  shows its cover art, and one with neither shows its title.
+  A save state's picture is never a game's picture.
 - **Discs of a set** are one block, with the disc count in its corner:
   files whose names differ only in their tags, one with `(Disc N)`. Disc 1
   starts; `[` / `]` picks another.
@@ -28,8 +28,28 @@ Run `play-bin` with no disc to open it:
   `God Hand (Japan)`.
 - **A moved or deleted image** shows as missing, in red. You can take it
   off the list; its saves are kept.
-- **The selected disc** shows its picture from the last time you quit it,
-  and its result from [the compatibility check](compat.md).
+- **The selected disc** shows its game's cover art, or its title without
+  one, and its result from [the compatibility check](compat.md).
+
+## Cover art
+
+The launcher downloads each game's box front from
+[libretro-thumbnails](https://github.com/libretro-thumbnails), once, in
+the background. It never waits for the download.
+
+- **This sends your game titles to GitHub.** Each request asks
+  `raw.githubusercontent.com` for a file named after the disc image's
+  file name, without its `(Disc N)` tag. Turn it off with the
+  **Download covers** setting on the all discs screen, or `PS_COVERS=0`.
+- A cover only shows when the file name matches the repository's,
+  which uses [Redump](http://redump.org) names, such as
+  `Gran Turismo 4 (USA) (v2.00)`.
+- Covers are kept in `covers/` in the data folder, as `<disc id>.ppm`.
+  A game the repository has no cover for leaves `<disc id>.miss`, and is
+  not asked for again. Delete that file to ask again. A failed download is
+  tried again at the next start.
+- The download runs `curl`. Without it there are no covers. The web
+  build has none.
 
 ## Playing
 

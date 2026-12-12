@@ -21,6 +21,7 @@ Setting :: enum {
 	Scale, // PS2 Vulkan GS resolution, 1..8 times native
 	Irx, // PS2: 0 to HLE the IOP modules instead of running them
 	Native, // 0 runs the game interpreted
+	Covers, // launcher: 0 stops downloading cover art
 }
 
 SETTING_NAMES :: [Setting]string {
@@ -29,6 +30,7 @@ SETTING_NAMES :: [Setting]string {
 	.Scale  = "SCALE",
 	.Irx    = "IRX",
 	.Native = "NATIVE",
+	.Covers = "COVERS",
 }
 
 // The longest value a row keeps, in bytes; a longer row is skipped.

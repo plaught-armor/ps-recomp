@@ -37,7 +37,6 @@ BLUE :: 0xff0000ff
 // A 128 KiB PS1 card with one save in block 1: a 3-frame icon whose frame f
 // has its left pixel of each pair CLUT colour f + 1 (red, green, blue) and
 // its right pixel clear.
-@(private = "file")
 ps1_card :: proc() -> []u8 {
 	card := make([]u8, 128 * 1024, context.temp_allocator)
 	card[0], card[1] = 'M', 'C'
@@ -115,7 +114,8 @@ rle :: proc(codes: ..u16) -> []u8 {
 // textures (a run, then literals and a run) draw the triangle with texel 0,
 // clear outside it; a cut file, a vertex count not a multiple of 3 and a
 // texture short of 128x128 do not draw. On disc: a bad slot1.mcd is passed
-// over for slot2.mcd; with no card, the disc's thumbnail; with none, nothing.
+// over for slot2.mcd; with no card and no cover nothing, a save state's
+// thumbnail never.
 test_save_icon :: proc() {
 	name :: "save_icon"
 	card := ps1_card()
@@ -250,7 +250,7 @@ test_save_icon :: proc() {
 	_ = os.remove(slot2)
 	icon = play.game_icon(data, g, discs[:], context.temp_allocator)
 	check(name, icon.kind == .None, fmt.tprint("a bad card alone:", icon.kind))
-	// A set whose second disc has the thumbnail.
+	// A set whose second disc has a save state's thumbnail: not a picture.
 	g.discs = {0, 1}
 	thumb_dir, _ := filepath.join({data, "discs", discs[1].id}, context.temp_allocator)
 	if os.make_directory_all(thumb_dir) != nil {
@@ -263,7 +263,7 @@ test_save_icon :: proc() {
 	core.thumb_save(red, 320, 320, 240, .Xrgb)
 	core.thumb_path = ""
 	icon = play.game_icon(data, g, discs[:], context.temp_allocator)
-	check(name, icon.kind == .Thumb && len(icon.px) == play.ICON_THUMB_W * play.ICON_THUMB_H && icon.px[0] == RED && icon.px[len(icon.px) - 1] == RED, fmt.tprint("the thumbnail:", icon.kind, len(icon.px)))
+	check(name, icon.kind == .None, fmt.tprint("a thumbnail:", icon.kind))
 	g.discs = {0}
 	icon = play.game_icon(data, g, discs[:], context.temp_allocator)
 	check(name, icon.kind == .None, fmt.tprint("never played:", icon.kind))

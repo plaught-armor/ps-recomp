@@ -6,7 +6,7 @@
 // Two screens: the library, a memory card's block grid with one block per
 // game (games.odin; the arrows move in two dimensions, Prev_Disc/Next_Disc
 // pick a set's disc) showing its save icon (save_icon.odin), with the chosen
-// disc's thumbnail and compatibility result beside it, and the settings, a
+// game's cover art (cover.odin) and compatibility result beside it, and the settings, a
 // list of rows, of the selected disc or
 // of all discs (Scope), across the whole width. A setting changed or cleared
 // is saved to that scope's settings.tsv at once, and only as a value the
@@ -97,6 +97,7 @@ GLOBAL_CHOICES := [?]Setting_Choice {
 	{.Scale, "PS2 scale", {"", "1", "2", "3", "4", "5", "6", "7", "8"}, {"default", "1x", "2x", "3x", "4x", "5x", "6x", "7x", "8x"}},
 	{.Irx, "PS2 IOP modules", {"", "0"}, {"default (run)", "HLE"}},
 	{.Native, "Code", {"", "0"}, {"default (native)", "interpreted"}},
+	{.Covers, "Download covers", {"", "0"}, {"default (on)", "off"}},
 }
 
 // Where things go on a w x h picture: every size a multiple of the integer
@@ -157,13 +158,14 @@ Launcher :: struct {
 	scope:      Scope, // the settings screen's file
 	settings:   core.Settings, // the selected disc's settings.tsv
 	global:     core.Settings, // <data>/settings.tsv
-	thumb:      []u8, // the selected disc's thumbnail, nil without one
+	cover:      []u32, // the selected game's cover, COVER_BOX square ARGB (cover_load), nil without one
+	cover_seen: int, // covers_got when the covers were last looked for
 	icons:      []Save_Icon, // each game's save icon (save_icon.odin), over games
 	vblank:     u64, // the time, in PAL vblanks: the window's clock, for PS1 icon frames
 	toast:      string, // shown until the next action, in toast_buf
 	toast_buf:  [256]u8,
 	layout:     Layout,
-	// The library's strings; the selected disc's settings and thumbnail.
+	// The library's strings; the selected disc's settings and cover.
 	lib_arena:  virtual.Arena,
 	sel_arena:  virtual.Arena,
 }
@@ -175,6 +177,8 @@ launcher_init :: proc(l: ^Launcher) -> bool {
 }
 
 launcher_destroy :: proc(l: ^Launcher) {
+	// A fetch under way is left to end with the program, never waited on.
+	covers_stop()
 	virtual.arena_destroy(&l.lib_arena)
 	virtual.arena_destroy(&l.sel_arena)
 	l^ = {}
@@ -198,6 +202,12 @@ launcher_reload :: proc(l: ^Launcher, path: string) -> bool {
 		for g, i in l.games {
 			l.icons[i] = game_icon(data, g, l.discs[:], virtual.arena_allocator(&l.lib_arena))
 		}
+		global: core.Settings
+		if gpath, gok := core.settings_global_path(context.temp_allocator); gok {
+			global = core.settings_load(gpath, context.temp_allocator)
+		}
+		covers_start(data, l.games, l.discs[:], global)
+		l.cover_seen = covers_got()
 	}
 	l.game = clamp(l.game, 0, max(len(l.games) - 1, 0))
 	if len(l.games) > 0 {
@@ -279,6 +289,7 @@ launcher_choices :: proc(l: ^Launcher) -> []Setting_Choice {
 
 // Apply action a.
 launcher_step :: proc(l: ^Launcher, a: Action) -> Command {
+	launcher_covers(l)
 	if a == .None {
 		return .None
 	}
@@ -559,15 +570,47 @@ launcher_next_frame :: proc(l: ^Launcher) -> int {
 			next = n if next < 0 else min(next, n)
 		}
 	}
+	if covers_busy() {
+		// Look for covers the fetch thread keeps about twice a second.
+		next = COVER_POLL if next < 0 else min(next, COVER_POLL)
+	}
 	return next
 }
 
-// Load the selected disc's settings and thumbnail.
+// PAL vblanks between looks for fetched covers while the fetch runs.
+COVER_POLL :: 25
+
+// Show the covers the fetch thread kept since the last look: on the blocks
+// with no save icon, and in the panel.
+@(private = "file")
+launcher_covers :: proc(l: ^Launcher) {
+	got := covers_got()
+	if got == l.cover_seen {
+		return
+	}
+	l.cover_seen = got
+	data, ok := core.data_dir(context.temp_allocator)
+	if !ok {
+		return
+	}
+	for g, i in l.games {
+		if i < len(l.icons) && l.icons[i].kind == .None {
+			if px := cover_load(data, cover_id(g, l.discs[:]), ICON_PS2, virtual.arena_allocator(&l.lib_arena)); px != nil {
+				l.icons[i] = {kind = .Cover, frames = 1, px = px}
+			}
+		}
+	}
+	if l.cover == nil && len(l.games) > 0 {
+		l.cover = cover_load(data, cover_id(l.games[l.game], l.discs[:]), COVER_BOX, virtual.arena_allocator(&l.sel_arena))
+	}
+}
+
+// Load the selected disc's settings and its game's cover.
 @(private = "file")
 launcher_select :: proc(l: ^Launcher) {
 	alloc := virtual.arena_allocator(&l.sel_arena)
 	free_all(alloc)
-	l.settings, l.global, l.thumb = {}, {}, nil
+	l.settings, l.global, l.cover = {}, {}, nil
 	keep_visible(l)
 	if len(l.discs) == 0 {
 		return
@@ -575,12 +618,14 @@ launcher_select :: proc(l: ^Launcher) {
 	if path, ok := core.settings_global_path(context.temp_allocator); ok {
 		l.global = core.settings_load(path, alloc)
 	}
+	if data, ok := core.data_dir(context.temp_allocator); ok {
+		l.cover = cover_load(data, cover_id(l.games[l.game], l.discs[:]), COVER_BOX, alloc)
+	}
 	dir, ok := core.disc_dir(l.discs[l.sel].id, context.temp_allocator)
 	if !ok {
 		return
 	}
 	l.settings = core.settings_load(core.disc_path(dir, .Settings, context.temp_allocator), alloc)
-	l.thumb = core.thumb_load(core.disc_path(dir, .Thumb, context.temp_allocator), alloc)
 }
 
 // Scroll the list and the settings rows so each one's selected row shows.
@@ -814,7 +859,7 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 }
 
 // Game i's grid block at (x, y): its save icon (a PS1 one at its frame for
-// l.vblank), else its thumbnail, else its title in small letters, red for a
+// l.vblank), else its cover art, else its title in small letters, red for a
 // missing disc; the selected block edged, a missing disc's block underlined
 // red, a set's block with its disc count in the corner.
 @(private = "file")
@@ -838,11 +883,8 @@ draw_block :: proc(l: ^Launcher, px: []u32, i, x, y: int) {
 	case .PS1:
 		n := ICON_PS1 * ICON_PS1
 		blit(px, lo, icon.px[icon_frame(icon, l.vblank) * n:][:n], ICON_PS1, ICON_PS1, x + pad, y + pad, side, side)
-	case .PS2:
+	case .PS2, .Cover:
 		blit(px, lo, icon.px, ICON_PS2, ICON_PS2, x + pad, y + pad, side, side)
-	case .Thumb:
-		h := side * ICON_THUMB_H / ICON_THUMB_W
-		blit(px, lo, icon.px, ICON_THUMB_W, ICON_THUMB_H, x + pad, y + pad + (side - h) / 2, side, h)
 	case .None:
 		block_title(px, lo, g.title, x + pad, y + pad, side, .Missing if missing else .Text)
 	}
@@ -912,7 +954,8 @@ blit :: proc(px: []u32, lo: Layout, src: []u32, sw, sh, x, y, dw, dh: int) {
 	}
 }
 
-// The details panel: the thumbnail, then what the library knows of game g's
+// The details panel: the game's cover (its title in small letters without
+// one), then what the library knows of game g's
 // chosen disc d.
 @(private = "file")
 draw_details :: proc(l: ^Launcher, px: []u32, g: Game, d: Library_Disc) {
@@ -921,17 +964,13 @@ draw_details :: proc(l: ^Launcher, px: []u32, g: Game, d: Library_Disc) {
 	if x0 < lo.margin {
 		return
 	}
-	tw, th := core.THUMB_W * s, core.THUMB_H * s
-	if l.thumb == nil {
-		fill(px, lo.w, x0, top, tw, th, .Thumb_Off)
+	tw, th := COVER_BOX * s, COVER_BOX * s
+	fill(px, lo.w, x0, top, tw, th, .Thumb_Off)
+	if l.cover != nil {
+		blit(px, lo, l.cover, COVER_BOX, COVER_BOX, x0, top, tw, th)
 	} else {
-		for py in 0 ..< min(th, lo.h - top) {
-			row := (py / s) * core.THUMB_W
-			for qx in 0 ..< tw {
-				o := (row + qx / s) * 3
-				px[(top + py) * lo.w + x0 + qx] = u32(l.thumb[o]) << 16 | u32(l.thumb[o + 1]) << 8 | u32(l.thumb[o + 2])
-			}
-		}
+		pad := 4 * s
+		block_title(px, lo, g.title, x0 + pad, top + pad, tw - 2 * pad, .Text)
 	}
 	chars := tw / (core.FONT_GLYPH * s)
 	lines := [?]string {
