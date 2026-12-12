@@ -48,7 +48,7 @@ package r5900
 
 import "core:encoding/endian"
 import "core:fmt"
-import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 import "../mips"
 import "../native"
@@ -124,7 +124,7 @@ code_ranges :: proc(o: mips.Options, img: mips.Image) -> (ranges: [][2]u32, expl
 				append(&list, [2]u32{s.addr, s.addr + s.size})
 			}
 		}
-		slice.sort_by(list[:], proc(a, b: [2]u32) -> bool {return a[0] < b[0]})
+		coldsort.sort_by(list[:], proc(a, b: [2]u32) -> bool {return a[0] < b[0]})
 		for i in 1 ..< max(len(list), 1) {
 			if list[i][0] < list[i - 1][1] {
 				mips.fail("%s: executable sections overlap; give code_lo and code_hi", exe)
@@ -589,7 +589,7 @@ coverage :: proc(backend: string, slow: map[string]int) {
 		append(&rows, Row{k, v})
 		total += v
 	}
-	slice.sort_by(rows[:], proc(a, b: Row) -> bool {return a.sites > b.sites || a.sites == b.sites && a.op < b.op})
+	coldsort.sort_by(rows[:], proc(a, b: Row) -> bool {return a.sites > b.sites || a.sites == b.sites && a.op < b.op})
 	fmt.printfln("coverage %s: %d sites in %d ops call the interpreter", backend, total, len(rows))
 	for r in rows {fmt.printfln("  %-24v %d", r.op, r.sites)}
 }

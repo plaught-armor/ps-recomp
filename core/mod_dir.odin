@@ -13,6 +13,7 @@ import "core:hash/xxhash"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strconv"
 import "core:strings"
 
@@ -40,7 +41,7 @@ mods_read :: proc(dir, disc: string, lo, hi: u32) -> (set: Mod_Set, err: string)
 	if dir == "" || !os.is_dir(dir) {return}
 	entries, derr := read_dir(dir, context.temp_allocator)
 	if derr != nil {return {}, fmt.tprintf("mod: cannot read %s: %v", dir, derr)}
-	slice.sort_by(entries, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
+	coldsort.sort_by(entries, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
 
 	mods := make([dynamic]Mod_Manifest)
 	// Freed here until set holds them.
@@ -311,7 +312,7 @@ mod_set_hash :: proc(set: Mod_Set) -> u64 {
 mod_hooks_hash :: proc(hooks: []Mod_Hook) -> u64 {
 	addrs := make([]u32, len(hooks), context.temp_allocator)
 	for h, k in hooks {addrs[k] = h.key.addr}
-	slice.sort(addrs)
+	coldsort.sort(addrs)
 	n := len(slice.unique(addrs))
 	if n == 0 {return 0}
 	b := make([]u8, 4 * n, context.temp_allocator)

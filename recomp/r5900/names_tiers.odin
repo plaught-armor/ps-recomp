@@ -5,6 +5,7 @@ package r5900
 
 import "core:fmt"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 import "../mips"
 
@@ -82,7 +83,7 @@ exact_one :: proc(m: ^Matcher, g: Signature, index: map[string][dynamic]u32) {
 				for o in g.names {
 					if o != n {append(&others, o)}
 				}
-				slice.sort(others[:])
+				coldsort.sort(others[:])
 				reason = fmt.aprintf("the same code as %s", strings.join(others[:], ", "))
 			}
 			set_ambiguous(m, n, reason, hits[:], true)
@@ -234,7 +235,7 @@ run_calls :: proc(m: ^Matcher) -> (named: int) {
 named_addrs :: proc(m: ^Matcher) -> []u32 {
 	out := make([dynamic]u32, 0, len(m.named))
 	for a in m.named {append(&out, a)}
-	slice.sort(out[:])
+	coldsort.sort(out[:])
 	return out[:]
 }
 
@@ -273,7 +274,7 @@ calls_name :: proc(m: ^Matcher, callee: string, votes: []Vote) -> bool {
 	for v in votes {
 		if !slice.contains(callers[:], v.caller) {append(&callers, v.caller)}
 	}
-	slice.sort(callers[:])
+	coldsort.sort(callers[:])
 	who := strings.join(callers[:], ", ")
 	score := similarity(ref_body(m, callee).masked, target_body(m.t, addr, WHOLE).masked)
 	if score >= SIMILAR {

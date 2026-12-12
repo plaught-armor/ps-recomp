@@ -2,6 +2,7 @@ package r3000
 
 import "base:runtime"
 import "core:slice"
+import "ps:core/coldsort"
 import "../mips"
 import "../native"
 
@@ -104,7 +105,7 @@ Func_Index :: struct {
 @(private = "file")
 func_index_make :: proc(funcs: []^mips.Func) -> Func_Index {
 	x := Func_Index{slice.clone(funcs), make([]u32, len(funcs))}
-	slice.sort_by(x.funcs, proc(a, b: ^mips.Func) -> bool {return a.start < b.start})
+	coldsort.sort_by(x.funcs, proc(a, b: ^mips.Func) -> bool {return a.start < b.start})
 	end: u32
 	for f, k in x.funcs {
 		end = max(end, f.end)

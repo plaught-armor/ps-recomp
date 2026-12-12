@@ -71,6 +71,7 @@ import "core:fmt"
 import "core:hash/xxhash"
 import "core:os"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strconv"
 import "core:strings"
 
@@ -311,7 +312,7 @@ gamedata_write :: proc(fatal: string, end := true) {
 	b := strings.builder_make(context.temp_allocator)
 	rows := make([dynamic]string, context.temp_allocator)
 	put :: proc(b: ^strings.Builder, rows: ^[dynamic]string) {
-		slice.sort(rows[:])
+		coldsort.sort(rows[:])
 		for r in rows {
 			strings.write_string(b, r)
 			strings.write_byte(b, '\n')

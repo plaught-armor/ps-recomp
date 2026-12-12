@@ -10,6 +10,7 @@ package mips
 import "core:crypto/legacy/sha1"
 import "core:fmt"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 
 // Where the two consoles' recompilers had grown different rules, the one a
@@ -81,7 +82,7 @@ sorted_keys :: proc(s: Set) -> []u32 {
 		out[n] = k
 		n += 1
 	}
-	slice.sort(out)
+	coldsort.sort(out)
 	return out
 }
 
@@ -92,7 +93,7 @@ sorted_pcs :: proc(f: ^Func) -> []u32 {
 		out[n] = pc
 		n += 1
 	}
-	slice.sort(out)
+	coldsort.sort(out)
 	return out
 }
 
@@ -688,7 +689,7 @@ jump_tables :: proc(img: Image, lo, hi: u32, entries, guessed: Set, out: ^Set) {
 	for e in entries {
 		if e not_in guessed {append(&starts, e)}
 	}
-	slice.sort(starts[:])
+	coldsort.sort(starts[:])
 	for a := lo; a + 4 <= hi; a += 4 {
 		w, ok := word(img, a)
 		if !ok || w & 0xfc1fffff != 8 || w >> 21 == 0 || w >> 21 == 31 {continue}
@@ -1215,7 +1216,7 @@ build_module :: proc(r: Rules, img: Image, lo, hi: u32, all_entries: Set, extra_
 		}
 	}
 	pointer_leaves(r, img, leaves[:], entries[:], hi, &funcs)
-	slice.stable_sort_by(funcs[:], proc(a, b: ^Func) -> bool {return a.entry < b.entry})
+	coldsort.sort_by(funcs[:], proc(a, b: ^Func) -> bool {return a.entry < b.entry})
 	return funcs[:]
 }
 

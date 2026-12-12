@@ -10,6 +10,7 @@ package core
 
 import "core:fmt"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 
 // The mod API this runtime has; a manifest's `api` must equal it.
@@ -317,7 +318,7 @@ mod_chains :: proc(mods: []Mod_Manifest, order: []int, hooks: []Mod_Hook, alloca
 	}
 	sorted := make([]Ranked, len(hooks), context.temp_allocator)
 	for h, k in hooks {sorted[k] = {h, rank[h.mod]}}
-	slice.stable_sort_by(sorted, proc(a, b: Ranked) -> bool {
+	coldsort.sort_by(sorted, proc(a, b: Ranked) -> bool {
 		if a.hook.key != b.hook.key {return mod_key_less(a.hook.key, b.hook.key)}
 		return a.rank < b.rank
 	})

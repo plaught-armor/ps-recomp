@@ -42,6 +42,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strconv"
 import "core:strings"
 import "core:thread"
@@ -282,7 +283,7 @@ compat_images :: proc(path: string) -> []string {
 		}
 	}
 	resize(&images, n)
-	slice.sort(images[:])
+	coldsort.sort(images[:])
 	return images[:]
 }
 

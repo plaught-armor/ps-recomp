@@ -18,6 +18,7 @@ package r5900
 
 import "core:path/filepath"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 import "../mips"
 
@@ -284,7 +285,7 @@ matcher_make :: proc(t: ^Name_Target, refs: []Name_Ref) -> (m: Matcher) {
 	for n, _ in m.ref_of {
 		append(&m.by_length, Len_Name{len(ref_body(&m, n).masked), n})
 	}
-	slice.sort_by(m.by_length[:], proc(a, b: Len_Name) -> bool {return a.words < b.words || a.words == b.words && a.name < b.name})
+	coldsort.sort_by(m.by_length[:], proc(a, b: Len_Name) -> bool {return a.words < b.words || a.words == b.words && a.name < b.name})
 	return
 }
 

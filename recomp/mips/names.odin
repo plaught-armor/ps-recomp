@@ -1,6 +1,6 @@
 package mips
 
-import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 
 // Symbol maps: names for an executable that lost its symbols, one
@@ -99,6 +99,6 @@ sdk_versions :: proc(raw: []u8) -> []string {
 		seen[key] = {}
 		append(&out, key)
 	}
-	slice.sort(out[:])
+	coldsort.sort(out[:])
 	return out[:]
 }

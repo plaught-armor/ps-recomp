@@ -37,7 +37,7 @@
 package r3000
 
 import "core:fmt"
-import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 import "../mips"
 import "../native"
@@ -178,7 +178,7 @@ generate :: proc(o: mips.Options) {
 				if f.entry in p.interp {append(&interp, native.Blob_Interp{f.entry, f.start, f.end})}
 			}
 		}
-		slice.sort_by(interp[:], proc(a, b: native.Blob_Interp) -> bool {
+		coldsort.sort_by(interp[:], proc(a, b: native.Blob_Interp) -> bool {
 			return a.entry < b.entry || (a.entry == b.entry && (a.lo < b.lo || (a.lo == b.lo && a.hi < b.hi)))
 		})
 		n := 0
@@ -409,7 +409,7 @@ recomp_overlays :: proc(p: ^Program, mods: [][]^Func, package_insns: int) {
 			deps[n] = d
 			n += 1
 		}
-		slice.sort(deps)
+		coldsort.sort(deps)
 		for d in deps {
 			line(&b, "import \"../%s\"", d)
 		}
@@ -516,7 +516,7 @@ write_learned :: proc(out, runtime: string, runs: []Learned, package_insns: int)
 			deps[n] = d
 			n += 1
 		}
-		slice.sort(deps)
+		coldsort.sort(deps)
 		for d in deps {
 			line(&b, "import \"../%s\"", d)
 		}

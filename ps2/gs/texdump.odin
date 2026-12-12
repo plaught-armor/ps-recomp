@@ -29,6 +29,7 @@ import "core:fmt"
 import "core:hash/xxhash"
 import "core:os"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 import "core:time"
 import "ps:core"
@@ -205,7 +206,7 @@ tex_dump_print :: proc() {
 		tdump.files, len(tdump.texs), tdump.rt_skip, movie, tdump.big_skip, tdump.clut_gone,
 		tdump_ms(tdump.worst), tdump.worst_at)
 	keys, _ := slice.map_keys(tdump.movie_skip, context.temp_allocator)
-	slice.sort_by(keys, proc(a, b: [3]u32) -> bool {return a[0] != b[0] ? a[0] < b[0] : a[1] != b[1] ? a[1] < b[1] : a[2] < b[2]})
+	coldsort.sort_by(keys, proc(a, b: [3]u32) -> bool {return a[0] != b[0] ? a[0] < b[0] : a[1] != b[1] ? a[1] < b[1] : a[2] < b[2]})
 	for k in keys {fmt.eprintf("texdump: movie skipped psm %02x %dx%d: %d binds\n", k[0], k[1], k[2], tdump.movie_skip[k])}
 	os.close(tdump.index)
 }

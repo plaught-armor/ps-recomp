@@ -20,7 +20,7 @@
 package core
 
 import "core:fmt"
-import "core:slice"
+import "ps:core/coldsort"
 
 // One loadable segment: bytes at addr, then zeros up to size. exec: the
 // segment is executable (PF_X).
@@ -301,7 +301,7 @@ mod_elf_funcs :: proc(segs: []Mod_Segment, syms: []u8, allocator := context.allo
 			break
 		}
 	}
-	slice.sort_by(funcs[:], proc(a, b: Mod_Func) -> bool {
+	coldsort.sort_by(funcs[:], proc(a, b: Mod_Func) -> bool {
 		return a.addr < b.addr || a.addr == b.addr && len(a.bytes) > len(b.bytes)
 	})
 	keep := 0

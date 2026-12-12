@@ -23,6 +23,7 @@ package ps2
 import "core:fmt"
 import "core:hash/xxhash"
 import "core:slice"
+import "ps:core/coldsort"
 
 import "ps:core"
 import cpu "cpu"
@@ -212,7 +213,7 @@ learned_steps_add :: proc(code: ^core.Native_Code) {
 	// The blocks, by span offset then pc: each span's are one run.
 	blocks := slice.clone(code.funcs)
 	defer delete(blocks)
-	slice.sort_by(blocks, proc(a, b: core.Native_Func) -> bool {return a.off < b.off || (a.off == b.off && a.addr < b.addr)})
+	coldsort.sort_by(blocks, proc(a, b: core.Native_Func) -> bool {return a.off < b.off || (a.off == b.off && a.addr < b.addr)})
 	pcs := make([]u32, len(blocks), core.long_allocator())
 	for b, k in blocks {pcs[k] = b.addr}
 	for s in code.spans {
@@ -225,7 +226,7 @@ learned_steps_add :: proc(code: ^core.Native_Code) {
 		learned_most = max(learned_most, r.n_words)
 		for w in r.pc / 4 ..< r.pc / 4 + r.n_words {learned_marks[w / 64] |= 1 << (w % 64)}
 	}
-	slice.sort_by(learned_steps[:], proc(a, b: Learned_Step) -> bool {return a.lo < b.lo})
+	coldsort.sort_by(learned_steps[:], proc(a, b: Learned_Step) -> bool {return a.lo < b.lo})
 	learned_entry_cache = {}
 	learned_pc_cache = {}
 	// A load mid-run (play/midload_learned.odin) may hold a function for
@@ -299,7 +300,7 @@ learned_refuse :: proc(rows: []Learned_Row) {
 	for r in rows {
 		if r.entry not_in has {append(&kept, r)}
 	}
-	slice.sort_by(kept[:], proc(a, b: Learned_Row) -> bool {return a.entry < b.entry})
+	coldsort.sort_by(kept[:], proc(a, b: Learned_Row) -> bool {return a.entry < b.entry})
 	entries := make([dynamic]u32, core.long_allocator())
 	of := make([dynamic]Learned_Refused, core.long_allocator())
 	for r, i in kept {
@@ -546,7 +547,7 @@ gamedata_learned_rows :: proc(rows: ^[dynamic]string) {
 			for &l in at {append(&fns, Fn{e, &l})}
 		}
 	}
-	slice.sort_by(fns[:], proc(a, b: Fn) -> bool {
+	coldsort.sort_by(fns[:], proc(a, b: Fn) -> bool {
 		return a.entry < b.entry || a.entry == b.entry && a.f.lo < b.f.lo
 	})
 	for x in fns {

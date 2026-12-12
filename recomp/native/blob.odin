@@ -2,6 +2,7 @@ package native
 
 import "core:os"
 import "core:slice"
+import "ps:core/coldsort"
 
 // The file a program's native code goes to; the runtime's loader reads it
 // (core/native.odin has the same layout). All fields are little-endian u32.
@@ -184,7 +185,7 @@ blob_pool :: proc(spans: []Blob_Span) -> (pool: [dynamic]u32, at: map[string]u32
 		append(&order, ..s.ranges)
 	}
 	n_ranges = len(order)
-	slice.stable_sort_by(order[:], proc(x, y: Blob_Range) -> bool {
+	coldsort.sort_by(order[:], proc(x, y: Blob_Range) -> bool {
 		return x.pc < y.pc || x.pc == y.pc && len(x.words) > len(y.words)
 	})
 	Run :: struct {

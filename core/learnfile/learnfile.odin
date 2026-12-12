@@ -15,7 +15,7 @@
 package learnfile
 
 import "core:hash/xxhash"
-import "core:slice"
+import "ps:core/coldsort"
 
 Learn_Cpu :: enum u8 {
 	Psx,
@@ -131,7 +131,7 @@ learn_compact :: proc(data: []u8) -> (out: []u8, n: int) {
 		append(&keep, r)
 		size += LEARN_HEADER + 4 * len(r.words)
 	}
-	slice.sort_by(keep[:], learn_less)
+	coldsort.sort_by(keep[:], learn_less)
 	buf := make([]u8, size)
 	at := 0
 	for r in keep {

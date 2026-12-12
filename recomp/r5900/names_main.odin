@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 import "../mips"
 
@@ -43,7 +44,7 @@ versions_line :: proc(b: ^strings.Builder, name: string, raw: []u8) {
 sorted_named :: proc(m: ^Matcher) -> []u32 {
 	out := make([dynamic]u32, 0, len(m.named))
 	for a in m.named {append(&out, a)}
-	slice.sort(out[:])
+	coldsort.sort(out[:])
 	return out[:]
 }
 
@@ -68,7 +69,7 @@ report :: proc(b: ^strings.Builder, m: ^Matcher, truth_raw: []u8) {
 	if truth_raw != nil {check_lines(b, m, truth_raw)}
 	amb := make([dynamic]string, 0, len(m.ambiguous))
 	for n in m.ambiguous {append(&amb, n)}
-	slice.sort(amb[:])
+	coldsort.sort(amb[:])
 	fmt.sbprintf(b, "ambiguous: %d\n", len(amb))
 	for n in amb {
 		u := m.ambiguous[n]

@@ -9,6 +9,7 @@ import "core:fmt"
 @(require) import "core:mem/virtual" // unused on wasi
 import "core:os"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strconv"
 import "core:strings"
 
@@ -392,7 +393,7 @@ perf_map :: proc(code: Native_Code, end: int) {
 	for f in code.funcs {append(&offs, int(f.off))}
 	for o in code.ovls {append(&offs, int(o.off))}
 	for s in code.spans {append(&offs, int(s.off))}
-	slice.sort(offs[:])
+	coldsort.sort(offs[:])
 	append(&offs, end)
 	sb := strings.builder_make(context.temp_allocator)
 	for f in code.funcs {

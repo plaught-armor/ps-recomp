@@ -15,7 +15,7 @@
 package r5900
 
 import "core:fmt"
-import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 import isa "../../ps2/r5900"
 import "../mips"
@@ -689,5 +689,5 @@ call_stmt :: proc(e: ^Emitter, t: u32) -> string {
 
 sort_u32 :: proc(a: []u32) {
 	// insertion is too slow for big functions; use the core sort
-	slice.sort(a)
+	coldsort.sort(a)
 }

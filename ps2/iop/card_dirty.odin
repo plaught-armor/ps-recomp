@@ -10,6 +10,7 @@ package ps2_iop
 import "core:fmt"
 import "core:os"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 import "ps:core"
 
@@ -85,7 +86,7 @@ card_dirty_rewound :: proc(d: ^Card_Dirty($K), id: int) -> []K {
 	}
 	if core.host_writes_off {return nil}
 	keys, _ := slice.map_keys(d.at, context.temp_allocator)
-	slice.sort(keys)
+	coldsort.sort(keys)
 	for key in keys {d.at[key] = d.commits}
 	return keys
 }

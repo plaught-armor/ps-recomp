@@ -4,7 +4,7 @@
 package r3000
 
 import "core:fmt"
-import "core:slice"
+import "ps:core/coldsort"
 
 Step_Kind :: enum u8 {
 	Case,       // block at `target`; `check`: the previous block falls into it
@@ -120,7 +120,7 @@ lower :: proc(f: ^Func, patches: []Patch, cycles: int, exact := true) -> []Step 
 		pcs[n] = pc
 		n += 1
 	}
-	slice.sort(pcs)
+	coldsort.sort(pcs)
 	l := Lowering {
 		f      = f,
 		insns  = make(map[u32]Insn, len(f.insns), context.temp_allocator),

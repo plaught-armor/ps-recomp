@@ -1,6 +1,6 @@
 package mips
 
-import "core:slice"
+import "ps:core/coldsort"
 
 // Python difflib.SequenceMatcher over u32 words, without junk (autojunk
 // False): the matching blocks, ratio, quick_ratio, real_quick_ratio and the
@@ -97,7 +97,7 @@ matching_blocks :: proc(a, b: []u32) -> []Block {
 			append(&queue, [4]int{m.a + m.size, ahi, m.b + m.size, bhi})
 		}
 	}
-	slice.sort_by(found[:], proc(x, y: Block) -> bool {return x.a < y.a || x.a == y.a && x.b < y.b})
+	coldsort.sort_by(found[:], proc(x, y: Block) -> bool {return x.a < y.a || x.a == y.a && x.b < y.b})
 	// Adjacent blocks merged, then the sentinel.
 	out := make([dynamic]Block, 0, len(found) + 1, context.temp_allocator)
 	for blk in found {

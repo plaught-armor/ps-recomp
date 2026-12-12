@@ -2,6 +2,7 @@ package mips
 
 import "core:hash/xxhash"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 
 // The hooked set: the addresses of the functions a mod set hooks, which
@@ -32,7 +33,7 @@ read_mod_hooks :: proc(o: Options) -> (set: Set, hash: u64) {
 // XXH3-64 over the sorted unique addresses as u32 little endian; 0 for
 // none. Sorts addrs. core/mod.odin holds the same; tests/mod pins both.
 mod_hooks_hash :: proc(addrs: []u32) -> u64 {
-	slice.sort(addrs)
+	coldsort.sort(addrs)
 	n := len(slice.unique(addrs))
 	if n == 0 {return 0}
 	b := make([]u8, 4 * n, context.temp_allocator)

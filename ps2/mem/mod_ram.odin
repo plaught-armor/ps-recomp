@@ -18,6 +18,7 @@ package ps2_mem
 
 import "core:fmt"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 import "ps:core"
 import cpu "../cpu"
@@ -128,7 +129,7 @@ mod_ram_load :: proc(images: []core.Mod_Image, who: []string) -> (err: string) {
 		mod_owners[i] = {img.lo, img.hi, strings.clone(who[i])}
 	}
 	// Images do not overlap, and each image's funcs are one per address.
-	slice.sort_by(spans[:], proc(a, b: Mod_Span) -> bool {return a.at < b.at})
+	coldsort.sort_by(spans[:], proc(a, b: Mod_Span) -> bool {return a.at < b.at})
 	mod_spans = spans[:]
 	mod_guard = guard
 	(^u32le)(&mod_ram[guard])^ = MOD_GUARD

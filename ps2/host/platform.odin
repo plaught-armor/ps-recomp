@@ -6,7 +6,7 @@ package ps2_host
 import "core:fmt"
 import "core:hash/xxhash"
 import "core:os"
-import "core:slice"
+import "ps:core/coldsort"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -229,7 +229,7 @@ platform_init :: proc(title: cstring) -> bool {
 		for item in strings.split(v, ",", context.temp_allocator) {
 			if f, ok2 := strconv.parse_int(item); ok2 && f > 0 {append(&shots, f)}
 		}
-		slice.sort(shots[:])
+		coldsort.sort(shots[:])
 	}
 	if !core.input_script_load(PRESS_FRAMES, mem.RAM_SIZE) {return false}
 	return true
@@ -511,7 +511,7 @@ print_stats :: proc() {
 		pace_ms := time.duration_milliseconds(stats_pace - pace0) / f64(STATS_FRAMES)
 		rb_ms := time.duration_milliseconds(rb - rb0) / f64(STATS_FRAMES)
 		work := stats_work
-		slice.sort(work[:])
+		coldsort.sort(work[:])
 		sum, over := 0.0, 0
 		for w in work {
 			sum += w

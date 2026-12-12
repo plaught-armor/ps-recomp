@@ -7,7 +7,7 @@ package psx_cpu
 
 import "core:fmt"
 import "core:os"
-import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 
 import "ps:core"
@@ -159,7 +159,7 @@ fallback_tsv :: proc() -> (fallback, dispatch: string) {
 
 @(private = "file")
 tsv :: proc(rows: []Row, first: string) -> string {
-	slice.sort_by(rows, proc(a, b: Row) -> bool {
+	coldsort.sort_by(rows, proc(a, b: Row) -> bool {
 		if a.kind != b.kind {return a.kind < b.kind}
 		if a.n != b.n {return a.n > b.n}
 		if a.pc != b.pc {return a.pc < b.pc}
@@ -189,7 +189,7 @@ helper_tsv :: proc() -> string {
 			if n != 0 {append(&rows, Helper_Row{h, u32(arg), n})}
 		}
 	}
-	slice.sort_by(rows[:], proc(a, b: Helper_Row) -> bool {
+	coldsort.sort_by(rows[:], proc(a, b: Helper_Row) -> bool {
 		if a.n != b.n {return a.n > b.n}
 		if a.h != b.h {return HELPER_NAMES[a.h] < HELPER_NAMES[b.h]}
 		return a.arg < b.arg

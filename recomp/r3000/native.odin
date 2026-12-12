@@ -8,7 +8,7 @@
 package r3000
 
 import "base:runtime"
-import "core:slice"
+import "ps:core/coldsort"
 import "../mips"
 import "../native"
 
@@ -971,7 +971,7 @@ native_func :: proc(a: ^native.Asm, f: ^Func, patches: []Patch, cycles: int, exa
 			append(&pcs, s.target)
 		}
 	}
-	slice.sort(pcs[:])
+	coldsort.sort(pcs[:])
 	at := native.func_begin(a, "cpu.state")
 	events(a)
 	go(a, f, labels, f.entry)

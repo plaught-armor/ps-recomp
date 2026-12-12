@@ -16,7 +16,7 @@ package ps2_iop
 
 import "core:encoding/endian"
 import "core:fmt"
-import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 import "ps:core"
 import mem "../mem"
@@ -86,7 +86,7 @@ load_all :: proc(data: []u8) -> (entry: u32, ok: bool) {
 		append(&segs, Segment{dst, off})
 	}
 	// Retail sends the segments in file order.
-	slice.stable_sort_by(segs[:], proc(a, b: Segment) -> bool {return a.off < b.off})
+	coldsort.sort_by(segs[:], proc(a, b: Segment) -> bool {return a.off < b.off})
 	for s in segs {
 		copy(s.dst, data[s.off:][:len(s.dst)])
 	}

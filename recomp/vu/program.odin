@@ -23,6 +23,7 @@ import "core:fmt"
 import "core:hash/xxhash"
 import "core:os"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 import "../mips"
 
@@ -738,7 +739,7 @@ capture_fingerprint :: proc(path: string, unit: Unit) -> (fp: u64, ok: bool) {
 	if len(c.seen) == 0 {return 0, false}
 	keys := make([dynamic][2]u64, 0, len(c.seen))
 	for key in c.seen {append(&keys, key)}
-	slice.sort_by(keys[:], proc(a, b: [2]u64) -> bool {return a[0] < b[0] || a[0] == b[0] && a[1] < b[1]})
+	coldsort.sort_by(keys[:], proc(a, b: [2]u64) -> bool {return a[0] < b[0] || a[0] == b[0] && a[1] < b[1]})
 	return u64(xxhash.XXH3_64_default(slice.to_bytes(keys[:]))), true
 }
 
@@ -777,7 +778,7 @@ capture_programs :: proc(progs: ^[dynamic]Prog, data: []u8, path: string, unit: 
 	entries, seen := c.entries, c.seen
 	hashes := make([dynamic]u64, context.temp_allocator)
 	for h in images {append(&hashes, h)}
-	slice.sort(hashes[:])
+	coldsort.sort(hashes[:])
 	// The runtime runs whichever program's ranges match the code at pc, so
 	// any captured entry can enter any program.
 	all: map[u32]bool
@@ -785,11 +786,11 @@ capture_programs :: proc(progs: ^[dynamic]Prog, data: []u8, path: string, unit: 
 	pcs_all := make([]u32, len(all))
 	n := 0
 	for pc in all {pcs_all[n] = pc; n += 1}
-	slice.sort(pcs_all)
+	coldsort.sort(pcs_all)
 	keys: map[string]bool
 	for h in hashes {
 		pcs := entries[h][:]
-		slice.sort(pcs)
+		coldsort.sort(pcs)
 		words := make([dynamic]u32, image / 4)
 		copy(words[:], images[h])
 		for pc in pcs {

@@ -4,6 +4,7 @@ From the repository root:
 
 ```sh
 odin run tests/core -collection:ps=.
+odin run tests/coldsort -collection:ps=.
 odin run tests/native -collection:ps=.
 odin run tests/blob_arch -collection:ps=.
 odin run tests/ee_native -collection:ps=.
@@ -716,7 +717,7 @@ odin check play -collection:ps=. -target:wasi_wasm32 -vet -strict-style
 odin check play -collection:ps=. -target:darwin_arm64 -vet -strict-style
 ```
 
-The runtime packages (`core`, `core/disc`, `core/learnfile`, `psx`, `ps2`,
+The runtime packages (`core`, `core/coldsort`, `core/disc`, `core/learnfile`, `psx`, `ps2`,
 `ps2/host`) and `tests/discimg` take `-no-entry-point`; `recomp`, `play`
 and the tests do not. Add `-target:` to check another platform, as the workflow does
 for `linux_arm64`, `darwin_amd64` and `darwin_arm64`. recomp is also

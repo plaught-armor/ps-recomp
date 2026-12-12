@@ -29,6 +29,7 @@ package native
 
 import "core:fmt"
 import "core:slice"
+import "ps:core/coldsort"
 
 // Function layout state, Asm.wa.
 @(private)
@@ -2070,7 +2071,7 @@ wasm_finalize :: proc(a: ^Asm) {
 	for &k, i in order {k = i}
 	by_open :: proc(cons: []Con, order: []int) {
 		context.user_ptr = raw_data(cons)
-		slice.sort_by(order, proc(x, y: int) -> bool {
+		coldsort.sort_by(order, proc(x, y: int) -> bool {
 			cs := ([^]Con)(context.user_ptr)
 			p, q := cs[x], cs[y]
 			if p.o != q.o {return p.o < q.o}

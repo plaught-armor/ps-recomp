@@ -4,7 +4,7 @@
 package ps2_cpu
 
 import "core:fmt"
-import "core:slice"
+import "ps:core/coldsort"
 import r5900 "../r5900"
 
 FALLBACK_COUNT :: #config(FALLBACK_COUNT, false)
@@ -77,7 +77,7 @@ fallback_print :: proc() {
 	}
 	add(&rows, &total, "vu0 micro interpreted pair", fallback_vu0_micro)
 	add(&rows, &total, "vu1 micro interpreted pair", fallback_vu1_micro)
-	slice.sort_by(rows[:], proc(a, b: Row) -> bool {return a.n > b.n})
+	coldsort.sort_by(rows[:], proc(a, b: Row) -> bool {return a.n > b.n})
 	fmt.eprintfln("fallback: %d calls", total)
 	for r in rows {fmt.eprintfln("fallback: %d\t%.2f%%\t%s", r.n, 100 * f64(r.n) / f64(total), r.name)}
 	micro_at_print(0, fallback_vu0_micro_at[:], fallback_vu0_micro)
@@ -106,7 +106,7 @@ micro_at_print :: proc(unit: int, at: []u64, total: u64) {
 	}
 	rows := make([dynamic]Row, context.temp_allocator)
 	for n, i in at {if n != 0 {append(&rows, Row{i * 8, n})}}
-	slice.sort_by(rows[:], proc(a, b: Row) -> bool {return a.n > b.n})
+	coldsort.sort_by(rows[:], proc(a, b: Row) -> bool {return a.n > b.n})
 	for r in rows[:min(len(rows), MICRO_AT_TOP)] {
 		fmt.eprintfln("fallback: %d\t%.2f%%\tvu%d micro from %04x", r.n, 100 * f64(r.n) / f64(total), unit, r.pc)
 	}

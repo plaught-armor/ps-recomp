@@ -9,6 +9,7 @@ package play
 import "core:fmt"
 import "core:path/filepath"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 
 // One list row: the title shown, its system (ps1 or ps2), the first disc's
@@ -100,7 +101,7 @@ library_games :: proc(discs: []Library_Disc, allocator := context.allocator) -> 
 		append(&members, Member{g, n, i})
 	}
 	// Each game's discs in disc order; its serial the first disc's.
-	slice.stable_sort_by(members[:], proc(a, b: Member) -> bool {
+	coldsort.sort_by(members[:], proc(a, b: Member) -> bool {
 		return a.game < b.game || (a.game == b.game && a.disc < b.disc)
 	})
 	at := 0
@@ -117,7 +118,7 @@ library_games :: proc(discs: []Library_Disc, allocator := context.allocator) -> 
 		g.serial = discs[list[0]].info[.Serial]
 		at = end
 	}
-	slice.sort_by(games[:], game_less)
+	coldsort.sort_by(games[:], game_less)
 	// A release whose title is another game's title of its system with a
 	// subtitle ("Breath of Fire IV - Utsurowazaru Mono", the Japanese
 	// release of "Breath of Fire IV") is a regional name: it shows its

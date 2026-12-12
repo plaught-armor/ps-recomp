@@ -19,6 +19,7 @@ package ps2_iop
 import "core:fmt"
 import "core:os"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 import "ps:core"
 import cpu "../cpu"
@@ -233,7 +234,7 @@ mc_side_ready :: proc(port: u32) -> bool {
 	if mc_side[port] == "" || mc_side_made[port] {return false}
 	mc_side_made[port] = true
 	paths, _ := slice.map_keys(mc.card[port], context.temp_allocator)
-	slice.sort(paths)
+	coldsort.sort(paths)
 	mc_root_made[port] = os.make_directory_all(mc_card_path(port, "")) == nil
 	for path in paths {mc_write_host(port, path)}
 	return true
@@ -476,7 +477,7 @@ mc_get_dir :: proc(port, flags, max_entries, table: u32, name: string) -> i32 {
 		for path in mc_card(port) {
 			if mc_parent(path) == dir {append(&names, path[len(dir) + 1:])}
 		}
-		slice.sort(names[:])
+		coldsort.sort(names[:])
 		for n in names {
 			if !mc_glob(pat, n) {continue}
 			path := strings.concatenate({dir, "/", n}, context.temp_allocator)

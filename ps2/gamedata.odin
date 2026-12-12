@@ -7,7 +7,7 @@
 package ps2
 
 import "core:fmt"
-import "core:slice"
+import "ps:core/coldsort"
 
 import "ps:core"
 import kernel "kernel"
@@ -54,7 +54,7 @@ call_rows :: proc(rows: ^[dynamic]string) {
 	}
 	all := make([dynamic]Call, 0, len(gd.calls), context.temp_allocator)
 	for k, n in gd.calls {append(&all, Call{k, n})}
-	slice.sort_by(all[:], proc(a, b: Call) -> bool {
+	coldsort.sort_by(all[:], proc(a, b: Call) -> bool {
 		if a.n != b.n {return a.n > b.n}
 		return a.key[1] < b.key[1] || a.key[1] == b.key[1] && a.key[0] < b.key[0]
 	})

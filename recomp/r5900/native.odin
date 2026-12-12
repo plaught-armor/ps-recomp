@@ -15,7 +15,7 @@
 // lists them.
 package r5900
 
-import "core:slice"
+import "ps:core/coldsort"
 import isa "../../ps2/r5900"
 import "../native"
 import "../vu"
@@ -1899,7 +1899,7 @@ cache_choice :: proc(steps: []Step) -> (c: Cache_Choice) {
 	// set_cached wants the offsets sorted; GPR_SLOT does not keep register
 	// order, so sort the offsets, not the registers.
 	for r, k in regs[:c.n] {c.offs[k] = gpr_off(r)}
-	slice.sort(c.offs[:c.n])
+	coldsort.sort(c.offs[:c.n])
 	return
 }
 
@@ -1976,7 +1976,7 @@ native_func :: proc(a: ^native.Asm, f: ^Func, entries: []u32, cycles: int, slow:
 			append(&pcs, s.target)
 		}
 	}
-	slice.sort(pcs[:])
+	coldsort.sort(pcs[:])
 	fs := make([dynamic]native.Blob_Func, 0, 1 + len(entries), context.temp_allocator)
 	if a.wide {
 		set := cache_choice(steps)

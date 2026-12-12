@@ -15,6 +15,7 @@ package mips
 
 import "core:fmt"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strings"
 
 // Where game code may be: a space's image, and the slot and id its keys
@@ -65,7 +66,7 @@ mod_api :: proc(t: Mod_Api_Target, spaces: []Mod_Api_Space, rows: []Mod_Api_Row)
 		if !c_name(s.name) {return "", "", "", {}, fmt.tprintf("space %s is not a C name", s.name)}
 	}
 	sorted := slice.clone(rows, context.temp_allocator)
-	slice.sort_by(sorted, proc(a, b: Mod_Api_Row) -> bool {
+	coldsort.sort_by(sorted, proc(a, b: Mod_Api_Row) -> bool {
 		if a.space != b.space {return a.space < b.space}
 		if a.entry != b.entry {return a.entry < b.entry}
 		return a.name < b.name

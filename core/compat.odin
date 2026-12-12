@@ -36,6 +36,7 @@ import "core:fmt"
 import "core:hash/xxhash"
 import "core:os"
 import "core:slice"
+import "ps:core/coldsort"
 import "core:strconv"
 import "core:strings"
 
@@ -861,7 +862,7 @@ compat_line :: proc(fatal := "") -> Compat_Line {
 			append(&slots, s)
 		}
 	}
-	slice.sort_by(slots[:], proc(a, b: Entry_Slot) -> bool {
+	coldsort.sort_by(slots[:], proc(a, b: Entry_Slot) -> bool {
 		return a.n > b.n || a.n == b.n && (a.pc1 < b.pc1 || a.pc1 == b.pc1 && a.cpu < b.cpu)
 	})
 	top := make([]Compat_Pc, min(len(slots), COMPAT_TOP), context.temp_allocator)
@@ -877,7 +878,7 @@ compat_line :: proc(fatal := "") -> Compat_Line {
 		l.fallback ||= k.kind == .Iop_Fallback
 		i += 1
 	}
-	slice.sort_by(calls, proc(a, b: Compat_Name) -> bool {
+	coldsort.sort_by(calls, proc(a, b: Compat_Name) -> bool {
 		return a.n > b.n || a.n == b.n && a.name < b.name
 	})
 	l.unimplemented = calls
@@ -913,7 +914,7 @@ compat_stretches :: proc() -> (list: []Compat_Stretch, other: u64) {
 		}
 		append(&out, Compat_Stretch{names[k], r.from, r.last})
 	}
-	slice.sort_by(out[:], proc(a, b: Compat_Stretch) -> bool {
+	coldsort.sort_by(out[:], proc(a, b: Compat_Stretch) -> bool {
 		return a.from < b.from || a.from == b.from && a.kind < b.kind
 	})
 	return out[:], other
