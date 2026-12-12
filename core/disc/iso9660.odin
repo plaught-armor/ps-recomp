@@ -54,6 +54,9 @@ volume_probe :: proc(d: ^Disc) {
 			d.volume = 0
 			return
 		}
+		// A root has no name. A malformed one-byte name other than 0 or 1
+		// would leave root.name in sector, which dies with this call.
+		root.name = ""
 		d.root = root
 		break
 	}
@@ -80,6 +83,7 @@ volume_probe :: proc(d: ^Disc) {
 			continue
 		}
 		root.layer = 1
+		root.name = "" // as layer 0's root
 		d.layer1, d.volume1, d.root1 = start, size, root
 		return
 	}

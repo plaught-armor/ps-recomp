@@ -422,6 +422,30 @@ test_dual_layer :: proc(iso: []u8) {
 	}
 }
 
+// A root record whose one-byte name is a letter, not the 0 a root holds, in
+// both layers' descriptors: the roots come out nameless, not named by a
+// slice of the probe's sector buffer, and still list.
+test_root_name :: proc(iso: []u8) {
+	V :: discimg.VOLUME
+	img := make([]u8, 2 * V * disc.DATA, context.temp_allocator)
+	copy(img, iso)
+	copy(img[V * disc.DATA:], iso)
+	for lba in ([]int{16, V + 16}) {
+		rec := discimg.sector(img, lba)[156:190]
+		check(rec[32] == 1 && rec[33] == 0, "root record name is one 0 byte")
+		rec[33] = 'A'
+	}
+	d, ok := open(write("rootname.iso", img), "root name")
+	if !ok {return}
+	check(d.layer1 == V, "root name: second layer")
+	check(d.root.name == "" && d.root1.name == "", "root name kept")
+	root, rok := disc.list(&d, "\\", context.temp_allocator)
+	check(rok && len(root) == 3, "root name: list")
+	e, found := disc.find(&d, "BIG.BIN", context.temp_allocator, layer = 1)
+	check(found && e.lba == V + 23, "root name: second layer find")
+	disc.close(&d)
+}
+
 // The disc id of an image written as name; "" when id fails.
 @(private = "file")
 id_of :: proc(name: string, img: []u8) -> string {
@@ -593,6 +617,7 @@ main :: proc() {
 	test_read_hook(iso)
 	test_raw_hook(iso, discimg.make_raw(discimg.make_iso(discimg.CNF_PS1), 1), discimg.make_raw(iso, 2), discimg.make_audio(discimg.AUDIO))
 	test_dual_layer(iso)
+	test_root_name(iso)
 	test_corrupt(iso)
 	test_id()
 	test_iop(iso)
