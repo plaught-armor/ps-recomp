@@ -53,6 +53,10 @@ package core
 //             threads the run created, by id and entry
 //   sema      id, init, max, status (live, deleted), count, waiters (0s
 //             once deleted): the EE semaphores the run created, in order
+//   icon      source (ram), system (ps2, ps1), hash, bytes, verts (an
+//             .ico's; 0 for a PS1 icon), shapes (an .ico's; a PS1 icon's
+//             frames), vblank: the icon play kept from the console's RAM
+//             this run (play/harvest.odin)
 //   perf      frames, p50, p95, max (microseconds of host work, pacing left out, of
 //             a presented frame; p50 and p95 to GAMEDATA_PERF_STEP_US),
 //             worst (the frame of max), over_16ms, over_100ms, over_300ms

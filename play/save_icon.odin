@@ -545,37 +545,9 @@ case_model :: proc(aspect: f32, front: []u32, fw, fh: int, spine, body: u32, all
 // sizes do not fit it. Only the first shape: an animated model's other
 // shapes and keys are not played.
 ps2_icon :: proc(ico: []u8, light: Icon_Light, allocator := context.allocator) -> (icon: Save_Icon, ok: bool) {
-	if len(ico) < ICO_HEADER || u32le(ico, 0) != ICO_MAGIC {
-		return
-	}
-	shapes, tex_type, verts := int(u32le(ico, 4)), u32le(ico, 8), int(u32le(ico, 16))
-	if shapes < 1 || shapes > ICO_SHAPES || verts < 3 || verts % 3 != 0 {
-		return
-	}
+	shapes, verts, at := ico_layout(ico) or_return
+	tex_type := u32le(ico, 8)
 	stride := shapes * 8 + 16
-	if verts > (len(ico) - ICO_HEADER) / stride {
-		return
-	}
-	at := ICO_HEADER + verts * stride
-	if len(ico) - at < 20 {
-		return
-	}
-	frames := int(u32le(ico, at + 16))
-	at += 20
-	if frames > (len(ico) - at) / 8 {
-		return
-	}
-	for _ in 0 ..< frames {
-		if len(ico) - at < 8 {
-			return
-		}
-		keys := int(u32le(ico, at + 4))
-		at += 8
-		if keys > (len(ico) - at) / 8 {
-			return
-		}
-		at += keys * 8
-	}
 	tex16 := make([]u16, ICO_TEX * ICO_TEX, context.temp_allocator)
 	if !ico_texture(ico[at:], tex_type, tex16) {
 		return
@@ -604,6 +576,63 @@ ps2_icon :: proc(ico: []u8, light: Icon_Light, allocator := context.allocator) -
 	}
 	model_fit(m)
 	return {kind = .PS2, frames = 1, model = m, step = -1}, true
+}
+
+// An .ico's shape and vertex counts and the offset of its texture, past
+// its vertices and animation. False for a file whose counts or sizes do not
+// fit it.
+@(private)
+ico_layout :: proc(ico: []u8) -> (shapes, verts, tex_at: int, ok: bool) {
+	if len(ico) < ICO_HEADER || u32le(ico, 0) != ICO_MAGIC {
+		return
+	}
+	shapes, verts = int(u32le(ico, 4)), int(u32le(ico, 16))
+	if shapes < 1 || shapes > ICO_SHAPES || verts < 3 || verts % 3 != 0 {
+		return
+	}
+	stride := shapes * 8 + 16
+	if verts > (len(ico) - ICO_HEADER) / stride {
+		return
+	}
+	at := ICO_HEADER + verts * stride
+	if len(ico) - at < 20 {
+		return
+	}
+	frames := int(u32le(ico, at + 16))
+	at += 20
+	if frames > (len(ico) - at) / 8 {
+		return
+	}
+	for _ in 0 ..< frames {
+		if len(ico) - at < 8 {
+			return
+		}
+		keys := int(u32le(ico, at + 4))
+		at += 8
+		if keys > (len(ico) - at) / 8 {
+			return
+		}
+		at += keys * 8
+	}
+	return shapes, verts, at, true
+}
+
+// The length of the .ico that starts ico, which may run on past it: its
+// layout and its texture, raw or packed. 0 when it does not fit ico.
+@(private)
+ico_size :: proc(ico: []u8) -> int {
+	_, _, at, ok := ico_layout(ico)
+	if !ok {
+		return 0
+	}
+	n := ICO_TEX * ICO_TEX * 2
+	if u32le(ico, 8) & 8 != 0 {
+		if len(ico) - at < 4 {
+			return 0
+		}
+		n = 4 + int(u32le(ico, at))
+	}
+	return at + n if n <= len(ico) - at else 0
 }
 
 // Unpack an .ico's texture into tex: 128x128 raw, or with texture type bit
@@ -746,7 +775,7 @@ argb555 :: proc(v: u16) -> u32 {
 @(private = "file")
 u16le :: proc(b: []u8, o: int) -> u16 {return u16(b[o]) | u16(b[o + 1]) << 8}
 
-@(private = "file")
+@(private)
 s16le :: proc(b: []u8, o: int) -> i16 {return i16(u16le(b, o))}
 
 @(private = "file")

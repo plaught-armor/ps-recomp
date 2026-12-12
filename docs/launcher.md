@@ -81,6 +81,11 @@ the background. It never waits for the download.
   disc, a save's title block and icon frames inside a file, as the game
   writes them to the card, smallest file first. A PS1 disc is read
   whole at worst, which takes seconds.
+- **Icons from the game's memory:** while a game with no icon kept
+  plays, its console RAM is read a little each frame for a save icon the
+  game has loaded: a PS2 `.ico`, or a PS1 save's title block and icon
+  frames. The first one found is kept, and the launcher shows it from
+  then on. A game with its own save shows that save's icon first.
 - An icon is kept in `icons/<disc id>/` in the data folder, as a memory
   card keeps a save's icon. A game ps2iodb has no icon for leaves
   `covers/<disc id>.icon.miss`, and a disc with none leaves

@@ -584,10 +584,8 @@ play :: proc(image: string) -> int {
 		// loaded as they are made (midload_vu.odin, midload_learned.odin).
 		vu := midload_init(image, native, capture)
 		ee := learned_on && learning && midlearn_init(dir, learn_records(dir, learned_files(.Ee).records), .Ee, learned_ee != "")
-		if vu || ee {
-			b.vblank = midload_vblank
-			b.quit = midload_quit
-		}
+		if harvest_on(id, true) || vu || ee {b.vblank = run_vblank}
+		if vu || ee {b.quit = midload_quit}
 		// ps2.boot returns only on a failure.
 		ps2.boot(b)
 		return 1
@@ -614,11 +612,31 @@ play :: proc(image: string) -> int {
 	// The PS1 code it records is loaded as it is compiled
 	// (midload_learned.odin).
 	if learned_on && learning && midlearn_init(dir, learn_records(dir, learned_files(.Psx).records), .Psx, learned != "") {
-		b.vblank = midload_vblank
+		b.vblank = run_vblank
 		b.quit = midload_quit
 	}
+	if harvest_on(id, false) {b.vblank = run_vblank}
 	for &c, i in b.cards {
 		c, _ = filepath.join({cards, fmt.tprintf("slot%d.mcd", i + 1)})
 	}
 	return 0 if psx.run(b) else 1
+}
+
+// Whether a run looks for its game's icon in RAM (harvest.odin); not on
+// the web, whose page shows no icons.
+@(private = "file")
+harvest_on :: proc(id: string, ps2: bool) -> bool {
+	when ODIN_OS == .WASI {
+		return false
+	} else {
+		data := core.data_dir(context.temp_allocator) or_return
+		return harvest_init(data, id, ps2)
+	}
+}
+
+// A run's vblank hook: midload's, then the icon harvest's.
+@(private = "file")
+run_vblank :: proc() {
+	midload_vblank()
+	when ODIN_OS != .WASI {harvest_vblank()}
 }

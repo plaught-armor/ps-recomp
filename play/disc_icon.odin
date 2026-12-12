@@ -149,17 +149,11 @@ disc_ps1_icon :: proc(d: ^disc.Disc, files: []Disc_File, data, id: string) -> Co
 			limit := valid - 2 * CARD_FRAME + 1 if last else valid - PS1_TITLE_BYTES + 1
 			for i in 0 ..< max(limit, 0) {
 				b := buf[i:valid]
-				if b[0] != 'S' || b[1] != 'C' || b[2] < 0x11 || b[2] > 0x13 || b[3] < 1 || b[3] > 15 || b[4] < 0x81 || b[4] > 0x83 {
-					continue
-				}
-				size := (1 + int(b[2]) - 0x10) * CARD_FRAME
-				if size > len(b) || !ps1_frame(b) {
+				size := ps1_title_at(b)
+				if size == 0 {
 					continue
 				}
 				title := b[:size]
-				if _, iok := ps1_title_icon(title, context.temp_allocator); !iok {
-					continue
-				}
 				dir, dok := icon_dir_make(data, id)
 				if !dok || !keep_file(dir, ICON_PS1_KEPT, title) {
 					return .Failed
@@ -177,6 +171,24 @@ disc_ps1_icon :: proc(d: ^disc.Disc, files: []Disc_File, data, id: string) -> Co
 		}
 	}
 	return .Missing
+}
+
+// The length of the PS1 save's title and icon frames that start b, as a
+// save's look (ps1_frame) and ps1_title_icon decodes them; 0 when b does not
+// start with them. b must hold at least 2 frames, a title's header.
+@(private)
+ps1_title_at :: proc(b: []u8) -> int {
+	if b[0] != 'S' || b[1] != 'C' || b[2] < 0x11 || b[2] > 0x13 || b[3] < 1 || b[3] > 15 || b[4] < 0x81 || b[4] > 0x83 {
+		return 0
+	}
+	size := (1 + int(b[2]) - 0x10) * CARD_FRAME
+	if size > len(b) || !ps1_frame(b) {
+		return 0
+	}
+	if _, ok := ps1_title_icon(b[:size], context.temp_allocator); !ok {
+		return 0
+	}
+	return size
 }
 
 // Whether a title frame looks as a save's does, not as other bytes that

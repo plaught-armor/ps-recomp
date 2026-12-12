@@ -130,6 +130,7 @@ test_icon_db :: proc() {
 		tex := ico[20 + 3 * 24 + 20:]
 		check(name, u16(s16(tex, 0)) == 0x8000 | 31 << 10 && u16(s16(tex, 2 * 128 * 127)) == 0x8000 | 31, fmt.tprintf("texture rows bottom up: %4x %4x", u16(s16(tex, 0)), u16(s16(tex, 2 * 128 * 127))))
 		test_disc_icon(ico)
+		test_harvest(ico)
 	}
 	_, iok = play.icon_db_ico(transmute([]u8)string("v 0 0 0 1 1 1\nv 0 0 0 1 1 1\nv 0 0 0 1 1 1\nvn 0 0 1\nvn 0 0 1\nvn 0 0 1\nvt 0 0\nvt 0 0\nvt 0 0\nf 1/1/1 3/3/3 2/2/2\n"), pic, context.temp_allocator)
 	check(name, !iok, "ico: corners out of order")
@@ -197,6 +198,52 @@ test_disc_icon :: proc(ico: []u8) {
 	missing, _ := filepath.join({tmp, "no_such.iso"}, context.temp_allocator)
 	got := play.disc_icon_get(data, missing, "SLUS-90007", "ps2")
 	check(name, got == .Failed, fmt.tprint("no disc:", got))
+}
+
+// Icons from RAM: a PS2 .ico that starts a word, read on past the bytes a
+// step looks at, and not one whose normals are not unit length; a PS1 title
+// frame, not one whose palette is one colour. Each kept icon is the game's
+// icon, and a game with one kept looks no more.
+@(private = "file")
+test_harvest :: proc(ico: []u8) {
+	name := "icons from RAM"
+	data, _ := filepath.join({tmp, "harvest_data"}, context.temp_allocator)
+	decoy := make([]u8, len(ico), context.temp_allocator)
+	copy(decoy, ico)
+	for v in 0 ..< 3 {
+		for k in 0 ..< 6 {decoy[20 + v * 24 + 8 + k] = 0} // no normal
+	}
+	ram := make([]u8, 256 * 1024, context.temp_allocator)
+	copy(ram[0x100:], decoy)
+	copy(ram[64 * 1024 - 8:], ico)
+	check(name, play.harvest_init(data, "SLUS-90011", true), "PS2: looks")
+	kept := play.harvest_step(ram)
+	discs := [?]play.Library_Disc{{id = "SLUS-90011"}}
+	icon := play.kept_icon(data, {system = "ps2", discs = {0}}, discs[:], context.temp_allocator)
+	kept_path, _ := filepath.join({play.icon_dir(data, "SLUS-90011"), play.ICON_KEPT}, context.temp_allocator)
+	body, _ := os.read_entire_file(kept_path, context.temp_allocator)
+	check(name, kept && icon.kind == .PS2 && string(body) == string(ico), fmt.tprint("PS2:", kept, icon.kind, len(body)))
+	check(name, !play.harvest_step(ram) && !play.harvest_init(data, "SLUS-90011", true), "PS2: kept, looks no more")
+	clear := make([]u8, 256 * 1024, context.temp_allocator)
+	copy(clear[0x100:], decoy)
+	check(name, play.harvest_init(data, "SLUS-90012", true), "PS2 decoy: looks")
+	for _ in 0 ..< 8 {
+		if play.harvest_step(clear) {break}
+	}
+	check(name, !play.icon_kept(data, "SLUS-90012"), "PS2 decoy: no icon kept")
+	title := make([]u8, 3 * 128, context.temp_allocator)
+	copy(title, "SC\x12\x01\x82\x60")
+	for c in 0 ..< 16 {title[0x60 + 2 * c] = u8(c)}
+	flat := make([]u8, 3 * 128, context.temp_allocator)
+	copy(flat, title[:0x60])
+	ps1 := make([]u8, 64 * 1024, context.temp_allocator)
+	copy(ps1[100:], flat)
+	copy(ps1[16 * 1024 - 50:], title)
+	check(name, play.harvest_init(data, "SLUS-90013", false), "PS1: looks")
+	kept = play.harvest_step(ps1)
+	discs[0].id = "SLUS-90013"
+	icon = play.kept_icon(data, {system = "ps1", discs = {0}}, discs[:], context.temp_allocator)
+	check(name, kept && icon.kind == .PS1 && icon.frames == 2, fmt.tprint("PS1:", kept, icon.kind, icon.frames))
 }
 
 // Cover art. Names: the file name without its extension and " (Disc N)"
