@@ -104,15 +104,21 @@ Cover_Want :: enum u8 {
 	Disc,
 }
 
-// The fetch thread and its work: games' ids, systems, plain cover names
-// (cover_name), serials, disc image paths and wants, heap allocated, freed when the thread is
-// joined. index holds each system's dat and listings (0 PS1, 1 PS2) once a
-// game needs them, the thread's own, freed when it ends. got counts covers
-// and icons kept so far, busy is set while the thread runs, stop asks it to
-// end after its current fetch.
+// The fetch threads (a fetch waits on the network, not the CPU: several
+// at once fill a cold start's grid several times faster).
+COVER_THREADS :: 6
+
+// The fetch threads and their work: games' ids, systems, plain cover names
+// (cover_name), serials, disc image paths and wants, heap allocated, freed
+// when the threads are joined, the selected game's first. Each thread takes
+// the next game (next) and does its wants in turn. index holds each
+// system's dat and listings (0 PS1, 1 PS2) once a game needs them, shared
+// by the threads, freed by the last to end. got counts covers and icons
+// kept so far, live the threads still running, stop asks each to end after
+// its current fetch, offline is set once a fetch finds no curl.
 @(private = "file")
 Cover_Worker :: struct {
-	thread:  ^thread.Thread,
+	threads: [COVER_THREADS]^thread.Thread,
 	dir:     string,
 	ids:     []string,
 	systems: []string,
@@ -121,16 +127,21 @@ Cover_Worker :: struct {
 	paths:   []string,
 	wants:   []bit_set[Cover_Want],
 	index:   [2]Cover_Index,
+	next:    int,
 	got:     int,
-	busy:    bool,
+	live:    int,
 	stop:    bool,
+	offline: bool,
 }
 
 // One system's look-up files: its Redump dat, its Named_Boxarts listing (a
 // name a line) and, for PS2, ps2iodb's listing (a folder a line), nil until
 // a game needs them; fresh when fetched this start, so not fetched again.
+// lock is held while a thread reads, fetches or looks in them, so each is
+// fetched once however many threads need it.
 @(private = "file")
 Cover_Index :: struct {
+	lock:  sync.Mutex,
 	files: [Cover_File][]u8,
 	fresh: [Cover_File]bool,
 }
@@ -359,10 +370,11 @@ cover_id :: proc(g: Game, discs: []Library_Disc) -> string {
 // nor a miss record, unless the last fetch is still running: from the
 // network only when covers are on, from each game's own disc always. No
 // icon is fetched for a game whose icons (game_icon's, by games) say it has
-// its own save.
-covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global: core.Settings, icons: []Save_Icon = nil) {
-	if worker.thread != nil {
-		if sync.atomic_load(&worker.busy) {
+// its own save. The games from first on are fetched first, then the ones
+// before it: the selected game's screen fills first.
+covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global: core.Settings, icons: []Save_Icon = nil, first := 0) {
+	if worker.threads[0] != nil {
+		if covers_busy() {
 			return
 		}
 		covers_wait()
@@ -378,7 +390,9 @@ covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global:
 		mark, err := os.read_entire_file(cover_path(data, id, ext), context.temp_allocator)
 		return err == nil && string(mark) == MISS_MARK
 	}
-	for g, i in games {
+	for k in 0 ..< len(games) {
+		i := (clamp(first, 0, len(games) - 1) + k) % len(games)
+		g := games[i]
 		id := cover_id(g, discs)
 		want: bit_set[Cover_Want]
 		if on && !cover_kept(data, id) && !missed(data, id, ".miss") {
@@ -419,8 +433,13 @@ covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global:
 	}
 	worker.dir, worker.ids, worker.systems, worker.names, worker.serials, worker.paths, worker.wants = dir, ids[:], systems[:], names[:], serials[:], paths[:], wants[:]
 	sync.atomic_store(&worker.stop, false)
-	sync.atomic_store(&worker.busy, true)
-	worker.thread = thread.create_and_start_with_data(&worker, cover_work)
+	sync.atomic_store(&worker.offline, false)
+	sync.atomic_store(&worker.next, 0)
+	n := min(COVER_THREADS, len(ids))
+	sync.atomic_store(&worker.live, n)
+	for t in 0 ..< n {
+		worker.threads[t] = thread.create_and_start_with_data(&worker, cover_work)
+	}
 }
 
 // Whether the "Download covers" setting (all discs' settings, or the
@@ -431,31 +450,37 @@ covers_on :: proc(global: core.Settings) -> bool {
 	return value[.Covers] != "0"
 }
 
-// Whether the fetch thread is running.
+// Whether a fetch thread is running.
 covers_busy :: proc() -> bool {
-	return sync.atomic_load(&worker.busy)
+	return sync.atomic_load(&worker.live) > 0
 }
 
-// How many covers the fetch thread has kept since the program started.
+// How many covers the fetch threads have kept since the program started.
 covers_got :: proc() -> int {
 	return sync.atomic_load(&worker.got)
 }
 
-// Ask the fetch thread to end after its current fetch, without waiting.
+// Ask the fetch threads to end after their current fetches, without
+// waiting.
 covers_stop :: proc() {
 	sync.atomic_store(&worker.stop, true)
 }
 
-// Wait for the fetch thread to end and free its work.
+// Wait for the fetch threads to end and free their work.
 covers_wait :: proc() {
-	if worker.thread == nil {
+	if worker.threads[0] == nil {
 		return
 	}
-	thread.destroy(worker.thread)
+	for &t in worker.threads {
+		if t != nil {
+			thread.destroy(t)
+			t = nil
+		}
+	}
 	free_strings(worker.ids, worker.systems, worker.names, worker.serials, worker.paths)
 	delete(worker.wants)
 	delete(worker.dir)
-	worker.thread, worker.dir = nil, ""
+	worker.dir = ""
 	worker.ids, worker.systems, worker.names, worker.serials, worker.paths, worker.wants = nil, nil, nil, nil, nil, nil
 }
 
@@ -469,21 +494,26 @@ free_strings :: proc(lists: ..[]string) {
 	}
 }
 
-// The fetch thread: each game's cover, then its icon from ps2iodb, then,
-// when that found none, its icon from its disc, in turn. With no curl, the
-// discs are still read.
+// A fetch thread: the next game's cover, then its icon from ps2iodb, then,
+// when that found none, its icon from its disc, in turn, until no game is
+// left. With no curl, the discs are still read. The last thread to end
+// frees the index.
 @(private = "file")
 cover_work :: proc(p: rawptr) {
 	w := (^Cover_Worker)(p)
-	defer sync.atomic_store(&w.busy, false)
-	defer for &x in w.index {
-		for b in x.files {
-			delete(b)
+	defer if sync.atomic_sub(&w.live, 1) == 1 {
+		for &x in w.index {
+			for b in x.files {
+				delete(b)
+			}
+			x = {}
 		}
-		x = {}
 	}
-	offline := false
-	games: for _, i in w.ids {
+	games: for {
+		i := sync.atomic_add(&w.next, 1)
+		if i >= len(w.ids) {
+			break
+		}
 		for want in w.wants[i] {
 			if sync.atomic_load(&w.stop) {
 				break games
@@ -491,7 +521,7 @@ cover_work :: proc(p: rawptr) {
 			got: Cover_Got
 			switch want {
 			case .Cover, .Icon:
-				if offline {
+				if sync.atomic_load(&w.offline) {
 					continue
 				}
 				got = cover_get(w, i) if want == .Cover else icon_get(w, i)
@@ -503,8 +533,9 @@ cover_work :: proc(p: rawptr) {
 			}
 			free_all(context.temp_allocator)
 			if got == .No_Tool {
-				fmt.eprintln("play: no curl to fetch cover art with")
-				offline = true
+				if _, swapped := sync.atomic_compare_exchange_strong(&w.offline, false, true); swapped {
+					fmt.eprintln("play: no curl to fetch cover art with")
+				}
 			}
 			if got == .Got {
 				sync.atomic_add(&w.got, 1)
@@ -649,11 +680,13 @@ cover_index_pick :: proc(work: ^Cover_Worker, id, system, plain, serial: string)
 
 // What find finds for name and serial in the system's look-up file, read
 // from the kept file, fetched when there is none or the kept one has no
-// match (once a start); "" when the file has none. The answer is in the
-// work's index.
+// match (once a start); "" when the file has none. The index is the
+// threads' own, so the answer is a copy in the temp allocator.
 @(private = "file")
 cover_index_find :: proc(work: ^Cover_Worker, system: string, file: Cover_File, name, serial: string, find: proc(body, name, serial: string) -> string) -> string {
 	x := &work.index[1 if system == "ps2" else 0]
+	sync.mutex_lock(&x.lock)
+	defer sync.mutex_unlock(&x.lock)
 	if x.files[file] == nil {
 		x.files[file] = cover_index_read(work.dir, system, file)
 	}
@@ -666,7 +699,7 @@ cover_index_find :: proc(work: ^Cover_Worker, system: string, file: Cover_File, 
 			found = find(string(x.files[file]), name, serial)
 		}
 	}
-	return found
+	return strings.clone(found, context.temp_allocator)
 }
 
 // <dir>/<repo>.dat or <repo>.names for system, or <dir>/ps2iodb.names.

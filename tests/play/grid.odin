@@ -245,6 +245,15 @@ test_save_icon :: proc() {
 	for c in ([?][2]int{{0, 0}, {1, 0}, {2, 1}, {299, 149}, {300, 0}, {301, 0}}) {
 		check(name, play.icon_spin(u64(c[0])) == c[1], fmt.tprint("spin at vblank", c[0], play.icon_spin(u64(c[0]))))
 	}
+	// A case swings to CASE_ROCK steps each way and back, never further.
+	for c in ([?][2]int{{0, 0}, {75, play.CASE_ROCK}, {150, 0}, {225, -play.CASE_ROCK}, {300, 0}}) {
+		check(name, play.case_rock(u64(c[0])) == c[1], fmt.tprint("case swing at vblank", c[0], play.case_rock(u64(c[0]))))
+	}
+	widest := 0
+	for v in 0 ..< 300 {
+		widest = max(widest, abs(play.case_rock(u64(v))))
+	}
+	check(name, widest == play.CASE_ROCK, fmt.tprint("case swing widest:", widest))
 
 	// On disc, under a data directory of the test's own.
 	data, _ := filepath.join({tmp, "icon_data"}, context.temp_allocator)

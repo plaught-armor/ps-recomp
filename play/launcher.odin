@@ -208,7 +208,7 @@ launcher_reload :: proc(l: ^Launcher, path: string) -> bool {
 		if gpath, gok := core.settings_global_path(context.temp_allocator); gok {
 			global = core.settings_load(gpath, context.temp_allocator)
 		}
-		covers_start(data, l.games, l.discs[:], global, l.icons)
+		covers_start(data, l.games, l.discs[:], global, l.icons, l.game)
 		l.cover_seen = covers_got()
 	}
 	l.game = clamp(l.game, 0, max(len(l.games) - 1, 0))
@@ -1074,7 +1074,11 @@ draw_block :: proc(l: ^Launcher, px: []u32, i, x, y: int) {
 	}
 	if i < len(l.icons) && l.icons[i].model != nil {
 		icon := &l.icons[i]
-		icon_draw(icon, b, icon_spin(l.vblank) if i == l.game else 0, icon_frame(icon^, l.vblank), virtual.arena_allocator(&l.icon_arena))
+		step := 0
+		if i == l.game {
+			step = case_rock(l.vblank) if icon.kind == .Case else icon_spin(l.vblank)
+		}
+		icon_draw(icon, b, step, icon_frame(icon^, l.vblank), virtual.arena_allocator(&l.icon_arena))
 		blit(px, lo, icon.px, b, b, x, y, b, b)
 	} else {
 		w, spine := b, Color.Spine_PS1

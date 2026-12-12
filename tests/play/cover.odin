@@ -5,18 +5,20 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "ps:core"
 import "ps:play"
 import "ps:tests/discimg"
 
-// The fetches the fake fetcher was asked for.
+// The fetches the fake fetcher was asked for, counted atomically: the
+// fetch threads ask at once.
 fetches: int
 
 // A fetcher with no network: a file:// URL, its %XX undone, is copied to
 // out when it is there and missing when not; a name with "Fail" in it
 // fails.
 fake_fetch :: proc(url, out: string) -> play.Cover_Got {
-	fetches += 1
+	sync.atomic_add(&fetches, 1)
 	if !strings.has_prefix(url, "file://") {
 		return .Failed
 	}

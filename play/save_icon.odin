@@ -387,6 +387,17 @@ icon_spin :: proc(vblank: u64) -> int {
 	return int(vblank / SPIN_VBLANKS % SPIN_STEPS)
 }
 
+// How far a selected case swings each way, in spin steps: 60 degrees, so
+// its back (no picture on it) never shows.
+CASE_ROCK :: SPIN_STEPS / 6
+
+// The spin step a selected case shows vblank PAL vblanks in: a swing to
+// CASE_ROCK steps each way and back, one a turn of icon_spin's.
+case_rock :: proc(vblank: u64) -> int {
+	a := f32(icon_spin(vblank)) * 2 * math.PI / SPIN_STEPS
+	return int(math.round(f32(CASE_ROCK) * math.sin(a)))
+}
+
 // A grid item's model, kept to draw it again at another size, spin step or
 // frame: its triangles' vertices (3 a triangle), its texture (frames
 // pictures of tw x th, one above another, ARGB, alpha 0 a hole) and its

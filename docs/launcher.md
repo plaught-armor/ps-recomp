@@ -16,7 +16,7 @@ Run `play-bin` with no disc to open it:
   on a grey gradient, five to a row, sorted by title. The selected item
   glows. The title is the image's file name without its tags, such as
   `(USA)` or `(Disc 1)`. A name that is all tags shows the serial.
-- **Each item** is a 3D object that turns while it is selected: the icon
+- **Each item** is a 3D object that moves while it is selected: the icon
   of the game's first save on its memory cards, else an [icon from the
   game's memory](#cover-art), else a PS2 game's [downloaded
   icon](#cover-art), else an [icon from the game's disc](#cover-art),
@@ -24,7 +24,9 @@ Run `play-bin` with no disc to open it:
   A PS2 icon is lit by its save's own lights. A PS1 icon is a flat card
   that animates at the console's pace. A case has the game's cover art on
   its front, or its title when there is no cover: upright with a blue
-  spine for PS2, square with a grey spine for PS1.
+  spine for PS2, square with a grey spine for PS1. An icon turns a full
+  turn every 6 s; a case swings 60 degrees each way, so its blank back
+  never shows.
   A save state's picture is never a game's picture.
 - **Discs of a set** are one item, with the disc count in its corner:
   files whose names differ only in their tags, one with `(Disc N)`. Disc 1
@@ -42,7 +44,8 @@ Run `play-bin` with no disc to open it:
 
 The launcher downloads each game's box front from
 [libretro-thumbnails](https://github.com/libretro-thumbnails), once, in
-the background. It never waits for the download.
+the background, six games at a time, the selected game first. It never
+waits for the download.
 
 - **This sends your game titles to GitHub.** Each request asks
   `raw.githubusercontent.com` for a file named after the disc image's
