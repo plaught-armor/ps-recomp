@@ -80,8 +80,11 @@ button_xy :: proc(l: ^play.Launcher, a: play.Action) -> (x, y: int, ok: bool) {
 // action), a drag scrolls the grid with the finger and snaps to a row,
 // within the grid's rows, and selects nothing. On the settings screen a tap
 // selects a row and a tap on it, or on its < or >, changes the setting. The
-// footer's buttons fit the width at either scale, meet so a finger finds
-// one, and each does its action.
+// footer's buttons fit the width at either scale for every input device,
+// meet so a finger finds one, and each does its action. Their labels are
+// the last input device's (key caps, a controller's own buttons by its
+// kind, words alone for the mouse), switched by input, not by a controller
+// connected.
 test_launcher_pointer :: proc() {
 	name :: "launcher_pointer"
 	data, _ := filepath.join({tmp, "pointer_data"}, context.temp_allocator)
@@ -225,6 +228,8 @@ test_launcher_pointer :: proc() {
 	for s in 1 ..= 2 {
 		for screen in play.Screen {
 			for g in ([2]int{0, GAMES - 1}) {
+				for dev in play.Input_Device {
+				l.device, l.pad = dev, .PlayStation if s == 2 else .Xbox
 				play.launcher_resize(&l, s * W, s * H)
 				l.screen = .List
 				play.launcher_select_row(&l, g)
@@ -238,10 +243,12 @@ test_launcher_pointer :: proc() {
 						fits &&= b[i - 1].hit_x + b[i - 1].hit_w == b[i].hit_x && b[i - 1].box_x + b[i - 1].box_w < b[i].box_x
 					}
 				}
-				check(name, fits, fmt.tprintf("scale %d %v game %d: %d buttons fit and meet", s, screen, g, n))
+				check(name, fits, fmt.tprintf("scale %d %v game %d %v: %d buttons fit and meet", s, screen, g, dev, n))
+				}
 			}
 		}
 	}
+	l.device = .Keys
 	play.launcher_resize(&l, W, H)
 	l.screen = .List
 	play.launcher_select_row(&l, GAMES - 1)
@@ -264,4 +271,75 @@ test_launcher_pointer :: proc() {
 	bx, by, _ = button_xy(&l, .Back)
 	_ = play.launcher_step(&l, click(&l, bx, by)[1])
 	check(name, l.screen == .List, "Back's button goes back")
+
+	// The labels by input device, a game of one disc that is there: on the
+	// list, then on the settings screen.
+	play.launcher_select_row(&l, 0)
+	Labels :: struct {
+		device: play.Input_Device,
+		pad:    play.Pad_Kind,
+		list:   [5]string,
+		set:    [6]string,
+	}
+	cases := [?]Labels {
+			{.Keys, .Xbox, {"PgUp", "PgDn", "Enter", "Tab", "X"}, {"PgUp", "PgDn", "Del", "Tab", "", "Esc"}},
+			{.Mouse, .Xbox, {}, {}},
+			{.Pad, .Xbox, {"LT", "RT", "A", "X", "Y"}, {"LT", "RT", "Y", "X", "Menu", "B"}},
+			{.Pad, .PlayStation, {"L2", "R2", "", "", ""}, {"L2", "R2", "", "", "Options", ""}},
+			{.Pad, .Nintendo, {"ZL", "ZR", "A", "X", "Y"}, {"ZL", "ZR", "Y", "X", "+", "B"}},
+	}
+	for &c in cases {
+		l.device, l.pad = c.device, c.pad
+		for screen in play.Screen {
+			l.screen = screen
+			b, n := play.launcher_buttons(&l)
+			want := c.list[:] if screen == .List else c.set[:]
+			same := n == len(want)
+			for k in 0 ..< min(n, len(want)) {
+				// The mouse's buttons are words alone; the others' marks a
+				// face button's round mark, or a cap or pill as wide as its
+				// text needs, a word kept or dropped for room.
+				face := c.device == .Pad && b[k].pad <= .Y
+				same &&= b[k].mark == want[k] && (c.device != .Mouse || b[k].word != "")
+				same &&= b[k].mark_w == l.layout.line_small if face else (b[k].mark_w == 0) == (want[k] == "")
+			}
+			check(name, same, fmt.tprintf("%v %v %v labels: %d buttons", c.device, c.pad, screen, n))
+			play.launcher_draw(&l, px)
+		}
+	}
+	l.screen = .List
+
+	// The device switches on input: a key, a controller's button or its
+	// stick past the dead zone, the mouse, a finger; not a controller
+	// connected, nor a stick at rest.
+	key: sdl.Event
+	key.key = {type = .KEYDOWN}
+	button: sdl.Event
+	button.cbutton = {type = .CONTROLLERBUTTONDOWN, which = 77, button = u8(sdl.GameControllerButton.A)}
+	added: sdl.Event
+	added.cdevice = {type = .CONTROLLERDEVICEADDED, which = 0}
+	still, moved: sdl.Event
+	still.caxis = {type = .CONTROLLERAXISMOTION, which = 77, axis = u8(sdl.GameControllerAxis.LEFTX), value = 900}
+	moved.caxis = {type = .CONTROLLERAXISMOTION, which = 77, axis = u8(sdl.GameControllerAxis.LEFTX), value = -30000}
+	l.device, l.pad = .Keys, .Nintendo
+	play.launcher_input_event(&l, added)
+	play.launcher_input_event(&l, still)
+	check(name, l.device == .Keys && l.pad == .Nintendo, "a controller connected, or its stick at rest, is not input")
+	play.launcher_input_event(&l, button)
+	check(name, l.device == .Pad && l.pad == .Xbox, fmt.tprint("a controller's button, of no kind SDL knows: an Xbox's:", l.device, l.pad))
+	play.launcher_input_event(&l, mouse(.MOUSEMOTION, 10, 10))
+	check(name, l.device == .Mouse, "the mouse")
+	play.launcher_input_event(&l, moved)
+	check(name, l.device == .Pad, "a stick past the dead zone")
+	play.launcher_input_event(&l, finger(.FINGERDOWN, 10, 10))
+	check(name, l.device == .Mouse, "a finger")
+	play.launcher_input_event(&l, key)
+	check(name, l.device == .Keys, "a key")
+	kinds := [?]struct {
+		t:    sdl.GameControllerType,
+		kind: play.Pad_Kind,
+	}{{.PS3, .PlayStation}, {.PS4, .PlayStation}, {.PS5, .PlayStation}, {.NINTENDO_SWITCH_PRO, .Nintendo}, {.XBOXONE, .Xbox}, {.XBOX360, .Xbox}, {.UNKNOWN, .Xbox}, {.VIRTUAL, .Xbox}}
+	for k in kinds {
+		check(name, play.pad_kind(k.t) == k.kind, fmt.tprint("controller type", k.t))
+	}
 }

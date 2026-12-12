@@ -36,9 +36,12 @@ Run `play-bin` with no disc to open it:
   `God Hand (Japan)`.
 - **A moved or deleted image** shows as missing, in red. You can take it
   off the list; its saves are kept.
-- **The selected game's title** is at the top right, with its disc's
-  serial and its result from [the compatibility check](compat.md) under it.
-  The top left shows how many games the library has.
+- **The selected game's title** is at the top right in yellow, on up to
+  two lines, with its disc's serial and its result from [the
+  compatibility check](compat.md) under it. The top left shows "Library"
+  and how many PS2 and PS1 games it has. The text is set in Fira Sans
+  Medium ([SIL Open Font License](../play/sans_OFL.txt)), ASCII only: any
+  other character shows as `?`.
 
 ## Cover art
 
@@ -155,7 +158,21 @@ same into a folder you name. The folder must be missing or empty.
 
 The hints along the bottom of each screen are the buttons. A button shows
 only where its action applies: the disc buttons for a set, export for a
-disc that is there, remove for one that is missing. A click or tap acts
+disc that is there, remove for one that is missing. Each hint shows the
+button for the device you last used, and switches when another one sends
+input (plugging in a controller is not enough):
+
+- **Keyboard:** the key, such as `Enter`, `Tab` or `Esc`.
+- **Mouse or touch:** the action's name alone, as a button.
+- **Controller:** its own face buttons. A PlayStation controller shows
+  cross, circle, square and triangle with L1/R1/L2/R2 and Options; a
+  Nintendo Switch Pro controller shows A/B/X/Y as printed on it, with
+  L/R/ZL/ZR and +; any other controller shows Xbox buttons (A/B/X/Y,
+  LB/RB/LT/RT, Menu). The table's controller column names the Xbox
+  buttons.
+
+A window too narrow for every hint drops the action names from the left,
+keeping the buttons. A click or tap acts
 when it is let go over what it pressed. A tap that moves more than a line
 scrolls instead and selects nothing; on release the grid settles on the
 nearer row. Only the first finger down counts.

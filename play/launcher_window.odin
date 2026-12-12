@@ -176,6 +176,7 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		return .None
 	}
 	core.input_event(e) // controller hotplug
+	launcher_input_event(l, e)
 	ww, wh: i32
 	sdl.GetWindowSize(w.win, &ww, &wh)
 	if p, ok := launcher_pointer_event(e, int(ww), int(wh), w.w, w.h); ok {
@@ -306,6 +307,44 @@ release :: proc(w: ^Window, a: Action) {
 	if a != .None && w.held == a {
 		w.held = .None
 	}
+}
+
+// The device that sent SDL event e, as l's input device for the footer's
+// labels (launcher_footer.odin): a key pressed, a controller's button
+// pressed or its stick or trigger past the dead zone (the controller's kind
+// with it), the mouse or a finger. A controller connected sends no input.
+launcher_input_event :: proc(l: ^Launcher, e: sdl.Event) {
+	#partial switch e.type {
+	case .KEYDOWN:
+		l.device = .Keys
+	case .CONTROLLERBUTTONDOWN:
+		l.device, l.pad = .Pad, pad_kind_of(e.cbutton.which)
+	case .CONTROLLERAXISMOTION:
+		if abs(int(e.caxis.value)) > STICK_DEADZONE {
+			l.device, l.pad = .Pad, pad_kind_of(e.caxis.which)
+		}
+	case .MOUSEMOTION, .MOUSEBUTTONDOWN, .MOUSEWHEEL, .FINGERDOWN, .FINGERMOTION:
+		l.device = .Mouse
+	}
+}
+
+// Whose face buttons controller which has; an Xbox's when SDL cannot say.
+@(private = "file")
+pad_kind_of :: proc(which: sdl.JoystickID) -> Pad_Kind {
+	pad := sdl.GameControllerFromInstanceID(which)
+	return pad_kind(sdl.GameControllerGetType(pad) if pad != nil else .UNKNOWN)
+}
+
+// A controller type's face buttons: PlayStation's for SDL's PS3 to PS5,
+// Nintendo's for a Switch Pro controller, else Xbox's.
+pad_kind :: proc(t: sdl.GameControllerType) -> Pad_Kind {
+	#partial switch t {
+	case .PS3, .PS4, .PS5:
+		return .PlayStation
+	case .NINTENDO_SWITCH_PRO:
+		return .Nintendo
+	}
+	return .Xbox
 }
 
 // SDL event e as a launcher pointer event (launcher_pointer.odin), at a

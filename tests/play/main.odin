@@ -2500,25 +2500,33 @@ test_launcher :: proc() {
 	check(name, play.launcher_block_at(&l, lo.grid_x, yb) == 0 && play.launcher_block_at(&l, lo.grid_x, ya) == 1 && play.launcher_block_at(&l, lo.grid_x + lo.block, yb) == -1 && play.launcher_block_at(&l, lo.grid_x + lo.pitch, yb) == -1 && play.launcher_block_at(&l, 0, yb) == -1 && play.launcher_row_at(&l, lo.margin, lo.list_y) == -1, "block at a point")
 	check(name, play.launcher_block_at(&l, lo.grid_x, lo.list_y) == -1 && play.launcher_block_at(&l, lo.grid_x + lo.block / 2, ya - 2) == -1, "a heading row holds no block")
 
-	// A title with runes outside ASCII: each such rune one blank cell, the
-	// ASCII after it at its rune's cell, in the header's title line at the
-	// top right, and the cell past the last rune blank.
-	TITLE :: "é中Z-x"
-	l.games[l.game].title = TITLE
-	play.launcher_draw(&l, px)
-	runes := utf8.rune_count_in_string(TITLE)
-	cell := core.FONT_GLYPH * lo.scale
-	bad := glyph_cells(px, W, W - lo.margin - runes * cell, lo.margin, lo.scale, TITLE)
-	check(name, bad == "", fmt.tprint("header title:", bad))
+	// A title with runes outside ASCII, each drawn as '?': in yellow in the
+	// header's first line, ending at the right margin, as wide as its text.
+	{
+		l.games[l.game].title = "é中Z-x"
+		play.launcher_draw(&l, px)
+		x0, x1, y0, y1 := W, -1, H, -1
+		for y in 0 ..< lo.list_y {
+			for x in 0 ..< W {
+				if px[y * W + x] == LAUNCHER_TEXT {
+					x0, x1, y0, y1 = min(x0, x), max(x1, x), min(y0, y), max(y1, y)
+				}
+			}
+		}
+		right, wide := lo.margin + lo.wide_w, play.sans_width("??Z-x", lo.em)
+		check(name, x1 < right && x1 >= right - 4 * lo.scale && x1 - x0 < wide && x1 - x0 >= wide * 3 / 4 && y0 >= lo.margin && y1 < lo.margin + lo.line_big, fmt.tprint("header title:", x0, x1, y0, y1, wide))
+	}
 	// A long title: 2 lines cut at a space, a word too long for its line cut
-	// where the line ends, a space just past the line ending a full one.
+	// where the line ends, a space just past the line ending a full one; a
+	// line cut with "...".
 	for c in ([?]struct {
-			title, first, rest: string,
-			cols:               int,
-		}{{"Baldur's Gate Dark Alliance 2", "Baldur's Gate", "Dark Alliance 2", 14}, {"ABCDEFGH", "ABCD", "EFGH", 4}, {"abcd efg", "abcd", "efg", 4}, {" Short ", "Short", "", 9}}) {
-		first, rest := play.title_lines(c.title, c.cols)
+			title, first, rest, fits: string,
+		}{{"Baldur's Gate Dark Alliance 2", "Baldur's Gate", "Dark Alliance 2", "Baldur's Gate"}, {"ABCDEFGH", "ABCD", "EFGH", "ABCD"}, {"abcd efg", "abcd", "efg", "abcd"}, {"Short", "Short", "", "Short x"}}) {
+		first, rest := play.sans_break(c.title, lo.em, play.sans_width(c.fits, lo.em))
 		check(name, first == c.first && rest == c.rest, fmt.tprintf("title lines of %q: %q %q", c.title, first, rest))
 	}
+	fitted := play.sans_fit("Baldur's Gate", lo.em, play.sans_width("Baldur's...", lo.em) + 1)
+	check(name, fitted == "Baldur's..." && play.sans_fit("Baldur's", lo.em, play.sans_width("Baldur's", lo.em)) == "Baldur's", fmt.tprint("a line cut:", fitted))
 
 	// Export: Y exports on the list and clears on the settings screen; the
 	// disc goes to <root>/<title as a file name>, then to "<name> 2".

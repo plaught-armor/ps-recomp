@@ -105,13 +105,18 @@ GLOBAL_CHOICES := [?]Setting_Choice {
 Layout :: struct {
 	w, h:        int,
 	scale:       int,
-	line:        int, // a text line's height
+	line:        int, // a text line's height in the pixel font (settings, toasts)
+	em:          int, // the header's big text, in sans (sans.odin): pixels an em
+	em_small:    int, // its small text, the headings' and the footer's
+	line_big:    int, // their lines' heights
+	line_small:  int,
 	margin:      int,
 	list_y:      int, // the grid's top, and the first settings row's
 	wide_w:      int, // the grid's and the settings rows' width, from margin
 	rows:        int, // settings rows that fit
 	set_pitch:   int, // from one settings row's top to the next's: two lines, for a finger
-	footer_y:    int,
+	footer_y:    int, // the footer's buttons' top
+	footer_h:    int, // and their height
 	block:       int, // a grid item's side
 	pitch:       int, // from one grid cell's left to the next's: wide_w split GRID_COLS ways
 	row_pitch:   int, // from one grid row's top to the next's
@@ -135,9 +140,10 @@ Grid_Row :: struct {
 GRID_COLS :: 5
 
 // A grid item's side at scale 1. The items fill their cells as in the PS2
-// memory card browser, an item taking at most 9/10 of its cell's width.
+// memory card browser, an item taking at most 9/10 of its cell's width;
+// at 480x360 a heading and 3 rows of them fit the grid.
 @(private = "file")
-BLOCK :: 80
+BLOCK :: 78
 
 // The settings screen's label column, in characters.
 LABEL_W :: 16
@@ -179,6 +185,10 @@ Launcher :: struct {
 	press:      Target,
 	touch:      Maybe(Touch),
 	scroll:     int, // pixels, under row_pitch
+	// The input device that last sent input, and the last controller's
+	// kind: the footer's labels (launcher_footer.odin).
+	device:     Input_Device,
+	pad:        Pad_Kind,
 	toast_buf:  [256]u8,
 	layout:     Layout,
 	// The library's strings; the selected disc's settings.
@@ -386,6 +396,10 @@ launcher_pick :: proc(l: ^Launcher, i: int) -> bool {
 // The picture size each integer scale is a multiple of; the window is never
 // made smaller.
 LAYOUT_W :: 480
+
+// The header's big and small text at scale 1, pixels an em.
+TITLE_EM :: 14
+TEXT_EM :: 11
 LAYOUT_H :: 360
 
 // Set the picture size the launcher draws.
@@ -395,23 +409,28 @@ launcher_resize :: proc(l: ^Launcher, w, h: int) {
 	lo.w, lo.h, lo.scale = w, h, s
 	lo.line = (core.FONT_GLYPH + 2) * s
 	lo.margin = 8 * s
-	// The header: the selected game's title on 2 lines and its details line
-	// under them, then a line's space.
-	lo.list_y = lo.margin + 4 * lo.line
+	lo.em, lo.em_small = TITLE_EM * s, TEXT_EM * s
+	_, lo.line_big = sans_line(lo.em)
+	_, lo.line_small = sans_line(lo.em_small)
+	// The header: the selected game's title on 2 big lines and its details
+	// line under them, then a little space.
+	lo.list_y = lo.margin + 2 * lo.line_big + lo.line_small + 2 * s
 	lo.wide_w = max(w - 2 * lo.margin, 0)
-	lo.footer_y = h - lo.margin - lo.line
+	lo.footer_h = lo.line_small + 4 * s
+	lo.footer_y = h - lo.margin - lo.footer_h
+	bottom := lo.footer_y - 2 * s
 	lo.set_pitch = 2 * lo.line
-	lo.rows = max((lo.footer_y - lo.line - lo.list_y) / lo.set_pitch, 1)
+	lo.rows = max((bottom - lo.list_y) / lo.set_pitch, 1)
 	lo.cols = GRID_COLS
 	lo.pitch = max(lo.wide_w / GRID_COLS, 1)
+	lo.grid_h = max(bottom - lo.list_y, 0)
+	lo.head = lo.line_small + 2 * s
 	// Items fill their cells, rows close together, as the PS2 browser's.
 	lo.block = max(min(BLOCK * s, lo.pitch * 9 / 10), 1)
 	gap := min(lo.pitch - lo.block, lo.block / 8)
 	lo.row_pitch = lo.block + gap
 	lo.grid_x = lo.margin + (lo.pitch - lo.block) / 2
-	lo.grid_rows = max((lo.footer_y - lo.line - lo.list_y + gap) / lo.row_pitch, 1)
-	lo.grid_h = max(lo.footer_y - lo.line - lo.list_y, 0)
-	lo.head = 2 * lo.line
+	lo.grid_rows = max((lo.grid_h + gap) / lo.row_pitch, 1)
 	if lo.block != l.layout.block {
 		// Each icon is drawn again at the new size, each case made again.
 		free_all(virtual.arena_allocator(&l.icon_arena))
@@ -1015,11 +1034,6 @@ Color :: enum u32 {
 	Spine_PS2 = 0x1e3c9c, // PS2 blue
 }
 
-// The header's left lines, in characters: "Library: 999 games". The
-// selected title takes the width right of them.
-@(private = "file")
-LIBRARY_W :: 18
-
 // How much white the selected item's glow adds at its centre, of 255; an
 // item under the pointer's, and one pressed.
 @(private = "file")
@@ -1038,7 +1052,7 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 	m, s, line := lo.margin, lo.scale, lo.line
 	if len(l.discs) == 0 {
 		gradient(px, lo.w, lo.h)
-		label(px, lo, m, lo.list_y, "The library is empty: drop a disc image here.", .White, lo.wide_w / (core.FONT_GLYPH * s), s)
+		_ = shadow_text(px, lo, m, lo.list_y, sans_fit("The library is empty: drop a disc image here.", lo.em, lo.wide_w), lo.em, u32(Color.White))
 	} else {
 		d := l.discs[l.sel]
 		switch l.screen {
@@ -1131,7 +1145,6 @@ draw_grid :: proc(l: ^Launcher, px: []u32) {
 			glow(px, lo, cx, cy, lo.block * 3 / 4)
 		}
 	}
-	step := core.FONT_GLYPH * lo.scale
 	for r in l.top ..< len(l.grid) {
 		y, shown := row_shown(l, r)
 		if !shown {
@@ -1139,11 +1152,9 @@ draw_grid :: proc(l: ^Launcher, px: []u32) {
 		}
 		g := l.grid[r]
 		if g.count == 0 {
-			name := system_heading(g.system)
-			ty := y + (lo.head - step) / 2
-			text(px, lo, lo.margin, ty, name, .Text, lo.wide_w / max(step, 1))
-			rx := lo.margin + (len(name) + 1) * step
-			fill(px, lo.w, rx, ty + step / 2, max(lo.margin + lo.wide_w - rx, 0), lo.scale, .Dim)
+			ty := y + (lo.head - lo.line_small) / 2
+			rx := lo.margin + shadow_text(px, lo, lo.margin, ty, system_heading(g.system), lo.em_small, u32(Color.Text)) + lo.em_small / 2
+			fill(px, lo.w, rx, ty + lo.line_small / 2, max(lo.margin + lo.wide_w - rx, 0), lo.scale, .Dim)
 			continue
 		}
 		for k in 0 ..< g.count {
@@ -1183,50 +1194,37 @@ back_tint :: proc(back: Icon_Back) -> u32 {
 	return out
 }
 
-// The footer's buttons (launcher_buttons), each its label on a box: lighter
-// under the mouse, lighter again pressed.
-@(private = "file")
-draw_buttons :: proc(l: ^Launcher, px: []u32) {
-	lo := l.layout
-	hover := launcher_hover(l)
-	b, n := launcher_buttons(l)
-	for i in 0 ..< n {
-		at := Target{kind = .Button, action = b[i].action}
-		c := Color.Button
-		if l.press == at {
-			c = .Press
-		} else if hover == at {
-			c = .Select
-		}
-		fill(px, lo.w, b[i].box_x, b[i].box_y, b[i].box_w, b[i].box_h, c)
-		pad := (b[i].box_h - core.FONT_GLYPH * lo.scale - lo.scale) / 2
-		label(px, lo, b[i].box_x + pad, b[i].box_y + pad, b[i].label, .White, len(b[i].label), lo.scale)
-	}
-}
-
 // The selected settings row's < or >: yellow under the mouse or pressed.
 @(private = "file")
 arrow_color :: proc(l: ^Launcher, hover: Target, kind: Target_Kind) -> Color {
 	return .Title if hover.kind == kind || l.press.kind == kind else .Text
 }
 
-// The header, as the PS2 browser's: the library and its games by system
-// top left in white; game g's title top right in yellow on up to 2 lines,
-// and under it one smaller line of disc d's serial, its place in the set,
-// its compat result, and "missing" for a missing disc, in red.
+// The header, as the PS2 browser's, in sans: top left the library's glyph,
+// "Library" and its games by system in white; top right game g's title in
+// yellow on up to 2 lines, and under it one smaller line of disc d's
+// serial, its place in the set, its compat result, and "missing" for a
+// missing disc, in red.
 @(private = "file")
 draw_header :: proc(l: ^Launcher, px: []u32, g: Game, d: Library_Disc) {
 	lo := l.layout
-	m, s, line := lo.margin, lo.scale, lo.line
-	small := max(s * 2 / 3, 1)
-	label(px, lo, m, m, fmt.tprintf("Library: %d game%s", len(l.games), "" if len(l.games) == 1 else "s"), .White, LIBRARY_W, s)
-	label(px, lo, m, m + line, systems_line(l.games), .White, LIBRARY_W * s / small, small)
-	cols := max(lo.wide_w / (core.FONT_GLYPH * s) - LIBRARY_W - 1, 1)
-	first, rest := title_lines(g.title, cols)
-	label_right(px, lo, m, first, .Title, s, cols)
-	if rest != "" {
-		label_right(px, lo, m + line, rest, .Title, s, cols)
+	m, s := lo.margin, lo.scale
+	side := lo.line_big + lo.line_small
+	library_glyph(px, lo, m, m, side)
+	tx := m + side + 4 * s
+	left := shadow_text(px, lo, tx, m, "Library", lo.em, u32(Color.White))
+	left = max(left, shadow_text(px, lo, tx, m + lo.line_big, systems_line(l.games), lo.em_small, u32(Color.White)))
+	right := m + lo.wide_w
+	tw := max(right - (tx + left + 2 * lo.em_small), 1)
+	first, rest := sans_break(strings.trim_space(g.title), lo.em, tw)
+	y := m
+	for t in ([2]string{first, sans_fit(rest, lo.em, tw)}) {
+		if t != "" {
+			_ = shadow_text(px, lo, right - sans_width(t, lo.em), y, t, lo.em, u32(Color.Title))
+			y += lo.line_big
+		}
 	}
+	y = max(y, m + lo.line_big)
 	parts: [4]string
 	n := 0
 	parts[n], n = d.info[.Serial] if d.info[.Serial] != "" else d.id, n + 1
@@ -1237,7 +1235,26 @@ draw_header :: proc(l: ^Launcher, px: []u32, g: Game, d: Library_Disc) {
 	if d.missing {
 		parts[n], n = "missing", n + 1
 	}
-	label_right(px, lo, m + line * (2 if rest != "" else 1), strings.join(parts[:n], "  ", context.temp_allocator), .Missing if d.missing else .White, small)
+	details := sans_fit(strings.join(parts[:n], "  ", context.temp_allocator), lo.em_small, tw)
+	_ = shadow_text(px, lo, right - sans_width(details, lo.em_small), y, details, lo.em_small, u32(Color.Missing if d.missing else Color.White))
+}
+
+// The library's glyph, a side by side square at (x, y): three cases
+// standing on a shelf, PS2 blue and PS1 grey.
+@(private = "file")
+library_glyph :: proc(px: []u32, lo: Layout, x, y, side: int) {
+	s := lo.scale
+	w := max((side - 4 * s) / 4, s)
+	shelf := max(side / 10, s)
+	for k in 0 ..< 3 {
+		h := side - shelf - (side / 8 if k == 1 else 0)
+		cx := x + s + k * (w + w / 3 + s)
+		fill(px, lo.w, cx + s, y + side - shelf - h + s, w, h, .Shadow)
+		fill(px, lo.w, cx, y + side - shelf - h, w, h, .Spine_PS1 if k == 1 else .Spine_PS2)
+		// A label band across each spine.
+		fill(px, lo.w, cx, y + side - shelf - h + h / 5, w, max(h / 8, s), .White)
+	}
+	fill(px, lo.w, x, y + side - shelf, side, shelf, .White)
 }
 
 // The library's games counted by system, as "21 PS1, 12 PS2", the systems
@@ -1265,23 +1282,6 @@ systems_line :: proc(games: []Game) -> string {
 		parts[k] = fmt.tprintf("%d %s", counts[k], strings.to_upper(names[k], context.temp_allocator))
 	}
 	return strings.join(parts[:n], ", ", context.temp_allocator)
-}
-
-// title as 2 lines of at most cols characters, the first cut at its last
-// space that fits (where the line ends without one), the second what is
-// left: label cuts it where its line ends.
-title_lines :: proc(title: string, cols: int) -> (first, rest: string) {
-	t := strings.trim_space(title)
-	if utf8.rune_count_in_string(t) <= cols {
-		return t, ""
-	}
-	// The rune past the line counts: a space there ends a full line.
-	cut := strings.last_index_byte(t[:rune_offset(t, cols + 1)], ' ')
-	if cut <= 0 {
-		cut = rune_offset(t, cols)
-		return t[:cut], strings.trim_left(t[cut:], " ")
-	}
-	return t[:cut], strings.trim_left(t[cut + 1:], " ")
 }
 
 // Fill px, a picture w by h, with the list's background: Light at the top
@@ -1527,7 +1527,6 @@ label_right :: proc(px: []u32, lo: Layout, y: int, str: string, c: Color, k: int
 }
 
 // Fill the rectangle (x, y, w, h) of a picture stride pixels wide, clipped.
-@(private = "file")
 fill :: proc(px: []u32, stride, x, y, w, h: int, c: Color) {
 	rows := len(px) / stride
 	for ry in max(y, 0) ..< min(y + h, rows) {

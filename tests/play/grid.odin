@@ -434,8 +434,10 @@ test_launcher_grid :: proc() {
 	// a few pixels higher: the view shows the case's top.
 	fw, fh := play.case_front(1, b)
 	cx, cy := x2 + b / 2, y2 + b / 2
-	card, spine := px[(cy + fh / 2 - 10) * W + cx + fw / 2 - 10], px[cy * W + cx - fw / 2 + 3]
-	check(name, l.icons[2].kind == .Case && card == 0x24262c && spine == 0xb0b2ba, fmt.tprintf("a PS1 case: %v %6x %6x", l.icons[2].kind, card, spine))
+	// The card in the front's lower right, round its title's lines.
+	card := has_color(px, W, cx, cy + fh / 2 - 14, fw / 2 - 4, 8, 0x24262c)
+	spine := px[cy * W + cx - fw / 2 + 3]
+	check(name, l.icons[2].kind == .Case && card && spine == 0xb0b2ba, fmt.tprintf("a PS1 case: %v %v %6x", l.icons[2].kind, card, spine))
 	l.games[3].system = "ps2"
 	play.icon_forget(&l.icons[3])
 	play.launcher_draw(&l, px)
