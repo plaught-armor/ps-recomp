@@ -1814,7 +1814,10 @@ tri_span_plain_run :: proc($PERSP: bool, $F: Plot_Flags, $TP: u32, $EXACT: bool,
 	door, walk := m.door, depth_walk.now
 	door_pix, walk_pix := raw_data(t.door), raw_data(t.walk)
 	for x := sp.x; x <= sp.x_end; x += 1 {
-		tu, tv: i32
+		// Texel coordinates exist only in textured rows (PERSP and LINEAR are).
+		when TEXTURED {
+			tu, tv: i32
+		}
 		when LINEAR {
 			tu = clamp(i32(sp.u.q), u_lo, u_hi)
 			tv = clamp(i32(sp.v.q), v_lo, v_hi)
@@ -1830,13 +1833,13 @@ tri_span_plain_run :: proc($PERSP: bool, $F: Plot_Flags, $TP: u32, $EXACT: bool,
 			// plus a half, rounded down: (2 n + d) / 2 d rounded down, one
 			// division a coordinate.
 			if sp.pd > 0 {
-				d2 := sp.pd * 2
+				den := sp.pd * 2
 				nu, nv := sp.pu * 2 + sp.pd, sp.pv * 2 + sp.pd
-				qu, qv := nu / d2, nv / d2
-				if nu % d2 < 0 {
+				qu, qv := nu / den, nv / den
+				if nu % den < 0 {
 					qu -= 1
 				}
-				if nv % d2 < 0 {
+				if nv % den < 0 {
 					qv -= 1
 				}
 				tu = i32(clamp(qu, i64(u_lo), i64(u_hi)))
