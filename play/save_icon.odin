@@ -31,6 +31,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "ps:core"
+import "ps:core/coldsort"
 
 // A PS1 icon's side, in pixels.
 ICON_PS1 :: 16
@@ -208,7 +209,7 @@ ps2_card_icon :: proc(dir: string, allocator := context.allocator) -> (icon: Sav
 		return
 	}
 	defer os.file_info_slice_delete(infos, context.allocator)
-	slice.sort_by(infos, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
+	coldsort.sort_by(infos, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
 	for info in infos[:min(len(infos), PS2_SAVES)] {
 		if info.type != .Directory {
 			continue
