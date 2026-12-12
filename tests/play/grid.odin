@@ -75,7 +75,7 @@ ps2_ico :: proc(tex_type: u32, tex: []u8) -> []u8 {
 		v: [STRIDE]u8
 		endian.put_i16(v[0:], .Little, xy[0])
 		endian.put_i16(v[2:], .Little, xy[1])
-		v[STRIDE - 1] = 0x80
+		v[STRIDE - 4], v[STRIDE - 3], v[STRIDE - 2], v[STRIDE - 1] = 0xff, 0xff, 0xff, 0x80
 		append(&b, ..v[:])
 	}
 	for w in ([?]u32{1, 0, 0, 0, 1}) { 	// the animation header: 1 frame
@@ -163,7 +163,7 @@ test_save_icon :: proc() {
 		{"literals and a run", ps2_ico(0x0f, rle(0xfffe, GREEN_555, BLUE_555, 0x3ffe, RED_555)), GREEN},
 	}
 	for c in icos {
-		got, ok := play.ps2_icon(c.ico, context.temp_allocator)
+		got, ok := play.ps2_icon(c.ico, play.ICON_LIGHT_FLAT, context.temp_allocator)
 		n := play.ICON_PS2
 		check(name, ok && got.kind == .PS2 && len(got.px) == n * n && got.px[5 * n + 5] == c.want && got.px[(n - 5) * n + n - 5] == 0, fmt.tprintf("ps2 icon, %s: %v %v %8x", c.what, ok, got.kind, got.px[5 * n + 5] if len(got.px) == n * n else 0))
 	}
@@ -174,8 +174,59 @@ test_save_icon :: proc() {
 			what: string,
 			ico:  []u8,
 		}{{"cut", good[:len(good) - 1]}, {"4 vertices", four}, {"a texture short a texel", ps2_ico(0x0f, rle(0x3fff, RED_555))}, {"not an icon", raw[:64]}}) {
-		_, ok := play.ps2_icon(c.ico, context.temp_allocator)
+		_, ok := play.ps2_icon(c.ico, play.ICON_LIGHT_FLAT, context.temp_allocator)
 		check(name, !ok, fmt.tprintf("ps2 icon, %s, draws", c.what))
+	}
+
+	// icon.sys's light: corner colours, directions made unit length, a
+	// colour that is not a number taken as 0; the shade a normal gets.
+	put_f :: proc(b: []u8, o: int, v: f32) {endian.put_u32(b[o:], .Little, transmute(u32)v)}
+	lsys := make([]u8, 964, context.temp_allocator)
+	copy(lsys, "PS2D")
+	for c, i in ([4][3]i32{{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 300}}) {
+		for v, k in c {
+			endian.put_u32(lsys[0x10 + 16 * i + 4 * k:], .Little, u32(v))
+		}
+	}
+	put_f(lsys, 0x50 + 8, -2) // light 0 shines along -z
+	put_f(lsys, 0x80, 0.5)
+	put_f(lsys, 0x80 + 4, 0.25)
+	put_f(lsys, 0x80 + 8, transmute(f32)u32(0x7fc00000))
+	for k in 0 ..< 3 {
+		put_f(lsys, 0xb0 + 4 * k, 0.1)
+	}
+	light := play.icon_sys_light(lsys)
+	check(name, light.bg == {RED, GREEN, BLUE, 0xffffffff} && light.dir[0] == {0, 0, -1} && light.dir[1] == {} && light.col[0] == {0.5, 0.25, 0} && light.ambient == {0.1, 0.1, 0.1}, fmt.tprint("icon.sys light:", light))
+	check(name, play.icon_sys_light(lsys[:963]) == play.ICON_LIGHT_FLAT, "a cut icon.sys lights flat")
+	near :: proc(a, b: [3]f32) -> bool {return abs(a.x - b.x) < 1e-5 && abs(a.y - b.y) < 1e-5 && abs(a.z - b.z) < 1e-5}
+	bright := light
+	bright.ambient = {0.9, 0.9, 0.9}
+	for c in ([?]struct {
+			light:   play.Icon_Light,
+			n, want: [3]f32,
+		}{{light, {0, 0, -1}, {0.6, 0.35, 0.1}}, {light, {0, 0, 1}, {0.1, 0.1, 0.1}}, {light, {0, -0.6, -0.8}, {0.5, 0.3, 0.1}}, {bright, {0, 0, -1}, {1, 1, 0.9}}}) {
+		got := play.icon_shade(c.light, c.n)
+		check(name, near(got, c.want), fmt.tprint("shade of", c.n, got))
+	}
+
+	// Lit: the background's corners, the texel at half light; the spin a
+	// step a 2 vblanks, 150 a turn; a half turn shows the triangle mirrored
+	// left to right, and a turn back to the front draws the same picture.
+	half := play.Icon_Light{bg = light.bg, ambient = {0.5, 0.5, 0.5}}
+	n := play.ICON_PS2
+	shaded, sok := play.ps2_icon(ps2_ico(0x07, raw), half, context.temp_allocator)
+	check(name, sok && shaded.step == 0, "a lit icon")
+	if sok {
+		check(name, shaded.px[0] == RED && shaded.px[n - 1] == GREEN && shaded.px[n * n - 1] == 0xffffffff && shaded.px[5 * n + 5] == 0xff800000, fmt.tprintf("lit: %8x %8x %8x %8x", shaded.px[0], shaded.px[n - 1], shaded.px[n * n - 1], shaded.px[5 * n + 5]))
+		front := slice.clone(shaded.px, context.temp_allocator)
+		check(name, shaded.px[(n - 20) * n + 8] == 0xff800000 && shaded.px[(n - 20) * n + n - 9] != 0xff800000, "the front: the lower left half")
+		play.icon_turn(&shaded, play.SPIN_STEPS / 2)
+		check(name, shaded.step == play.SPIN_STEPS / 2 && shaded.px[(n - 20) * n + 8] != 0xff800000 && shaded.px[(n - 20) * n + n - 9] == 0xff800000, fmt.tprintf("a half turn: %8x %8x", shaded.px[(n - 20) * n + 8], shaded.px[(n - 20) * n + n - 9]))
+		play.icon_turn(&shaded, 0)
+		check(name, slice.equal(front, shaded.px), "back to the front")
+	}
+	for c in ([?][2]int{{0, 0}, {1, 0}, {2, 1}, {299, 149}, {300, 0}, {301, 0}}) {
+		check(name, play.icon_spin(u64(c[0])) == c[1], fmt.tprint("spin at vblank", c[0], play.icon_spin(u64(c[0]))))
 	}
 
 	// On disc, under a data directory of the test's own.
@@ -313,6 +364,21 @@ test_launcher_grid :: proc() {
 	l.screen = .List
 	l.icons[0], l.icons[1] = {}, {}
 	check(name, play.launcher_next_frame(&l) == -1, "nothing animates")
+	// A PS2 icon turns only while selected, the window woken each spin step;
+	// unselected, it faces front again.
+	tex := make([]u8, 128 * 128 * 2, context.temp_allocator)
+	spun, _ := play.ps2_icon(ps2_ico(0x07, tex), play.ICON_LIGHT_FLAT, context.temp_allocator)
+	l.icons[1] = spun
+	check(name, play.launcher_next_frame(&l) == -1, "an unselected PS2 icon is still")
+	play.launcher_select_row(&l, 1)
+	l.vblank = 3
+	check(name, play.launcher_next_frame(&l) == 1, fmt.tprint("the selected PS2 icon's next step:", play.launcher_next_frame(&l)))
+	play.launcher_draw(&l, px)
+	check(name, l.icons[1].step == 1, fmt.tprint("turned to", l.icons[1].step))
+	play.launcher_select_row(&l, 0)
+	play.launcher_draw(&l, px)
+	check(name, l.icons[1].step == 0 && play.launcher_next_frame(&l) == -1, fmt.tprint("faces front again:", l.icons[1].step))
+	l.icons[1] = {}
 
 	// The set's badge, in its block's bottom right corner; none on game 10.
 	play.launcher_draw(&l, px)

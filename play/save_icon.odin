@@ -17,11 +17,16 @@
 // count; each vertex shapes x 4 s16 position, 4 s16 normal, 2 s16 uv in
 // 1/4096, 4 u8 colour), its animation (5 words, then per frame its shape,
 // key count and keys of 2 words each), then a 128x128 RGB555 texture,
-// run-length packed when the texture type has bit 3. The launcher draws the
-// first shape front on, textured, without lighting.
+// run-length packed when the texture type has bit 3. icon.sys also gives
+// the icon its light: the background's corner colours at +0x10 (4 x 4 s32),
+// 3 light directions at +0x50 and colours at +0x80 (3 x 4 f32 each), the
+// ambient at +0xb0 (4 f32). The launcher draws the first shape lit, front on;
+// the selected block's icon turns about its y axis, as in the PS2 browser.
 package play
 
 import "core:fmt"
+import "core:math"
+import "core:math/linalg"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -56,6 +61,14 @@ ICON_SYS_LIST :: 0x104
 @(private = "file")
 ICON_NAME :: 64
 @(private = "file")
+SYS_BG :: 0x10
+@(private = "file")
+SYS_LIGHT_DIR :: 0x50
+@(private = "file")
+SYS_LIGHT_COL :: 0x80
+@(private = "file")
+SYS_AMBIENT :: 0xb0
+@(private = "file")
 ICO_MAGIC :: 0x00010000
 @(private = "file")
 ICO_HEADER :: 20
@@ -75,12 +88,15 @@ Icon_Kind :: enum u8 {
 }
 
 // A decoded icon: ARGB pixels, alpha 0 where clear. PS1: frames images of
-// ICON_PS1 x ICON_PS1, one after another; PS2: one ICON_PS2 x ICON_PS2;
-// Thumb: one ICON_THUMB_W x ICON_THUMB_H, opaque.
+// ICON_PS1 x ICON_PS1, one after another; PS2: one ICON_PS2 x ICON_PS2,
+// its model at spin step step; Thumb: one ICON_THUMB_W x ICON_THUMB_H,
+// opaque.
 Save_Icon :: struct {
 	kind:   Icon_Kind,
 	frames: int,
 	px:     []u32,
+	model:  ^Icon_Model, // PS2 only
+	step:   int,
 }
 
 // The icon of game g's first save, looking at each of its discs' cards in
@@ -126,7 +142,7 @@ thumb_icon :: proc(thumb: []u8, allocator := context.allocator) -> Save_Icon {
 			px[ty * ICON_THUMB_W + tx] = 0xff000000 | u32(sum[0] / k) << 16 | u32(sum[1] / k) << 8 | u32(sum[2] / k)
 		}
 	}
-	return {.Thumb, 1, px}
+	return {kind = .Thumb, frames = 1, px = px}
 }
 
 // The icon of game g's first save on its discs' cards, None without one.
@@ -214,7 +230,7 @@ ps1_icon :: proc(card: []u8, allocator := context.allocator) -> (icon: Save_Icon
 				out[2 * i + 1] = clut[img[i] >> 4]
 			}
 		}
-		return {.PS1, frames, px}, true, bad
+		return {kind = .PS1, frames = frames, px = px}, true, bad
 	}
 	return {}, false, bad
 }
@@ -251,7 +267,7 @@ ps2_card_icon :: proc(dir: string, allocator := context.allocator) -> (icon: Sav
 			continue
 		}
 		defer delete(ico)
-		if icon, ok = ps2_icon(ico, allocator); ok {
+		if icon, ok = ps2_icon(ico, icon_sys_light(sys), allocator); ok {
 			return
 		}
 		fmt.eprintln("launcher: not a PS2 icon, no icon from it:", ico_path)
@@ -280,9 +296,104 @@ icon_sys_list :: proc(sys: []u8) -> (name: string, ok: bool) {
 	return name, true
 }
 
-// A PS2 .ico's first shape drawn front on, textured, into ICON_PS2 square.
-// False for a file whose counts or sizes do not fit it.
-ps2_icon :: proc(ico: []u8, allocator := context.allocator) -> (icon: Save_Icon, ok: bool) {
+// An icon.sys's light for its icon (ps2savetools; sceMcIconSys): the
+// background's four corner colours, three directional lights and the
+// ambient. A light lights a vertex by the dot of its normal with the light's
+// direction, both in the model's space (y down, the viewer on -z).
+Icon_Light :: struct {
+	bg:      [4]u32, // ARGB, upper left, upper right, lower left, lower right
+	dir:     [3][3]f32, // unit length, or 0 for none
+	col:     [3][3]f32,
+	ambient: [3]f32,
+}
+
+// No icon.sys light: a clear background, the model at its own colours.
+ICON_LIGHT_FLAT :: Icon_Light {
+	ambient = {1, 1, 1},
+}
+
+// The light an icon.sys gives its icons; ICON_LIGHT_FLAT for a file that is
+// not an icon.sys. A value that is not a finite number counts as 0.
+icon_sys_light :: proc(sys: []u8) -> Icon_Light {
+	if len(sys) != ICON_SYS_BYTES || string(sys[:4]) != "PS2D" {
+		return ICON_LIGHT_FLAT
+	}
+	f :: proc(b: []u8, o: int) -> f32 {
+		v := transmute(f32)u32le(b, o)
+		return v if v == v && abs(v) <= 1e6 else 0
+	}
+	light: Icon_Light
+	for c in 0 ..< 4 {
+		o := SYS_BG + c * 16
+		rgb: [3]u32
+		for k in 0 ..< 3 {
+			rgb[k] = u32(clamp(i32(u32le(sys, o + 4 * k)), 0, 255))
+		}
+		light.bg[c] = 0xff000000 | rgb[0] << 16 | rgb[1] << 8 | rgb[2]
+	}
+	for i in 0 ..< 3 {
+		d: [3]f32
+		for k in 0 ..< 3 {
+			d[k] = f(sys, SYS_LIGHT_DIR + i * 16 + 4 * k)
+			light.col[i][k] = f(sys, SYS_LIGHT_COL + i * 16 + 4 * k)
+		}
+		if n := linalg.length(d); n > 1e-6 {
+			light.dir[i] = d / n
+		}
+	}
+	for k in 0 ..< 3 {
+		light.ambient[k] = f(sys, SYS_AMBIENT + 4 * k)
+	}
+	return light
+}
+
+// The light on a vertex of normal n (unit length): the ambient plus each
+// light's colour by how squarely it meets n, each channel at most 1.
+icon_shade :: proc(light: Icon_Light, n: [3]f32) -> [3]f32 {
+	c := light.ambient
+	for i in 0 ..< 3 {
+		c += max(linalg.dot(n, light.dir[i]), 0) * light.col[i]
+	}
+	return linalg.clamp(c, 0, 1)
+}
+
+// A PS2 icon's spin: a step every SPIN_VBLANKS PAL vblanks, SPIN_STEPS steps
+// a turn (a turn per 6 s).
+SPIN_VBLANKS :: 2
+SPIN_STEPS :: 150
+
+// The spin step a selected PS2 icon shows vblank PAL vblanks in.
+icon_spin :: proc(vblank: u64) -> int {
+	return int(vblank / SPIN_VBLANKS % SPIN_STEPS)
+}
+
+// A PS2 icon's model, kept to draw it again at another spin step: its first
+// shape's vertices (3 a triangle), its texture and its light, and the fit
+// that keeps every step inside ICON_PS2 square.
+Icon_Model :: struct {
+	pos:   [][3]f32, // model units
+	nrm:   [][3]f32, // unit length
+	uv:    [][2]f32, // texels
+	col:   [][3]f32, // 0..1
+	tex:   []u16, // ICO_TEX x ICO_TEX RGB555
+	light: Icon_Light,
+	k, oy: f32, // pixels a model unit; the picture's y of y = 0
+}
+
+// Draw a PS2 icon at spin step (0 front on) into its px, unless px holds
+// that step already.
+icon_turn :: proc(icon: ^Save_Icon, step: int) {
+	if icon.kind != .PS2 || icon.model == nil || icon.step == step {
+		return
+	}
+	ico_draw(icon.model^, step, icon.px)
+	icon.step = step
+}
+
+// A PS2 .ico's first shape under light, drawn front on into ICON_PS2
+// square. False for a file whose counts or sizes do not fit it. Only the
+// first shape: an animated model's other shapes and keys are not played.
+ps2_icon :: proc(ico: []u8, light: Icon_Light, allocator := context.allocator) -> (icon: Save_Icon, ok: bool) {
 	if len(ico) < ICO_HEADER || u32le(ico, 0) != ICO_MAGIC {
 		return
 	}
@@ -314,14 +425,38 @@ ps2_icon :: proc(ico: []u8, allocator := context.allocator) -> (icon: Save_Icon,
 		}
 		at += keys * 8
 	}
-	tex := make([]u16, ICO_TEX * ICO_TEX, context.allocator)
-	defer delete(tex)
+	tex := make([]u16, ICO_TEX * ICO_TEX, allocator)
 	if !ico_texture(ico[at:], tex_type, tex) {
+		delete(tex, allocator)
 		return
 	}
-	px := make([]u32, ICON_PS2 * ICON_PS2, allocator)
-	ico_draw(ico[ICO_HEADER:], verts, stride, shapes * 8 + 8, tex, px)
-	return {.PS2, 1, px}, true
+	m := new(Icon_Model, allocator)
+	m.tex, m.light = tex, light
+	m.pos = make([][3]f32, verts, allocator)
+	m.nrm = make([][3]f32, verts, allocator)
+	m.uv = make([][2]f32, verts, allocator)
+	m.col = make([][3]f32, verts, allocator)
+	r, lo_y, hi_y := f32(0), f32(1e9), f32(-1e9)
+	for i in 0 ..< verts {
+		v := ico[ICO_HEADER + i * stride:][:stride]
+		p := [3]f32{f32(s16le(v, 0)), f32(s16le(v, 2)), f32(s16le(v, 4))}
+		n := [3]f32{f32(s16le(v, shapes * 8)), f32(s16le(v, shapes * 8 + 2)), f32(s16le(v, shapes * 8 + 4))}
+		if l := linalg.length(n); l > 1e-6 {
+			n /= l
+		}
+		m.pos[i], m.nrm[i] = p, n
+		m.uv[i] = {f32(s16le(v, shapes * 8 + 8)), f32(s16le(v, shapes * 8 + 10))} * ICO_TEX / 4096
+		c := v[shapes * 8 + 12:]
+		m.col[i] = {f32(c[0]), f32(c[1]), f32(c[2])} / 255
+		// The farthest from the spin's axis, so every step fits.
+		r = max(r, linalg.length(p.xz))
+		lo_y, hi_y = min(lo_y, p.y), max(hi_y, p.y)
+	}
+	m.k = f32(ICON_PS2 - 2) / max(2 * r, hi_y - lo_y, 1)
+	m.oy = (f32(ICON_PS2) - (hi_y - lo_y) * m.k) / 2 - lo_y * m.k
+	icon = {.PS2, 1, make([]u32, ICON_PS2 * ICON_PS2, allocator), m, -1}
+	icon_turn(&icon, 0)
+	return icon, true
 }
 
 // Unpack an .ico's texture into tex: 128x128 raw, or with texture type bit
@@ -377,40 +512,52 @@ ico_texture :: proc(b: []u8, tex_type: u32, tex: []u16) -> bool {
 	return out == len(tex)
 }
 
-// Draw verts vertices (stride bytes each, uv at uv_at) front on into px,
-// fitted to it, nearer z drawn over farther.
+// Draw model m turned step steps about its y axis into px, over its light's
+// background (corner colours blended across the square): each vertex
+// shaded by its turned normal, the shade and vertex colour blended across
+// each triangle and laid on its texel, nearer z drawn over farther.
 @(private = "file")
-ico_draw :: proc(v: []u8, verts, stride, uv_at: int, tex: []u16, px: []u32) {
-	lo_x, lo_y, hi_x, hi_y := f32(1e9), f32(1e9), f32(-1e9), f32(-1e9)
-	for i in 0 ..< verts {
-		x, y := f32(s16le(v, i * stride)), f32(s16le(v, i * stride + 2))
-		lo_x, hi_x = min(lo_x, x), max(hi_x, x)
-		lo_y, hi_y = min(lo_y, y), max(hi_y, y)
+ico_draw :: proc(m: Icon_Model, step: int, px: []u32) {
+	N :: ICON_PS2
+	bg := m.light.bg
+	for y in 0 ..< N {
+		for x in 0 ..< N {
+			fx, fy := f32(x) / (N - 1), f32(y) / (N - 1)
+			c: u32
+			for ch in 0 ..< 4 {
+				sh := u32(ch * 8)
+				top := f32(bg[0] >> sh & 255) * (1 - fx) + f32(bg[1] >> sh & 255) * fx
+				low := f32(bg[2] >> sh & 255) * (1 - fx) + f32(bg[3] >> sh & 255) * fx
+				c |= u32(top * (1 - fy) + low * fy + 0.5) << sh
+			}
+			px[y * N + x] = c
+		}
 	}
-	span := max(hi_x - lo_x, hi_y - lo_y, 1)
-	k := f32(ICON_PS2 - 2) / span
-	ox := (f32(ICON_PS2) - (hi_x - lo_x) * k) / 2 - lo_x * k
-	oy := (f32(ICON_PS2) - (hi_y - lo_y) * k) / 2 - lo_y * k
-	depth: [ICON_PS2 * ICON_PS2]f32
+	a := f32(step) * 2 * math.PI / SPIN_STEPS
+	ca, sa := math.cos(a), math.sin(a)
+	turn :: proc(v: [3]f32, c, s: f32) -> [3]f32 {return {v.x * c + v.z * s, v.y, v.z * c - v.x * s}}
+	depth: [N * N]f32
 	slice.fill(depth[:], 1e9)
-	for t in 0 ..< verts / 3 {
+	// The count first: a range's end is read again each pass.
+	tris := len(m.pos) / 3
+	for t in 0 ..< tris {
 		sx, sy, sz, su, sv: [3]f32
+		shade: [3][3]f32
 		for c in 0 ..< 3 {
-			o := (t * 3 + c) * stride
-			sx[c] = f32(s16le(v, o)) * k + ox
-			sy[c] = f32(s16le(v, o + 2)) * k + oy
-			sz[c] = f32(s16le(v, o + 4))
-			su[c] = f32(s16le(v, o + uv_at)) * ICO_TEX / 4096
-			sv[c] = f32(s16le(v, o + uv_at + 2)) * ICO_TEX / 4096
+			i := t * 3 + c
+			p := turn(m.pos[i], ca, sa)
+			sx[c], sy[c], sz[c] = p.x * m.k + N / 2, p.y * m.k + m.oy, p.z
+			su[c], sv[c] = m.uv[i].x, m.uv[i].y
+			shade[c] = m.col[i] * icon_shade(m.light, turn(m.nrm[i], ca, sa))
 		}
 		area := (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0])
 		if abs(area) < 1e-6 {
 			continue
 		}
-		x0 := clamp(int(min(sx[0], sx[1], sx[2])), 0, ICON_PS2 - 1)
-		x1 := clamp(int(max(sx[0], sx[1], sx[2])) + 1, 0, ICON_PS2)
-		y0 := clamp(int(min(sy[0], sy[1], sy[2])), 0, ICON_PS2 - 1)
-		y1 := clamp(int(max(sy[0], sy[1], sy[2])) + 1, 0, ICON_PS2)
+		x0 := clamp(int(min(sx[0], sx[1], sx[2])), 0, N - 1)
+		x1 := clamp(int(max(sx[0], sx[1], sx[2])) + 1, 0, N)
+		y0 := clamp(int(min(sy[0], sy[1], sy[2])), 0, N - 1)
+		y1 := clamp(int(max(sy[0], sy[1], sy[2])) + 1, 0, N)
 		for py in y0 ..< y1 {
 			for qx in x0 ..< x1 {
 				cx, cy := f32(qx) + 0.5, f32(py) + 0.5
@@ -421,17 +568,26 @@ ico_draw :: proc(v: []u8, verts, stride, uv_at: int, tex: []u16, px: []u32) {
 					continue
 				}
 				z := w0 * sz[0] + w1 * sz[1] + w2 * sz[2]
-				o := py * ICON_PS2 + qx
+				o := py * N + qx
 				if z >= depth[o] {
 					continue
 				}
 				depth[o] = z
 				tu := clamp(int(w0 * su[0] + w1 * su[1] + w2 * su[2]), 0, ICO_TEX - 1)
 				tv := clamp(int(w0 * sv[0] + w1 * sv[1] + w2 * sv[2]), 0, ICO_TEX - 1)
-				px[o] = argb555(tex[tv * ICO_TEX + tu])
+				px[o] = lit(argb555(m.tex[tv * ICO_TEX + tu]), w0 * shade[0] + w1 * shade[1] + w2 * shade[2])
 			}
 		}
 	}
+}
+
+// Opaque colour c with each channel scaled by shade's (0..1).
+@(private = "file")
+lit :: proc(c: u32, shade: [3]f32) -> u32 {
+	r := u32(f32(c >> 16 & 255) * shade[0] + 0.5)
+	g := u32(f32(c >> 8 & 255) * shade[1] + 0.5)
+	b := u32(f32(c & 255) * shade[2] + 0.5)
+	return 0xff000000 | r << 16 | g << 8 | b
 }
 
 // An RGB555 colour (red in the low bits), opaque.

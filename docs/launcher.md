@@ -16,7 +16,8 @@ Run `play-bin` with no disc to open it:
   is the image's file name without its tags, such as `(USA)` or
   `(Disc 1)`. A name that is all tags shows the serial.
 - **Each block** shows the icon of the game's first save on its memory
-  cards; a PS1 icon animates at the console's pace. A game with no save
+  cards; a PS1 icon animates at the console's pace, and a PS2 icon is lit
+  by its save's own lights and turns while its block is selected. A game with no save
   shows its picture from the last time you quit it, and one never played
   shows its title.
 - **Discs of a set** are one block, with the disc count in its corner:

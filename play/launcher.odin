@@ -540,7 +540,8 @@ launcher_block_at :: proc(l: ^Launcher, x, y: int) -> int {
 }
 
 // PAL vblanks from l.vblank until a PS1 icon on the grid shows its next
-// frame, -1 when none animates: the window redraws then.
+// frame or the selected PS2 icon its next spin step, -1 when none animates:
+// the window redraws then.
 launcher_next_frame :: proc(l: ^Launcher) -> int {
 	lo := l.layout
 	if l.screen != .List {
@@ -550,6 +551,9 @@ launcher_next_frame :: proc(l: ^Launcher) -> int {
 	next := -1
 	for i in first ..< min(first + lo.cols * lo.grid_rows, len(l.icons)) {
 		per := icon_pace(l.icons[i].frames) if l.icons[i].kind == .PS1 else 0
+		if l.icons[i].kind == .PS2 && i == l.game {
+			per = SPIN_VBLANKS
+		}
 		if per > 0 {
 			n := int(per - l.vblank % per)
 			next = n if next < 0 else min(next, n)
@@ -823,6 +827,10 @@ draw_block :: proc(l: ^Launcher, px: []u32, i, x, y: int) {
 		fill(px, lo.w, x - 2 * s, y - 2 * s, b + 4 * s, b + 4 * s, .Edge)
 	}
 	fill(px, lo.w, x, y, b, b, .Select if i == l.game else .Thumb_Off)
+	if i < len(l.icons) {
+		// The selected PS2 icon turns; the others face front.
+		icon_turn(&l.icons[i], icon_spin(l.vblank) if i == l.game else 0)
+	}
 	icon := l.icons[i] if i < len(l.icons) else {}
 	pad := min(4 * s, b / 8)
 	side := b - 2 * pad
