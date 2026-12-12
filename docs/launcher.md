@@ -12,15 +12,16 @@ Run `play-bin` with no disc to open it:
   window. Drag a folder to add every image in it.
 - The launcher remembers where each image is. It never copies or moves
   the file.
-- **One block per game**, five to a row, sorted by title. The title
-  is the image's file name without its tags, such as `(USA)` or
-  `(Disc 1)`. A name that is all tags shows the serial.
-- **Each block** shows the icon of the game's first save on its memory
+- **The list looks like the PS2 memory card browser:** one item per game
+  on a grey gradient, five to a row, sorted by title. The selected item
+  glows. The title is the image's file name without its tags, such as
+  `(USA)` or `(Disc 1)`. A name that is all tags shows the serial.
+- **Each item** is the icon of the game's first save on its memory
   cards; a PS1 icon animates at the console's pace, and a PS2 icon is lit
-  by its save's own lights and turns while its block is selected. A game with no save
+  by its save's own lights and turns while it is selected. A game with no save
   shows its cover art, and one with neither shows its title.
   A save state's picture is never a game's picture.
-- **Discs of a set** are one block, with the disc count in its corner:
+- **Discs of a set** are one item, with the disc count in its corner:
   files whose names differ only in their tags, one with `(Disc N)`. Disc 1
   starts; `[` / `]` picks another.
   A `.cue` and its `.bin` are one disc.
@@ -28,8 +29,9 @@ Run `play-bin` with no disc to open it:
   `God Hand (Japan)`.
 - **A moved or deleted image** shows as missing, in red. You can take it
   off the list; its saves are kept.
-- **The selected disc** shows its game's cover art, or its title without
-  one, and its result from [the compatibility check](compat.md).
+- **The selected game's title** is at the top right, with its disc's
+  serial and its result from [the compatibility check](compat.md) under it.
+  The top left shows how many games the library has.
 
 ## Cover art
 

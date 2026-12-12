@@ -107,28 +107,26 @@ Layout :: struct {
 	scale:       int,
 	line:        int, // a text line's height
 	margin:      int,
-	list_y:      int, // the first list row's top
-	list_w:      int, // the list's width, from margin
-	wide_w:      int, // the settings rows' width, from margin (no panel)
+	list_y:      int, // the grid's top, and the first settings row's
+	wide_w:      int, // the grid's and the settings rows' width, from margin
 	rows:        int, // settings rows that fit
-	panel_x:     int, // the details panel's left edge
 	footer_y:    int,
-	block:       int, // a grid block's side
-	pitch:       int, // from one block's left (top) to the next's
-	cols:        int, // grid blocks in a row: GRID_COLS
+	block:       int, // a grid item's side
+	pitch:       int, // from one grid cell's left to the next's: wide_w split GRID_COLS ways
+	row_pitch:   int, // from one grid row's top to the next's
+	grid_x:      int, // the first item's left, the item centred in its cell
+	cols:        int, // grid items in a row: GRID_COLS
 	grid_rows:   int, // grid rows that fit
 }
 
-// The grid's blocks in a row, whatever the window's width.
+// The grid's items in a row, whatever the window's width.
 GRID_COLS :: 5
 
-// A grid block's side and the gap between blocks, at scale 1: room for a
-// PS1 icon at 3x with a 4-pixel border. A block is made smaller when
-// GRID_COLS of them do not fit the list's width.
+// A grid item's side at scale 1: a PS1 icon at 4x. The items float apart
+// on the background as in the PS2 memory card browser, an item taking at
+// most 7/10 of its cell's width so the selected one's glow has room.
 @(private = "file")
-BLOCK :: 56
-@(private = "file")
-BLOCK_GAP :: 4
+BLOCK :: 64
 
 // The settings screen's label column, in characters.
 @(private = "file")
@@ -158,14 +156,13 @@ Launcher :: struct {
 	scope:      Scope, // the settings screen's file
 	settings:   core.Settings, // the selected disc's settings.tsv
 	global:     core.Settings, // <data>/settings.tsv
-	cover:      []u32, // the selected game's cover, COVER_BOX square ARGB (cover_load), nil without one
 	cover_seen: int, // covers_got when the covers were last looked for
 	icons:      []Save_Icon, // each game's save icon (save_icon.odin), over games
 	vblank:     u64, // the time, in PAL vblanks: the window's clock, for PS1 icon frames
 	toast:      string, // shown until the next action, in toast_buf
 	toast_buf:  [256]u8,
 	layout:     Layout,
-	// The library's strings; the selected disc's settings and cover.
+	// The library's strings; the selected disc's settings.
 	lib_arena:  virtual.Arena,
 	sel_arena:  virtual.Arena,
 }
@@ -263,15 +260,20 @@ launcher_resize :: proc(l: ^Launcher, w, h: int) {
 	lo.w, lo.h, lo.scale = w, h, s
 	lo.line = (core.FONT_GLYPH + 2) * s
 	lo.margin = 8 * s
-	lo.list_y = lo.margin + 2 * lo.line
-	lo.panel_x = w - lo.margin - core.THUMB_W * s
-	lo.list_w = max(lo.panel_x - 2 * lo.margin, 0)
+	// The header: the selected game's title on 2 lines and its details line
+	// under them, then a line's space.
+	lo.list_y = lo.margin + 4 * lo.line
 	lo.wide_w = max(w - 2 * lo.margin, 0)
 	lo.footer_y = h - lo.margin - lo.line
 	lo.rows = max((lo.footer_y - lo.line - lo.list_y) / lo.line, 1)
-	lo.block = max(min(BLOCK * s, (lo.list_w + BLOCK_GAP * s) / GRID_COLS - BLOCK_GAP * s), 8 * s)
-	lo.pitch, lo.cols = lo.block + BLOCK_GAP * s, GRID_COLS
-	lo.grid_rows = max((lo.footer_y - lo.line - lo.list_y + BLOCK_GAP * s) / lo.pitch, 1)
+	lo.cols = GRID_COLS
+	lo.pitch = max(lo.wide_w / GRID_COLS, 1)
+	lo.block = max(min(BLOCK * s, lo.pitch * 7 / 10), 1)
+	// A wide window spaces the rows less than the cells, to keep 3 rows.
+	gap := min(lo.pitch - lo.block, lo.block / 2)
+	lo.row_pitch = lo.block + gap
+	lo.grid_x = lo.margin + (lo.pitch - lo.block) / 2
+	lo.grid_rows = max((lo.footer_y - lo.line - lo.list_y + gap) / lo.row_pitch, 1)
 	l.layout = lo
 	keep_visible(l)
 }
@@ -539,11 +541,11 @@ launcher_row_at :: proc(l: ^Launcher, x, y: int) -> int {
 // or -1: on the settings screen, between blocks, or past the last game.
 launcher_block_at :: proc(l: ^Launcher, x, y: int) -> int {
 	lo := l.layout
-	if l.screen != .List || lo.pitch <= 0 || x < lo.margin || y < lo.list_y {
+	if l.screen != .List || lo.pitch <= 0 || lo.row_pitch <= 0 || x < lo.grid_x || y < lo.list_y {
 		return -1
 	}
-	c, r := (x - lo.margin) / lo.pitch, (y - lo.list_y) / lo.pitch
-	if c >= lo.cols || r >= lo.grid_rows || (x - lo.margin) % lo.pitch >= lo.block || (y - lo.list_y) % lo.pitch >= lo.block {
+	c, r := (x - lo.grid_x) / lo.pitch, (y - lo.list_y) / lo.row_pitch
+	if c >= lo.cols || r >= lo.grid_rows || (x - lo.grid_x) % lo.pitch >= lo.block || (y - lo.list_y) % lo.row_pitch >= lo.block {
 		return -1
 	}
 	i := (l.top + r) * lo.cols + c
@@ -580,8 +582,8 @@ launcher_next_frame :: proc(l: ^Launcher) -> int {
 // PAL vblanks between looks for fetched covers while the fetch runs.
 COVER_POLL :: 25
 
-// Show the covers the fetch thread kept since the last look: on the blocks
-// with no save icon, and in the panel.
+// Show the covers the fetch thread kept since the last look, on the grid
+// items with no save icon.
 @(private = "file")
 launcher_covers :: proc(l: ^Launcher) {
 	got := covers_got()
@@ -600,26 +602,20 @@ launcher_covers :: proc(l: ^Launcher) {
 			}
 		}
 	}
-	if l.cover == nil && len(l.games) > 0 {
-		l.cover = cover_load(data, cover_id(l.games[l.game], l.discs[:]), COVER_BOX, virtual.arena_allocator(&l.sel_arena))
-	}
 }
 
-// Load the selected disc's settings and its game's cover.
+// Load the selected disc's settings.
 @(private = "file")
 launcher_select :: proc(l: ^Launcher) {
 	alloc := virtual.arena_allocator(&l.sel_arena)
 	free_all(alloc)
-	l.settings, l.global, l.cover = {}, {}, nil
+	l.settings, l.global = {}, {}
 	keep_visible(l)
 	if len(l.discs) == 0 {
 		return
 	}
 	if path, ok := core.settings_global_path(context.temp_allocator); ok {
 		l.global = core.settings_load(path, alloc)
-	}
-	if data, ok := core.data_dir(context.temp_allocator); ok {
-		l.cover = cover_load(data, cover_id(l.games[l.game], l.discs[:]), COVER_BOX, alloc)
 	}
 	dir, ok := core.disc_dir(l.discs[l.sel].id, context.temp_allocator)
 	if !ok {
@@ -781,18 +777,32 @@ launcher_setting_text :: proc(l: ^Launcher, c: Setting_Choice) -> (text: string,
 	return shown, false
 }
 
-// Colors, 0xRRGGBB.
-@(private = "file")
+// The launcher's colours. The list screen's background is a gradient from
+// Light at the top left to Dark at the bottom right, as in the PS2 memory
+// card browser, its text White over a Shadow; the settings screen keeps
+// Back.
 Color :: enum u32 {
-	Back      = 0x14181e,
-	Text      = 0xd8d8d8,
-	Dim       = 0x80868e,
-	Select    = 0x2c4c70,
-	Missing   = 0xd07070,
-	Toast     = 0x703030,
-	Thumb_Off = 0x262c34,
-	Edge      = 0x7aa8e0,
+	Back    = 0x14181e,
+	Text    = 0xd8d8d8,
+	Dim     = 0x80868e,
+	Select  = 0x2c4c70,
+	Missing = 0xd07070,
+	Toast   = 0x703030,
+	Light   = 0xa8a8a0,
+	Dark    = 0x303030,
+	White   = 0xffffff,
+	Title   = 0xf0d048,
+	Shadow  = 0x18181a,
 }
+
+// The header's left lines, in characters: "Library: 999 games". The
+// selected title takes the width right of them.
+@(private = "file")
+LIBRARY_W :: 18
+
+// How much white the selected item's glow adds at its centre, of 255.
+@(private = "file")
+GLOW :: 150
 
 // Draw the launcher into px, an XRGB picture l.layout.w by l.layout.h.
 launcher_draw :: proc(l: ^Launcher, px: []u32) {
@@ -800,28 +810,38 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 	if len(px) < lo.w * lo.h {
 		return
 	}
-	fill(px, lo.w, 0, 0, lo.w, lo.h, .Back)
 	m, s, line := lo.margin, lo.scale, lo.line
-	chars := lo.list_w / (core.FONT_GLYPH * s)
 	if len(l.discs) == 0 {
-		text(px, lo, m, lo.list_y, "The library is empty: drop a disc image here.", .Text, chars)
+		gradient(px, lo.w, lo.h)
+		label(px, lo, m, lo.list_y, "The library is empty: drop a disc image here.", .White, lo.wide_w / (core.FONT_GLYPH * s), s)
 	} else {
 		d := l.discs[l.sel]
 		switch l.screen {
 		case .List:
-			text(px, lo, m, m, fmt.tprintf("Library: %d game%s", len(l.games), "" if len(l.games) == 1 else "s"), .Dim, chars)
+			gradient(px, lo.w, lo.h)
+			draw_header(l, px, l.games[l.game], d)
+			cell :: proc(lo: Layout, at: int) -> (x, y: int) {
+				return lo.grid_x + at % lo.cols * lo.pitch, lo.list_y + at / lo.cols * lo.row_pitch
+			}
 			first := l.top * lo.cols
-			for i in first ..< min(first + lo.cols * lo.grid_rows, len(l.games)) {
-				at := i - first
-				draw_block(l, px, i, m + (at % lo.cols) * lo.pitch, lo.list_y + (at / lo.cols) * lo.pitch)
+			last := min(first + lo.cols * lo.grid_rows, len(l.games))
+			// The glow first: the items over it, a neighbour's too.
+			if l.game >= first && l.game < last {
+				gx, gy := cell(lo, l.game - first)
+				glow(px, lo, gx + lo.block / 2, gy + lo.block / 2, lo.block * 3 / 4)
+			}
+			for i in first ..< last {
+				x, y := cell(lo, i - first)
+				draw_block(l, px, i, x, y)
 			}
 			keys := "Enter/A play  Tab/X settings  X/Y export  Del/Y remove"
 			if len(l.games[l.game].discs) > 1 {
 				// The narrowest window's width: the one key Y has here.
 				keys = "Enter/A play  [ ]/L1 R1 disc  Tab/X settings  Del/Y remove" if d.missing else "Enter/A play  [ ]/L1 R1 disc  Tab/X settings  X/Y export"
 			}
-			text(px, lo, m, lo.footer_y, keys, .Dim, lo.w / (core.FONT_GLYPH * s) - 2)
+			label_right(px, lo, lo.footer_y, keys, .White, s)
 		case .Settings:
+			fill(px, lo.w, 0, 0, lo.w, lo.h, .Back)
 			g := l.games[l.game]
 			title := g.title
 			if l.scope == .Global {
@@ -829,7 +849,7 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 			} else if len(g.discs) > 1 {
 				title = fmt.tprintf("%s, disc %d", g.title, g.disc + 1)
 			}
-			// The rows take the panel's width too, so a value and where it
+			// The rows take the window's width, so a value and where it
 			// comes from fit in the smallest window.
 			wide := lo.wide_w / (core.FONT_GLYPH * s)
 			text(px, lo, m, m, fmt.tprintf("Settings: %s", title), .Dim, wide)
@@ -847,9 +867,6 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 			other := "this disc" if l.scope == .Global else "all discs"
 			text(px, lo, m, lo.footer_y, fmt.tprintf("Left/Right set  Del/Y clear  Tab/X %s  Esc/B back", other), .Dim, lo.w / (core.FONT_GLYPH * s) - 2)
 		}
-		if l.screen == .List {
-			draw_details(l, px, l.games[l.game], d)
-		}
 	}
 	if l.toast != "" {
 		ty := lo.footer_y - line - s
@@ -858,35 +875,153 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 	}
 }
 
-// Game i's grid block at (x, y): its save icon (a PS1 one at its frame for
-// l.vblank), else its cover art, else its title in small letters, red for a
-// missing disc; the selected block edged, a missing disc's block underlined
-// red, a set's block with its disc count in the corner.
+// The header, as the PS2 browser's: the library and its games by system
+// top left in white; game g's title top right in yellow on up to 2 lines,
+// and under it one smaller line of disc d's serial, its place in the set,
+// its compat result, and "missing" for a missing disc, in red.
+@(private = "file")
+draw_header :: proc(l: ^Launcher, px: []u32, g: Game, d: Library_Disc) {
+	lo := l.layout
+	m, s, line := lo.margin, lo.scale, lo.line
+	small := max(s * 2 / 3, 1)
+	label(px, lo, m, m, fmt.tprintf("Library: %d game%s", len(l.games), "" if len(l.games) == 1 else "s"), .White, LIBRARY_W, s)
+	label(px, lo, m, m + line, systems_line(l.games), .White, LIBRARY_W * s / small, small)
+	cols := max(lo.wide_w / (core.FONT_GLYPH * s) - LIBRARY_W - 1, 1)
+	first, rest := title_lines(g.title, cols)
+	label_right(px, lo, m, first, .Title, s, cols)
+	if rest != "" {
+		label_right(px, lo, m + line, rest, .Title, s, cols)
+	}
+	parts: [4]string
+	n := 0
+	parts[n], n = d.info[.Serial] if d.info[.Serial] != "" else d.id, n + 1
+	if len(g.discs) > 1 {
+		parts[n], n = fmt.tprintf("disc %d of %d", g.disc + 1, len(g.discs)), n + 1
+	}
+	parts[n], n = compat_text(d.compat), n + 1
+	if d.missing {
+		parts[n], n = "missing", n + 1
+	}
+	label_right(px, lo, m + line * (2 if rest != "" else 1), strings.join(parts[:n], "  ", context.temp_allocator), .Missing if d.missing else .White, small)
+}
+
+// The library's games counted by system, as "21 PS1, 12 PS2", the systems
+// in the order first met, past the fourth left out.
+@(private = "file")
+systems_line :: proc(games: []Game) -> string {
+	names: [4]string
+	counts: [4]int
+	n := 0
+	for g in games {
+		k := 0
+		for k < n && names[k] != g.system {
+			k += 1
+		}
+		if k == len(names) {
+			continue
+		}
+		if k == n {
+			names[k], n = g.system, n + 1
+		}
+		counts[k] += 1
+	}
+	parts: [4]string
+	for k in 0 ..< n {
+		parts[k] = fmt.tprintf("%d %s", counts[k], strings.to_upper(names[k], context.temp_allocator))
+	}
+	return strings.join(parts[:n], ", ", context.temp_allocator)
+}
+
+// title as 2 lines of at most cols characters, the first cut at its last
+// space that fits (where the line ends without one), the second what is
+// left: label cuts it where its line ends.
+title_lines :: proc(title: string, cols: int) -> (first, rest: string) {
+	t := strings.trim_space(title)
+	if utf8.rune_count_in_string(t) <= cols {
+		return t, ""
+	}
+	// The rune past the line counts: a space there ends a full line.
+	cut := strings.last_index_byte(t[:rune_offset(t, cols + 1)], ' ')
+	if cut <= 0 {
+		cut = rune_offset(t, cols)
+		return t[:cut], strings.trim_left(t[cut:], " ")
+	}
+	return t[:cut], strings.trim_left(t[cut + 1:], " ")
+}
+
+// Fill px, a picture w by h, with the list's background: Light at the top
+// left to Dark at the bottom right, a pixel's colour set by x + y, so each
+// row is a run of one ramp.
+@(private = "file")
+gradient :: proc(px: []u32, w, h: int) {
+	steps := w + h - 1
+	if w <= 0 || h <= 0 {
+		return
+	}
+	ramp := make([]u32, steps, context.temp_allocator)
+	a, b := u32(Color.Light), u32(Color.Dark)
+	den := max(steps - 1, 1)
+	for &c, i in ramp {
+		for sh in ([?]u32{0, 8, 16}) {
+			ca, cb := int(a >> sh & 255), int(b >> sh & 255)
+			c |= u32(ca + (cb - ca) * i / den) << sh
+		}
+	}
+	for y in 0 ..< h {
+		copy(px[y * w:][:w], ramp[y:][:w])
+	}
+}
+
+// Add white to px within r of (cx, cy), GLOW of it at the centre, fading
+// to none at r: the selected item's glow.
+@(private = "file")
+glow :: proc(px: []u32, lo: Layout, cx, cy, r: int) {
+	if r <= 0 {
+		return
+	}
+	rr := f32(r * r)
+	for y in max(cy - r, 0) ..< min(cy + r, lo.h) {
+		for x in max(cx - r, 0) ..< min(cx + r, lo.w) {
+			dx, dy := f32(x - cx), f32(y - cy)
+			t := 1 - (dx * dx + dy * dy) / rr
+			if t <= 0 {
+				continue
+			}
+			add := u32(t * t * GLOW + 0.5)
+			c := px[y * lo.w + x]
+			out: u32
+			for sh in ([?]u32{0, 8, 16}) {
+				out |= min((c >> sh & 255) + add, 255) << sh
+			}
+			px[y * lo.w + x] = out
+		}
+	}
+}
+
+// Game i's grid item at (x, y), floating on the background: its save icon
+// (a PS1 one at its frame for l.vblank) clear around it, else its cover
+// art, else its title in small letters, red for a missing disc; a missing
+// disc's item underlined red, a set's item with its disc count in the
+// corner.
 @(private = "file")
 draw_block :: proc(l: ^Launcher, px: []u32, i, x, y: int) {
 	lo := l.layout
 	s, b := lo.scale, lo.block
 	g := l.games[i]
 	missing := l.discs[g.discs[g.disc]].missing
-	if i == l.game {
-		fill(px, lo.w, x - 2 * s, y - 2 * s, b + 4 * s, b + 4 * s, .Edge)
-	}
-	fill(px, lo.w, x, y, b, b, .Select if i == l.game else .Thumb_Off)
 	if i < len(l.icons) {
 		// The selected PS2 icon turns; the others face front.
 		icon_turn(&l.icons[i], icon_spin(l.vblank) if i == l.game else 0)
 	}
 	icon := l.icons[i] if i < len(l.icons) else {}
-	pad := min(4 * s, b / 8)
-	side := b - 2 * pad
 	switch icon.kind {
 	case .PS1:
 		n := ICON_PS1 * ICON_PS1
-		blit(px, lo, icon.px[icon_frame(icon, l.vblank) * n:][:n], ICON_PS1, ICON_PS1, x + pad, y + pad, side, side)
+		blit(px, lo, icon.px[icon_frame(icon, l.vblank) * n:][:n], ICON_PS1, ICON_PS1, x, y, b, b)
 	case .PS2, .Cover:
-		blit(px, lo, icon.px, ICON_PS2, ICON_PS2, x + pad, y + pad, side, side)
+		blit(px, lo, icon.px, ICON_PS2, ICON_PS2, x, y, b, b)
 	case .None:
-		block_title(px, lo, g.title, x + pad, y + pad, side, .Missing if missing else .Text)
+		block_title(px, lo, g.title, x, y, b, .Missing if missing else .White)
 	}
 	if missing {
 		fill(px, lo.w, x, y + b - 2 * s, b, 2 * s, .Missing)
@@ -928,6 +1063,7 @@ block_title :: proc(px: []u32, lo: Layout, title: string, x, y, side: int, c: Co
 		take := word[:rune_offset(word, min(n, cols - at))]
 		for r in take {
 			if r < 0x80 {
+				core.font_glyph(px, lo.w, u8(r), x + at * step + k, y + line * (step + k) + k, u32(Color.Shadow), k)
 				core.font_glyph(px, lo.w, u8(r), x + at * step, y + line * (step + k), u32(c), k)
 			}
 			at += 1
@@ -950,41 +1086,6 @@ blit :: proc(px: []u32, lo: Layout, src: []u32, sw, sh, x, y, dw, dh: int) {
 			if c >> 24 != 0 {
 				px[py * lo.w + qx] = c & 0xffffff
 			}
-		}
-	}
-}
-
-// The details panel: the game's cover (its title in small letters without
-// one), then what the library knows of game g's
-// chosen disc d.
-@(private = "file")
-draw_details :: proc(l: ^Launcher, px: []u32, g: Game, d: Library_Disc) {
-	lo := l.layout
-	s, x0, top := lo.scale, lo.panel_x, lo.list_y
-	if x0 < lo.margin {
-		return
-	}
-	tw, th := COVER_BOX * s, COVER_BOX * s
-	fill(px, lo.w, x0, top, tw, th, .Thumb_Off)
-	if l.cover != nil {
-		blit(px, lo, l.cover, COVER_BOX, COVER_BOX, x0, top, tw, th)
-	} else {
-		pad := 4 * s
-		block_title(px, lo, g.title, x0 + pad, top + pad, tw - 2 * pad, .Text)
-	}
-	chars := tw / (core.FONT_GLYPH * s)
-	lines := [?]string {
-		g.title,
-		fmt.tprintf("Disc %d of %d", g.disc + 1, len(g.discs)) if len(g.discs) > 1 else "",
-		fmt.tprintf("%s  %s", d.info[.System], d.info[.Serial] if d.info[.Serial] != "" else d.id),
-		compat_text(d.compat),
-		"missing" if d.missing else "",
-	}
-	ly := top + th + lo.line
-	for t in lines {
-		if t != "" {
-			text(px, lo, x0, ly, t, .Missing if t == "missing" else .Text, chars)
-			ly += lo.line
 		}
 	}
 }
@@ -1016,6 +1117,41 @@ text :: proc(px: []u32, lo: Layout, x, ty: int, str: string, c: Color, max_chars
 		}
 		i += 1
 	}
+}
+
+// Draw str at (x, y) in glyphs of scale k over their shadow, at most
+// max_chars characters: text on the list's background. A character is a
+// rune; one outside printable ASCII takes its place and draws nothing.
+@(private = "file")
+label :: proc(px: []u32, lo: Layout, x, y: int, str: string, c: Color, max_chars, k: int) {
+	step := core.FONT_GLYPH * k
+	// The shadows first, so none falls on a glyph.
+	for pass in 0 ..< 2 {
+		d, col := k, Color.Shadow
+		if pass == 1 {
+			d, col = 0, c
+		}
+		i := 0
+		for r in str {
+			if i >= max_chars {
+				break
+			}
+			if r < 0x80 {
+				core.font_glyph(px, lo.w, u8(r), x + i * step + d, y + d, u32(col), k)
+			}
+			i += 1
+		}
+	}
+}
+
+// label for str ending at the right margin, at most max_chars characters
+// (the window's width when -1).
+@(private = "file")
+label_right :: proc(px: []u32, lo: Layout, y: int, str: string, c: Color, k: int, max_chars := -1) {
+	step := core.FONT_GLYPH * k
+	most := lo.wide_w / step if max_chars < 0 else max_chars
+	n := min(utf8.rune_count_in_string(str), most)
+	label(px, lo, lo.w - lo.margin - n * step, y, str, c, n, k)
 }
 
 // Fill the rectangle (x, y, w, h) of a picture stride pixels wide, clipped.

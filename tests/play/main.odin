@@ -2441,15 +2441,15 @@ test_launcher :: proc() {
 	_ = step(&l, .Back)
 	check(name, l.screen == .List, "Esc/B back to the list")
 
-	// The picture: the selected block edged, its cover in it and in the
-	// panel, a game never played its title; blocks by point. A save state's
+	// The picture: the selected item glowing, its cover in it and nowhere
+	// else, a game never played its title; blocks by point. A save state's
 	// thumbnail is not a game's picture.
 	red := make([]u32, 320 * 240, context.temp_allocator)
 	slice.fill(red, 0xff0000)
 	core.thumb_path = core.disc_path(b_dir, .Thumb, context.temp_allocator)
 	core.thumb_save(red, 320, 320, 240, .Xrgb)
 	core.thumb_path = ""
-	check(name, play.launcher_reload(&l, b) && l.sel == 1 && l.cover == nil && l.icons[1].kind == .None, "a thumbnail is no picture")
+	check(name, play.launcher_reload(&l, b) && l.sel == 1 && l.icons[1].kind == .None, "a thumbnail is no picture")
 	play.covers_wait()
 	covers, _ := filepath.join({data, "covers"}, context.temp_allocator)
 	cover_ppm, _ := filepath.join({covers, fmt.tprintf("%s.ppm", play.cover_id(l.games[1], l.discs[:]))}, context.temp_allocator)
@@ -2461,32 +2461,45 @@ test_launcher :: proc() {
 	if os.write_entire_file(cover_ppm, core.ppm_encode(play.COVER_BOX, play.COVER_BOX, red_rgb)) != nil {
 		check(name, false, "cannot write the cover")
 	}
-	check(name, play.launcher_reload(&l, b) && l.sel == 1 && l.cover != nil, "reload keeps b with its cover")
+	check(name, play.launcher_reload(&l, b) && l.sel == 1 && l.icons[1].kind == .Cover, "reload keeps b with its cover")
 	px := make([]u32, W * H, context.temp_allocator)
 	play.launcher_draw(&l, px)
 	lo = l.layout
-	b1 := lo.margin + lo.pitch
+	b1 := lo.grid_x + lo.pitch
 	check(name, l.icons[1].kind == .Cover && l.icons[0].kind == .None, fmt.tprint("icons:", l.icons[0].kind, l.icons[1].kind))
-	check(name, px[(lo.list_y + 1) * W + b1 + 1] == 0x2c4c70 && px[(lo.list_y + 1) * W + lo.margin + 1] == 0x262c34 && px[(lo.list_y - 1) * W + b1] == 0x7aa8e0, "selected block")
-	check(name, px[(lo.list_y + lo.block / 2) * W + b1 + lo.block / 2] == 0xff0000, "the block's cover")
-	check(name, has_color(px, W, lo.margin, lo.list_y, lo.block, lo.block, 0xd8d8d8), "a game never played: its title")
-	check(name, px[lo.list_y * W + lo.panel_x] == 0xff0000 && px[(lo.list_y + play.COVER_BOX * lo.scale - 1) * W + lo.panel_x + play.COVER_BOX * lo.scale - 1] == 0xff0000, "the panel's cover")
-	check(name, play.launcher_block_at(&l, b1, lo.list_y) == 1 && play.launcher_block_at(&l, lo.margin + lo.block, lo.list_y) == -1 && play.launcher_block_at(&l, b1 + lo.pitch, lo.list_y) == -1 && play.launcher_block_at(&l, 0, lo.list_y) == -1 && play.launcher_row_at(&l, lo.margin, lo.list_y) == -1, "block at a point")
+	// The selected item glows: above it, lighter than above the one left of
+	// it, though the background darkens to the right; no box round it.
+	above, beside := px[(lo.list_y - 2) * W + b1 + lo.block / 2], px[(lo.list_y - 2) * W + lo.grid_x + lo.block / 2]
+	check(name, above & 0xff > beside & 0xff + 10 && !has_color(px, W, 0, lo.list_y, W, H - lo.list_y, 0x2c4c70), fmt.tprintf("selected item: %6x over %6x", above, beside))
+	check(name, px[(lo.list_y + lo.block / 2) * W + b1 + lo.block / 2] == 0xff0000, "the item's cover")
+	check(name, has_color(px, W, lo.grid_x, lo.list_y, lo.block, lo.block, 0xffffff), "a game never played: its title")
+	// The cover shows only in its item, nowhere larger.
+	reds := 0
+	for c in px {
+		reds += 1 if c == 0xff0000 else 0
+	}
+	check(name, reds > 0 && reds <= lo.block * lo.block, fmt.tprintf("the cover's %d pixels, a %d item", reds, lo.block))
+	check(name, play.launcher_block_at(&l, b1, lo.list_y) == 1 && play.launcher_block_at(&l, lo.grid_x + lo.block, lo.list_y) == -1 && play.launcher_block_at(&l, b1 + lo.pitch, lo.list_y) == -1 && play.launcher_block_at(&l, 0, lo.list_y) == -1 && play.launcher_row_at(&l, lo.margin, lo.list_y) == -1, "block at a point")
 
 	// A title with runes outside ASCII: each such rune one blank cell, the
-	// ASCII after it at its rune's cell, in the panel's title line, and the
-	// cell past the last rune blank. It fits the title.
+	// ASCII after it at its rune's cell, in the header's title line at the
+	// top right, and the cell past the last rune blank.
 	TITLE :: "é中Z-x"
 	l.games[l.game].title = TITLE
 	play.launcher_draw(&l, px)
 	runes := utf8.rune_count_in_string(TITLE)
-	check(name, core.THUMB_W / core.FONT_GLYPH > runes, "the title fits its line")
-	bad := glyph_cells(px, W, lo.panel_x, lo.list_y + play.COVER_BOX * lo.scale + lo.line, lo.scale, TITLE)
-	check(name, bad == "", fmt.tprint("panel title:", bad))
-	// Without its cover the panel shows the title in the cover's box.
-	l.cover = nil
-	play.launcher_draw(&l, px)
-	check(name, has_color(px, W, lo.panel_x, lo.list_y, play.COVER_BOX * lo.scale, play.COVER_BOX * lo.scale, 0xd8d8d8) && px[lo.list_y * W + lo.panel_x] == 0x262c34, "no cover: the title in the panel")
+	cell := core.FONT_GLYPH * lo.scale
+	bad := glyph_cells(px, W, W - lo.margin - runes * cell, lo.margin, lo.scale, TITLE)
+	check(name, bad == "", fmt.tprint("header title:", bad))
+	// A long title: 2 lines cut at a space, a word too long for its line cut
+	// where the line ends, a space just past the line ending a full one.
+	for c in ([?]struct {
+			title, first, rest: string,
+			cols:               int,
+		}{{"Baldur's Gate Dark Alliance 2", "Baldur's Gate", "Dark Alliance 2", 14}, {"ABCDEFGH", "ABCD", "EFGH", 4}, {"abcd efg", "abcd", "efg", 4}, {" Short ", "Short", "", 9}}) {
+		first, rest := play.title_lines(c.title, c.cols)
+		check(name, first == c.first && rest == c.rest, fmt.tprintf("title lines of %q: %q %q", c.title, first, rest))
+	}
 
 	// Export: Y exports on the list and clears on the settings screen; the
 	// disc goes to <root>/<title as a file name>, then to "<name> 2".
@@ -2564,7 +2577,7 @@ test_launcher :: proc() {
 	check(name, l.toast == "Already in the library.", fmt.tprintf("a drop after the end: %q", l.toast))
 
 	// At the smallest window each value a choice can take, from wherever it
-	// comes, fits the settings' value column whole, across the panel's
+	// comes, fits the settings' value column whole, across the window's
 	// width; a value from the environment that is no choice ends in "..."
 	// where it is cut.
 	vc := play.launcher_value_chars(&l)
@@ -2615,7 +2628,7 @@ test_launcher :: proc() {
 	check(name, play.launcher_reload(&l, "") && step(&l, .Menu) == .None, "back to the disc's settings")
 	play.launcher_draw(&l, px)
 	lo = l.layout
-	check(name, px[lo.list_y * W + lo.margin + lo.wide_w - 1] == 0x2c4c70 && px[lo.list_y * W + lo.panel_x] == 0x2c4c70, "the settings rows take the panel's width")
+	check(name, px[lo.list_y * W + lo.margin] == 0x2c4c70 && px[lo.list_y * W + lo.margin + lo.wide_w - 1] == 0x2c4c70 && px[0] == 0x14181e, "the settings rows take the window's width, on the dark background")
 	_ = step(&l, .Back)
 
 	// A window too short for every row: the grid scrolls by its rows and the
@@ -2626,7 +2639,7 @@ test_launcher :: proc() {
 	check(name, lo.rows == 2 && lo.grid_rows == 1 && len(l.games) == 6, fmt.tprintf("a short window: %d rows, %d grid rows, %d games", lo.rows, lo.grid_rows, len(l.games)))
 	play.launcher_select_row(&l, 0)
 	_ = step(&l, .Down)
-	check(name, l.game == 5 && l.top == 1 && play.launcher_block_at(&l, lo.margin, lo.list_y) == 5 && play.launcher_block_at(&l, lo.margin + lo.pitch, lo.list_y) == -1, fmt.tprintf("grid scrolled: game %d top %d", l.game, l.top))
+	check(name, l.game == 5 && l.top == 1 && play.launcher_block_at(&l, lo.grid_x, lo.list_y) == 5 && play.launcher_block_at(&l, lo.grid_x + lo.pitch, lo.list_y) == -1, fmt.tprintf("grid scrolled: game %d top %d", l.game, l.top))
 	_ = step(&l, .Page_Up)
 	check(name, l.game == 0 && l.top == 0, fmt.tprintf("grid page up: game %d top %d", l.game, l.top))
 	_ = step(&l, .Menu)
@@ -2655,13 +2668,13 @@ test_launcher :: proc() {
 	check(name, !ok && strings.contains(last, "is not a disc image"), fmt.tprintf("failed run: %v %q", ok, last))
 }
 
-LAUNCHER_TEXT :: 0xd8d8d8 // the launcher's text color
+LAUNCHER_TEXT :: 0xf0d048 // the launcher's selected title color
 GLYPH_CELL :: core.FONT_GLYPH * core.FONT_GLYPH
 
 // Check the launcher text str drawn at (x, y) of a picture stride pixels
 // wide, cell by cell against the font: a rune outside ASCII and the cell
-// past the last rune blank. A pixel is lit when it is the launcher's text
-// color. Returns "" or the first cell that differs.
+// past the last rune blank. A pixel is lit when it is the launcher's
+// selected title color. Returns "" or the first cell that differs.
 glyph_cells :: proc(px: []u32, stride, x, y, scale: int, str: string) -> string {
 	k := 0
 	for r in str {

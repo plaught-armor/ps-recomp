@@ -196,7 +196,7 @@ test_save_icon :: proc() {
 		put_f(lsys, 0xb0 + 4 * k, 0.1)
 	}
 	light := play.icon_sys_light(lsys)
-	check(name, light.bg == {RED, GREEN, BLUE, 0xffffffff} && light.dir[0] == {0, 0, -1} && light.dir[1] == {} && light.col[0] == {0.5, 0.25, 0} && light.ambient == {0.1, 0.1, 0.1}, fmt.tprint("icon.sys light:", light))
+	check(name, light.dir[0] == {0, 0, -1} && light.dir[1] == {} && light.col[0] == {0.5, 0.25, 0} && light.ambient == {0.1, 0.1, 0.1}, fmt.tprint("icon.sys light:", light))
 	check(name, play.icon_sys_light(lsys[:963]) == play.ICON_LIGHT_FLAT, "a cut icon.sys lights flat")
 	near :: proc(a, b: [3]f32) -> bool {return abs(a.x - b.x) < 1e-5 && abs(a.y - b.y) < 1e-5 && abs(a.z - b.z) < 1e-5}
 	bright := light
@@ -209,15 +209,15 @@ test_save_icon :: proc() {
 		check(name, near(got, c.want), fmt.tprint("shade of", c.n, got))
 	}
 
-	// Lit: the background's corners, the texel at half light; the spin a
+	// Lit: clear around the model, the texel at half light; the spin a
 	// step a 2 vblanks, 150 a turn; a half turn shows the triangle mirrored
 	// left to right, and a turn back to the front draws the same picture.
-	half := play.Icon_Light{bg = light.bg, ambient = {0.5, 0.5, 0.5}}
+	half := play.Icon_Light{ambient = {0.5, 0.5, 0.5}}
 	n := play.ICON_PS2
 	shaded, sok := play.ps2_icon(ps2_ico(0x07, raw), half, context.temp_allocator)
 	check(name, sok && shaded.step == 0, "a lit icon")
 	if sok {
-		check(name, shaded.px[0] == RED && shaded.px[n - 1] == GREEN && shaded.px[n * n - 1] == 0xffffffff && shaded.px[5 * n + 5] == 0xff800000, fmt.tprintf("lit: %8x %8x %8x %8x", shaded.px[0], shaded.px[n - 1], shaded.px[n * n - 1], shaded.px[5 * n + 5]))
+		check(name, shaded.px[0] == 0 && shaded.px[n - 1] == 0 && shaded.px[n * n - 1] == 0 && shaded.px[5 * n + 5] == 0xff800000, fmt.tprintf("lit: %8x %8x %8x %8x", shaded.px[0], shaded.px[n - 1], shaded.px[n * n - 1], shaded.px[5 * n + 5]))
 		front := slice.clone(shaded.px, context.temp_allocator)
 		check(name, shaded.px[(n - 20) * n + 8] == 0xff800000 && shaded.px[(n - 20) * n + n - 9] != 0xff800000, "the front: the lower left half")
 		play.icon_turn(&shaded, play.SPIN_STEPS / 2)
@@ -302,7 +302,7 @@ test_launcher_grid :: proc() {
 	W, H :: 480, 360
 	play.launcher_resize(&l, W, H)
 	lo := l.layout
-	check(name, lo.cols == play.GRID_COLS && lo.grid_rows == 5 && lo.block > 0, fmt.tprint("grid:", lo.cols, lo.grid_rows, lo.block))
+	check(name, lo.cols == play.GRID_COLS && lo.grid_rows == 3 && lo.block > 0, fmt.tprint("grid:", lo.cols, lo.grid_rows, lo.block))
 
 	step :: proc(l: ^play.Launcher, a: play.Action) {_ = play.launcher_step(l, a)}
 	moves := [?]struct {
@@ -328,13 +328,13 @@ test_launcher_grid :: proc() {
 
 	at :: proc(l: ^play.Launcher, i: int) -> (x, y: int) {
 		lo := l.layout
-		return lo.margin + i % lo.cols * lo.pitch, lo.list_y + (i / lo.cols - l.top) * lo.pitch
+		return lo.grid_x + i % lo.cols * lo.pitch, lo.list_y + (i / lo.cols - l.top) * lo.row_pitch
 	}
 	x6, y6 := at(&l, 6)
 	x11, y11 := at(&l, 11)
 	x12, y12 := at(&l, 12)
-	check(name, play.launcher_block_at(&l, lo.margin, lo.list_y) == 0 && play.launcher_block_at(&l, x6 + lo.block - 1, y6 + lo.block - 1) == 6 && play.launcher_block_at(&l, x11, y11) == 11, "blocks by point")
-	check(name, play.launcher_block_at(&l, x6 + lo.block, y6) == -1 && play.launcher_block_at(&l, x6, y6 + lo.block) == -1 && play.launcher_block_at(&l, x12, y12) == -1 && play.launcher_block_at(&l, lo.margin - 1, lo.list_y) == -1, "gaps and past the last game")
+	check(name, play.launcher_block_at(&l, lo.grid_x, lo.list_y) == 0 && play.launcher_block_at(&l, x6 + lo.block - 1, y6 + lo.block - 1) == 6 && play.launcher_block_at(&l, x11, y11) == 11, "blocks by point")
+	check(name, play.launcher_block_at(&l, x6 + lo.block, y6) == -1 && play.launcher_block_at(&l, x6, y6 + lo.block) == -1 && play.launcher_block_at(&l, x12, y12) == -1 && play.launcher_block_at(&l, lo.grid_x - 1, lo.list_y) == -1, "gaps and past the last game")
 
 	// A 3-frame PS1 icon on game 0, a 2-frame one on game 1.
 	icon, _, _ := play.ps1_icon(ps1_card(), context.temp_allocator)
@@ -355,12 +355,12 @@ test_launcher_grid :: proc() {
 	for f in 0 ..< 3 {
 		l.vblank = u64(f) * 11
 		play.launcher_draw(&l, px)
-		inside := lo.margin + lo.block / 4
+		inside := lo.grid_x + lo.block / 4
 		check(name, has_color(px, W, inside, lo.list_y + lo.block / 4, lo.block / 2, lo.block / 2, colors[f] & 0xffffff) && !has_color(px, W, inside, lo.list_y + lo.block / 4, lo.block / 2, lo.block / 2, colors[(f + 1) % 3] & 0xffffff), fmt.tprint("frame drawn:", f))
 	}
 	check(name, play.launcher_next_frame(&l) >= 0, "animated on the list")
 	l.screen = .Settings
-	check(name, play.launcher_next_frame(&l) == -1 && play.launcher_block_at(&l, lo.margin, lo.list_y) == -1, "no frames or blocks on the settings screen")
+	check(name, play.launcher_next_frame(&l) == -1 && play.launcher_block_at(&l, lo.grid_x, lo.list_y) == -1, "no frames or blocks on the settings screen")
 	l.screen = .List
 	l.icons[0], l.icons[1] = {}, {}
 	check(name, play.launcher_next_frame(&l) == -1, "nothing animates")
@@ -380,18 +380,17 @@ test_launcher_grid :: proc() {
 	check(name, l.icons[1].step == 0 && play.launcher_next_frame(&l) == -1, fmt.tprint("faces front again:", l.icons[1].step))
 	l.icons[1] = {}
 
-	// The set's badge, in its block's bottom right corner; none on game 10.
+	// The set's badge, in its item's bottom right corner; none on game 10.
 	play.launcher_draw(&l, px)
 	x10, y10 := at(&l, 10)
 	b := lo.block
 	check(name, px[(y11 + b - 1) * W + x11 + b - 1] == 0x14181e && has_color(px, W, x11 + b - 10, y11 + b - 10, 10, 10, 0xd8d8d8), "the set's badge")
-	check(name, px[(y10 + b - 1) * W + x10 + b - 1] == 0x262c34, "no badge on one disc")
-	// Game 2's long title: its second line drawn, nothing right of the block's
-	// inside or below it.
+	check(name, px[(y10 + b - 1) * W + x10 + b - 1] != 0x14181e, "no badge on one disc")
+	// Game 2's long title, in white: its second line drawn, nothing right of
+	// its item or below it.
 	x2, y2 := at(&l, 2)
-	pad := min(4 * lo.scale, b / 8)
 	k := max(lo.scale / 2, 1)
 	line := (core.FONT_GLYPH + 1) * k
-	check(name, has_color(px, W, x2 + pad, y2 + pad + line, b - 2 * pad, line, 0xd8d8d8), "a title's second line")
-	check(name, !has_color(px, W, x2 + b - pad, y2, pad, b, 0xd8d8d8) && !has_color(px, W, x2, y2 + b - pad, b, pad, 0xd8d8d8), "a title kept inside its block")
+	check(name, has_color(px, W, x2, y2 + line, b, line, 0xffffff), "a title's second line")
+	check(name, !has_color(px, W, x2 + b, y2, lo.pitch - b, b, 0xffffff) && !has_color(px, W, x2, y2 + b, b, lo.row_pitch - b, 0xffffff), "a title kept inside its item")
 }

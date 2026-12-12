@@ -33,7 +33,8 @@ import "core:sync"
 import "core:thread"
 import "ps:core"
 
-// A kept cover fits a COVER_BOX square: the panel's picture at scale 1.
+// A kept cover fits a COVER_BOX square, a grid item's ICON_PS2 square
+// shrunk from it.
 COVER_BOX :: core.THUMB_W
 
 // Where covers are fetched from: each repository's directory is

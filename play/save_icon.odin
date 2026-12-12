@@ -57,8 +57,6 @@ ICON_SYS_LIST :: 0x104
 @(private = "file")
 ICON_NAME :: 64
 @(private = "file")
-SYS_BG :: 0x10
-@(private = "file")
 SYS_LIGHT_DIR :: 0x50
 @(private = "file")
 SYS_LIGHT_COL :: 0x80
@@ -262,16 +260,17 @@ icon_sys_list :: proc(sys: []u8) -> (name: string, ok: bool) {
 	return name, true
 }
 
-// An icon.sys's light for its icon (ps2savetools; sceMcIconSys): the
-// background's four corner colours, three directional lights and the
-// ambient. A light's direction is the way it shines, in the model's space
+// An icon.sys's light for its icon (ps2savetools; sceMcIconSys): three
+// directional lights and the ambient. The launcher draws icons over its
+// own background, so icon.sys's four background corner colours go unread. A light's direction is the way it shines, in the model's space
 // (y down, the viewer on -z): it lights a vertex by the dot of the vertex's
-// normal with the direction reversed. Gran Turismo 4's lights shine along
+// normal with the direction reversed, as libvu0's sceVu0NormalLightMatrix
+// builds its rows from the negated, normalized lights (PS2Recomp's
+// re-implementation of it). Gran Turismo 4's lights shine along
 // -z onto a card whose normals point +z, into the model, so with the dot
 // taken the other way its front face would get no light but the ambient.
 Icon_Light :: struct {
-	bg:      [4]u32, // ARGB, upper left, upper right, lower left, lower right
-	dir:     [3][3]f32, // unit length, or 0 for none
+	dir:    [3][3]f32, // unit length, or 0 for none
 	col:     [3][3]f32,
 	ambient: [3]f32,
 }
@@ -292,14 +291,6 @@ icon_sys_light :: proc(sys: []u8) -> Icon_Light {
 		return v if v == v && abs(v) <= 1e6 else 0
 	}
 	light: Icon_Light
-	for c in 0 ..< 4 {
-		o := SYS_BG + c * 16
-		rgb: [3]u32
-		for k in 0 ..< 3 {
-			rgb[k] = u32(clamp(i32(u32le(sys, o + 4 * k)), 0, 255))
-		}
-		light.bg[c] = 0xff000000 | rgb[0] << 16 | rgb[1] << 8 | rgb[2]
-	}
 	for i in 0 ..< 3 {
 		d: [3]f32
 		for k in 0 ..< 3 {
@@ -482,27 +473,14 @@ ico_texture :: proc(b: []u8, tex_type: u32, tex: []u16) -> bool {
 	return out == len(tex)
 }
 
-// Draw model m turned step steps about its y axis into px, over its light's
-// background (corner colours blended across the square): each vertex
-// shaded by its turned normal, the shade and vertex colour blended across
-// each triangle and laid on its texel, nearer z drawn over farther.
+// Draw model m turned step steps about its y axis into px, clear around
+// it: each vertex shaded by its turned normal, the shade and vertex colour
+// blended across each triangle and laid on its texel, nearer z drawn over
+// farther.
 @(private = "file")
 ico_draw :: proc(m: Icon_Model, step: int, px: []u32) {
 	N :: ICON_PS2
-	bg := m.light.bg
-	for y in 0 ..< N {
-		for x in 0 ..< N {
-			fx, fy := f32(x) / (N - 1), f32(y) / (N - 1)
-			c: u32
-			for ch in 0 ..< 4 {
-				sh := u32(ch * 8)
-				top := f32(bg[0] >> sh & 255) * (1 - fx) + f32(bg[1] >> sh & 255) * fx
-				low := f32(bg[2] >> sh & 255) * (1 - fx) + f32(bg[3] >> sh & 255) * fx
-				c |= u32(top * (1 - fy) + low * fy + 0.5) << sh
-			}
-			px[y * N + x] = c
-		}
-	}
+	slice.fill(px[:N * N], 0)
 	a := f32(step) * 2 * math.PI / SPIN_STEPS
 	ca, sa := math.cos(a), math.sin(a)
 	turn :: proc(v: [3]f32, c, s: f32) -> [3]f32 {return {v.x * c + v.z * s, v.y, v.z * c - v.x * s}}

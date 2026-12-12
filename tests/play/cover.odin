@@ -54,7 +54,7 @@ fake_fetch :: proc(url, out: string) -> play.Cover_Got {
 // 404 kept as <id>.miss and not asked again, a failure leaving nothing and
 // asked again, the setting off asking for nothing. Order: a save icon
 // before the cover, the cover before the title; a game with no cover shows
-// its title in the panel.
+// its title in its grid item.
 test_covers :: proc() {
 	name :: "covers"
 	for c in ([?][2]string {
