@@ -19,7 +19,9 @@ Run `play-bin` with no disc to open it:
 - **Each item** is the icon of the game's first save on its memory
   cards; a PS1 icon animates at the console's pace, and a PS2 icon is lit
   by its save's own lights and turns while it is selected. A game with no save
-  shows its cover art, and one with neither shows its title.
+  shows its cover art. One with neither shows a plain case with its
+  title on it: upright with a blue spine for PS2, square with a grey
+  spine for PS1.
   A save state's picture is never a game's picture.
 - **Discs of a set** are one item, with the disc count in its corner:
   files whose names differ only in their tags, one with `(Disc N)`. Disc 1
@@ -43,16 +45,24 @@ the background. It never waits for the download.
   `raw.githubusercontent.com` for a file named after the disc image's
   file name, without its `(Disc N)` tag. Turn it off with the
   **Download covers** setting on the all discs screen, or `PS_COVERS=0`.
-- A cover only shows when the file name matches the repository's,
-  which uses [Redump](http://redump.org) names, such as
-  `Gran Turismo 4 (USA) (v2.00)`. When that name has no cover, the
-  launcher asks again with the region of the disc's serial after the
-  title, so `Breath of Fire IV.cue` from a USA disc finds
-  `Breath of Fire IV (USA)`.
+- The repository uses [Redump](http://redump.org) names, such as
+  `Gran Turismo 4 (USA) (v2.00)`. The launcher asks for these names in
+  turn and stops at the first that has a cover:
+  1. the file name;
+  2. the file name with the region of the disc's serial after it, so
+     `Breath of Fire IV.cue` from a USA disc finds `Breath of Fire IV (USA)`;
+  3. the Redump name for the disc's serial, from the system's dat in
+     [libretro-database](https://github.com/libretro/libretro-database);
+  4. the first two with `(Disc 1)` after them;
+  5. the closest name in the repository's list of covers: the same title,
+     the same region when there is one. The log says which name it took.
+- The dat and the cover list are downloaded only when a game needs them,
+  and kept in `covers/`. They are downloaded again, once a start, only
+  when the kept copy lacks a game.
 - Covers are kept in `covers/` in the data folder, as `<disc id>.ppm`.
-  A game the repository has no cover for leaves `<disc id>.miss`, and is
-  not asked for again. Delete that file to ask again. A failed download is
-  tried again at the next start.
+  A game the repository has no cover for under any of these names leaves
+  `<disc id>.miss`, and is not asked for again. Delete that file to ask
+  again. A failed download is tried again at the next start.
 - The download runs `curl`. Without it there are no covers. The web
   build has none.
 

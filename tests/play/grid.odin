@@ -275,8 +275,9 @@ test_save_icon :: proc() {
 // nothing for one disc; a point maps to its block, not a gap or past the
 // last game, and to none on the settings screen. A PS1 icon shows its
 // frames at 11 PAL vblanks each, and the grid's next frame comes when the
-// nearest icon's does; the set's block has its count in the corner; a title
-// wraps inside its block.
+// nearest icon's does; the set's block has its count in the corner; a game
+// with no picture gets a card shaped like its system's case, its title
+// wrapped inside.
 test_launcher_grid :: proc() {
 	name :: "launcher_grid"
 	data, _ := filepath.join({tmp, "grid_data"}, context.temp_allocator)
@@ -393,4 +394,12 @@ test_launcher_grid :: proc() {
 	line := (core.FONT_GLYPH + 1) * k
 	check(name, has_color(px, W, x2, y2 + line, b, line, 0xffffff), "a title's second line")
 	check(name, !has_color(px, W, x2 + b, y2, lo.pitch - b, b, 0xffffff) && !has_color(px, W, x2, y2 + b, b, lo.row_pitch - b, 0xffffff), "a title kept inside its item")
+	// Its stand-in case: a PS1 card the item's square with a grey spine; a
+	// PS2 one (game 3) upright and narrower, its spine blue.
+	check(name, px[(y2 + b - 2) * W + x2 + b - 2] == 0x24262c && px[(y2 + b / 2) * W + x2 + 1] == 0xb0b2ba, fmt.tprintf("a PS1 card: %6x %6x", px[(y2 + b - 2) * W + x2 + b - 2], px[(y2 + b / 2) * W + x2 + 1]))
+	l.games[3].system = "ps2"
+	play.launcher_draw(&l, px)
+	x3, y3 := at(&l, 3)
+	cx := x3 + (b - b * 5 / 7) / 2
+	check(name, px[(y3 + b / 2) * W + x3] != 0x24262c && px[(y3 + b / 2) * W + x3] != 0x1e3c9c && px[(y3 + b / 2) * W + cx + 1] == 0x1e3c9c && px[(y3 + b - 2) * W + cx + b * 5 / 7 - 2] == 0x24262c, "a PS2 card")
 }

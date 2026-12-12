@@ -219,6 +219,8 @@ main :: proc() {
 	}
 	data, _ := filepath.join({tmp, "data"}, context.allocator)
 	play.cover_base = strings.concatenate({"file://", tmp, "/covers_repo"})
+	play.cover_dat_base = strings.concatenate({"file://", tmp, "/covers_dat"})
+	play.cover_list_base = strings.concatenate({"file://", tmp, "/covers_list"})
 	os.set_env(core.env_name("DATA"), data)
 	os.set_env(core.env_name("HEADLESS"), "1")
 	os.set_env(core.env_name("FRAMES"), fmt.tprint(FRAMES))

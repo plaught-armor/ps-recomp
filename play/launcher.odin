@@ -782,17 +782,20 @@ launcher_setting_text :: proc(l: ^Launcher, c: Setting_Choice) -> (text: string,
 // card browser, its text White over a Shadow; the settings screen keeps
 // Back.
 Color :: enum u32 {
-	Back    = 0x14181e,
-	Text    = 0xd8d8d8,
-	Dim     = 0x80868e,
-	Select  = 0x2c4c70,
-	Missing = 0xd07070,
-	Toast   = 0x703030,
-	Light   = 0xa8a8a0,
-	Dark    = 0x303030,
-	White   = 0xffffff,
-	Title   = 0xf0d048,
-	Shadow  = 0x18181a,
+	Back      = 0x14181e,
+	Text      = 0xd8d8d8,
+	Dim       = 0x80868e,
+	Select    = 0x2c4c70,
+	Missing   = 0xd07070,
+	Toast     = 0x703030,
+	Light     = 0xa8a8a0,
+	Dark      = 0x303030,
+	White     = 0xffffff,
+	Title     = 0xf0d048,
+	Shadow    = 0x18181a,
+	Card      = 0x24262c, // a stand-in case (draw_card)
+	Spine_PS1 = 0xb0b2ba, // its spine: PS1 grey
+	Spine_PS2 = 0x1e3c9c, // PS2 blue
 }
 
 // The header's left lines, in characters: "Library: 999 games". The
@@ -1000,7 +1003,7 @@ glow :: proc(px: []u32, lo: Layout, cx, cy, r: int) {
 
 // Game i's grid item at (x, y), floating on the background: its save icon
 // (a PS1 one at its frame for l.vblank) clear around it, else its cover
-// art, else its title in small letters, red for a missing disc; a missing
+// art, else a card standing in for its case (draw_card); a missing
 // disc's item underlined red, a set's item with its disc count in the
 // corner.
 @(private = "file")
@@ -1021,7 +1024,7 @@ draw_block :: proc(l: ^Launcher, px: []u32, i, x, y: int) {
 	case .PS2, .Cover:
 		blit(px, lo, icon.px, ICON_PS2, ICON_PS2, x, y, b, b)
 	case .None:
-		block_title(px, lo, g.title, x, y, b, .Missing if missing else .White)
+		draw_card(px, lo, g.title, g.system, x, y, b, .Missing if missing else .White)
 	}
 	if missing {
 		fill(px, lo.w, x, y + b - 2 * s, b, 2 * s, .Missing)
@@ -1038,37 +1041,75 @@ draw_block :: proc(l: ^Launcher, px: []u32, i, x, y: int) {
 	}
 }
 
-// title in letters of half the scale (at least 1) wrapped at spaces to a
-// side x side square at (x, y), a word too long for a line cut where the
-// line ends, the lines past the square's last left out.
+// The stand-in for a game with no picture, in a side x side square at
+// (x, y): a flat card the shape of its case, a PS2 case's upright 5:7 or a
+// PS1 jewel case's square, the case's colour with a strip of the system's
+// colour down its left like a spine, and its title in colour c centred on
+// the rest.
 @(private = "file")
-block_title :: proc(px: []u32, lo: Layout, title: string, x, y, side: int, c: Color) {
+draw_card :: proc(px: []u32, lo: Layout, title, system: string, x, y, side: int, c: Color) {
+	w, spine := side, Color.Spine_PS1
+	if system == "ps2" {
+		w, spine = max(side * 5 / 7, 1), .Spine_PS2
+	}
+	cx := x + (side - w) / 2
+	sw := max(side / 8, 1)
+	fill(px, lo.w, cx, y, w, side, .Card)
+	fill(px, lo.w, cx, y, sw, side, spine)
+	pad := max(lo.scale, 1)
+	block_title(px, lo, title, cx + sw + pad, y + pad, w - sw - 2 * pad, side - 2 * pad, c)
+}
+
+// title in letters of half the scale (at least 1) wrapped at spaces to a
+// w x h box at (x, y), each line centred and the lines centred down it, a
+// word too long for a line cut where the line ends, the lines past the
+// box's last left out.
+@(private = "file")
+block_title :: proc(px: []u32, lo: Layout, title: string, x, y, w, h: int, c: Color) {
 	k := max(lo.scale / 2, 1)
 	step := core.FONT_GLYPH * k
-	cols, rows := side / step, side / (step + k)
-	line, at := 0, 0
+	cols, rows := w / step, h / (step + k)
+	if cols <= 0 || rows <= 0 {
+		return
+	}
+	lines := make([dynamic]string, 0, rows, context.temp_allocator)
 	rest := strings.trim_space(title)
-	// Each pass starts a line or takes at least one rune of rest.
-	for len(rest) > 0 && line < rows && cols > 0 {
-		end := strings.index_byte(rest, ' ')
-		word := rest[:end if end >= 0 else len(rest)]
-		n := utf8.rune_count_in_string(word)
-		if at > 0 && at + 1 + n > cols {
-			line, at = line + 1, 0
-			continue
+	// Each pass takes one line: the words that fit, else the start of a
+	// word too long for a line.
+	for len(rest) > 0 && len(lines) < rows {
+		end, n := 0, 0
+		for words := rest; len(words) > 0; {
+			cut := strings.index_byte(words, ' ')
+			word := words[:cut if cut >= 0 else len(words)]
+			add := utf8.rune_count_in_string(word) + (1 if n > 0 else 0)
+			if n + add > cols {
+				break
+			}
+			n += add
+			end = len(rest) - len(words) + len(word)
+			words = strings.trim_left(words[len(word):], " ")
 		}
-		if at > 0 {
-			at += 1
+		if end == 0 {
+			end = rune_offset(rest, cols)
 		}
-		take := word[:rune_offset(word, min(n, cols - at))]
-		for r in take {
+		append(&lines, rest[:end])
+		rest = strings.trim_left(rest[end:], " ")
+	}
+	ty := y + (h - len(lines) * (step + k) + k) / 2
+	for line, li in lines {
+		n := min(utf8.rune_count_in_string(line), cols)
+		lx, ly := x + (w - n * step) / 2, ty + li * (step + k)
+		at := 0
+		for r in line {
+			if at >= n {
+				break
+			}
 			if r < 0x80 {
-				core.font_glyph(px, lo.w, u8(r), x + at * step + k, y + line * (step + k) + k, u32(Color.Shadow), k)
-				core.font_glyph(px, lo.w, u8(r), x + at * step, y + line * (step + k), u32(c), k)
+				core.font_glyph(px, lo.w, u8(r), lx + at * step + k, ly + k, u32(Color.Shadow), k)
+				core.font_glyph(px, lo.w, u8(r), lx + at * step, ly, u32(c), k)
 			}
 			at += 1
 		}
-		rest = strings.trim_left(rest[len(take):], " ")
 	}
 }
 

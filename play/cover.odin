@@ -1,13 +1,23 @@
 #+build !wasi
 // Cover art: each game's box front, from libretro-thumbnails
-// (https://github.com/libretro-thumbnails), shown on a game's block when it
-// has no save icon and in the details panel.
+// (https://github.com/libretro-thumbnails), shown on a game's grid item when
+// it has no save icon.
 //
 // A cover is <repo>/master/Named_Boxarts/<name>.png on raw.githubusercontent.com,
-// repo Sony_-_PlayStation or Sony_-_PlayStation_2, name the game's first disc's
-// file name as Redump names it (no extension, no " (Disc N)" tag) with each
-// of &*/:`<>?\| and '"' made '_', as the repositories name their files. A
-// cover the repository keeps as a link to another game's is a git symlink,
+// repo Sony_-_PlayStation or Sony_-_PlayStation_2, name a Redump name with
+// each of &*/:`<>?\| and '"' made '_', as the repositories name their files.
+// The names asked, in order, until one is there:
+//
+// 1. the game's first disc's file name (no extension, no " (Disc N)" tag);
+// 2. that name with the serial's region after its title (cover_region_name);
+// 3. the name Redump gives the serial, from libretro-database's Redump dat
+//    for the system, as it is and without its " (Disc N)" tag;
+// 4. names 1 and 2 with " (Disc 1)" after them, as the repositories name a
+//    set's first disc;
+// 5. the closest name in the repository's Named_Boxarts listing (GitHub's
+//    git trees API) with the same title before its first " (", logged.
+//
+// A cover the repository keeps as a link to another game's is a git symlink,
 // which the raw server sends as the target's file name: that name is fetched
 // in its place, once.
 //
@@ -15,11 +25,15 @@
 // time, by running curl, so the launcher never waits on the network. It
 // decodes each PNG once and keeps it shrunk to fit a COVER_BOX square, as
 // <data>/covers/<id>.ppm (id: the game's first disc's), so a start reads
-// small pictures and decodes no PNG. A cover the repository does not have
-// (404) leaves <id>.miss and is not asked for again; any other failure
-// leaves nothing, so a later start asks again. No curl: no covers, one line
-// on stderr. The "Download covers" setting (core .Covers, "0" off) stops new
-// fetches; covers already kept still show.
+// small pictures and decodes no PNG. A game none of whose names is there
+// (404) leaves <id>.miss holding MISS_MARK and is not asked for again; any
+// other failure leaves nothing, so a later start asks again. The dat and
+// the listing are fetched only when a game gets as far as needing them,
+// kept as <data>/covers/<repo>.dat and <repo>.names (one name a line), and
+// fetched again only when the kept one does not have what a game needs,
+// once a start. No curl: no covers, one line on stderr. The "Download
+// covers" setting (core .Covers, "0" off) stops new fetches; covers already
+// kept still show.
 package play
 
 import "base:runtime"
@@ -28,6 +42,7 @@ import "core:image"
 import "core:image/png"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -40,6 +55,19 @@ COVER_BOX :: core.THUMB_W
 // Where covers are fetched from: each repository's directory is
 // <cover_base>/<repo>. Tests point it at their own files.
 cover_base := "https://raw.githubusercontent.com/libretro-thumbnails"
+
+// Where the Redump dats are fetched from: <cover_dat_base>/<system's dat
+// name>. Tests point it at their own files.
+cover_dat_base := "https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/redump"
+
+// Where the repositories' listings are fetched from: a repository's
+// Named_Boxarts listing is <cover_list_base>/<repo>/git/trees/master:Named_Boxarts.
+// Tests point it at their own files.
+cover_list_base := "https://api.github.com/repos/libretro-thumbnails"
+
+// What a miss record holds. One without it (an older one, from before the
+// dat and listing were asked) is asked again.
+MISS_MARK :: "2"
 
 // What one fetch did.
 Cover_Got :: enum {
@@ -56,20 +84,43 @@ cover_fetch: proc(url, out: string) -> Cover_Got = curl_fetch
 @(private = "file")
 COVER_LINK_MAX :: 256
 
-// The fetch thread and its work: games' ids, cover URLs and the URLs asked
-// when those are not there (alts, "" for none), heap allocated, freed when
-// the thread is joined. got counts covers kept so far, busy is
-// set while the thread runs, stop asks it to end after its current fetch.
+// The fetch thread and its work: games' ids, systems, plain cover names
+// (cover_name) and serials, heap allocated, freed when the thread is
+// joined. index holds each system's dat and listing (0 PS1, 1 PS2) once a
+// game needs them, the thread's own, freed when it ends. got counts covers
+// kept so far, busy is set while the thread runs, stop asks it to end
+// after its current fetch.
 @(private = "file")
 Cover_Worker :: struct {
-	thread: ^thread.Thread,
-	dir:    string,
-	ids:    []string,
-	urls:   []string,
-	alts:   []string,
-	got:    int,
-	busy:   bool,
-	stop:   bool,
+	thread:  ^thread.Thread,
+	dir:     string,
+	ids:     []string,
+	systems: []string,
+	names:   []string,
+	serials: []string,
+	index:   [2]Cover_Index,
+	got:     int,
+	busy:    bool,
+	stop:    bool,
+}
+
+// One system's look-up files: its Redump dat and its Named_Boxarts listing
+// (a name a line), nil until a game needs them; fresh when fetched this
+// start, so not fetched again.
+@(private = "file")
+Cover_Index :: struct {
+	dat:         []u8,
+	names:       []u8,
+	dat_fresh:   bool,
+	names_fresh: bool,
+}
+
+// The look-up files of the index, each a file of the data directory's
+// covers folder named for the system's repository.
+@(private = "file")
+Cover_File :: enum {
+	Dat,
+	Names,
 }
 
 @(private = "file")
@@ -79,17 +130,30 @@ worker: Cover_Worker
 // a " (Disc N)" tag, each character libretro-thumbnails cannot name a file
 // with made '_'.
 cover_name :: proc(path: string, allocator := context.allocator) -> string {
-	stem := filepath.stem(filepath.base(path))
-	b := strings.builder_make(0, len(stem), allocator)
-	for i := 0; i < len(stem); i += 1 {
-		if n := disc_tag(stem[i:]); n > 0 {
+	return cover_title_name(filepath.stem(filepath.base(path)), true, allocator)
+}
+
+// A Redump name as libretro-thumbnails names its file: each character it
+// cannot name a file with made '_', spaces at either end cut, and its
+// " (Disc N)" tags left out when strip.
+cover_title_name :: proc(name: string, strip: bool, allocator := context.allocator) -> string {
+	b := strings.builder_make(0, len(name), allocator)
+	for i := 0; i < len(name); i += 1 {
+		if n := disc_tag(name[i:]); strip && n > 0 {
 			i += n - 1
 			continue
 		}
-		c := stem[i]
+		c := name[i]
 		strings.write_byte(&b, '_' if strings.index_byte("&*/:`<>?\\|\"", c) >= 0 else c)
 	}
-	return strings.to_string(b)
+	s := strings.to_string(b)
+	trimmed := strings.trim_space(s)
+	if len(trimmed) == len(s) {
+		return s
+	}
+	out := strings.clone(trimmed, allocator)
+	strings.builder_destroy(&b)
+	return out
 }
 
 // The length of a " (Disc N)" tag at the start of s, N one or more digits,
@@ -129,8 +193,111 @@ cover_region_name :: proc(name, serial: string, allocator := context.allocator) 
 // The URL of the cover named name for system ("ps1" or "ps2"), the name
 // percent-encoded.
 cover_url :: proc(system, name: string, allocator := context.allocator) -> string {
-	repo := "Sony_-_PlayStation_2" if system == "ps2" else "Sony_-_PlayStation"
-	return fmt.aprintf("%s/%s/master/Named_Boxarts/%s.png", cover_base, repo, url_encode(name, context.temp_allocator), allocator = allocator)
+	return fmt.aprintf("%s/%s/master/Named_Boxarts/%s.png", cover_base, cover_repo(system), url_encode(name, context.temp_allocator), allocator = allocator)
+}
+
+// The libretro-thumbnails repository of system ("ps1" or "ps2").
+@(private = "file")
+cover_repo :: proc(system: string) -> string {
+	return "Sony_-_PlayStation_2" if system == "ps2" else "Sony_-_PlayStation"
+}
+
+// The name of the game the Redump dat dat gives serial: the first game
+// block with a serial line exactly serial; "" when none has it.
+cover_dat_name :: proc(dat: []u8, serial: string) -> string {
+	if serial == "" {
+		return ""
+	}
+	s := string(dat)
+	at := strings.index(s, fmt.tprintf("serial \"%s\"", serial))
+	if at < 0 {
+		return ""
+	}
+	start := strings.last_index(s[:at], "game (")
+	if start < 0 {
+		return ""
+	}
+	n := strings.index(s[start:at], "name \"")
+	if n < 0 {
+		return ""
+	}
+	rest := s[start + n + len("name \""):at]
+	end := strings.index_byte(rest, '"')
+	return rest[:end] if end >= 0 else ""
+}
+
+// The names of the .png files in a GitHub git trees answer (JSON), without
+// ".png", one a line. A name with an escape in it is left out: the
+// repositories make '"' and '\' '_'.
+cover_list_names :: proc(json: []u8, allocator := context.allocator) -> []u8 {
+	b := strings.builder_make(0, len(json) / 8, allocator)
+	s := string(json)
+	for {
+		at := strings.index(s, "\"path\":")
+		if at < 0 {
+			break
+		}
+		s = strings.trim_left(s[at + len("\"path\":"):], " \t\r\n")
+		if !strings.has_prefix(s, "\"") {
+			continue
+		}
+		s = s[1:]
+		end := strings.index_byte(s, '"')
+		if end < 0 {
+			break
+		}
+		name := s[:end]
+		s = s[end + 1:]
+		if strings.has_suffix(name, ".png") && strings.index_byte(name, '\\') < 0 {
+			strings.write_string(&b, name[:len(name) - len(".png")])
+			strings.write_byte(&b, '\n')
+		}
+	}
+	return b.buf[:]
+}
+
+// The name in names (one a line) closest to the game named title with
+// serial: one with the same title before its first " (", case aside; of
+// those, one with the serial's region, then one that is no set's later
+// disc, then one that is no demo or test disc, then the shortest. "" when
+// none has the title.
+cover_list_pick :: proc(names, title, serial: string) -> string {
+	lead := cover_lead(title)
+	if lead == "" {
+		return ""
+	}
+	region := serial_region(serial)
+	best, best_score := "", min(int)
+	rest := names
+	for line in strings.split_lines_iterator(&rest) {
+		if !strings.equal_fold(cover_lead(line), lead) {
+			continue
+		}
+		score := 0
+		if region != "" && strings.contains(line, region) {
+			score += 4
+		}
+		if at := strings.index(line, " (Disc "); at >= 0 && !strings.has_prefix(line[at:], " (Disc 1)") {
+			score -= 8
+		}
+		for word in ([?]string{"Demo", "Beta", "Proto", "Taikenban", "Kiosk", "Preview", "Trial"}) {
+			if strings.contains(line, word) {
+				score -= 2
+				break
+			}
+		}
+		if score > best_score || (score == best_score && len(line) < len(best)) {
+			best, best_score = line, score
+		}
+	}
+	return best
+}
+
+// name's title: the part before its first " (", spaces cut.
+@(private = "file")
+cover_lead :: proc(name: string) -> string {
+	cut := strings.index(name, " (")
+	return strings.trim_space(name[:cut if cut >= 0 else len(name)])
 }
 
 // s with every byte but A-Z a-z 0-9 - . _ ~ written %XX.
@@ -172,34 +339,35 @@ covers_start :: proc(data: string, games: []Game, discs: []Library_Disc, global:
 		return
 	}
 	ids := make([dynamic]string)
-	urls := make([dynamic]string)
-	alts := make([dynamic]string)
+	systems := make([dynamic]string)
+	names := make([dynamic]string)
+	serials := make([dynamic]string)
 	for g in games {
 		id := cover_id(g, discs)
-		if os.exists(cover_path(data, id, ".ppm")) || os.exists(cover_path(data, id, ".miss")) {
+		if os.exists(cover_path(data, id, ".ppm")) {
+			continue
+		}
+		if mark, err := os.read_entire_file(cover_path(data, id, ".miss"), context.temp_allocator); err == nil && string(mark) == MISS_MARK {
 			continue
 		}
 		d := discs[g.discs[0]]
 		append(&ids, strings.clone(id))
-		plain := cover_name(d.info[.Path], context.temp_allocator)
-		append(&urls, cover_url(d.info[.System], plain))
-		tagged := cover_region_name(plain, d.info[.Serial], context.temp_allocator)
-		append(&alts, cover_url(d.info[.System], tagged) if tagged != "" else "")
+		append(&systems, strings.clone(d.info[.System]))
+		append(&names, cover_name(d.info[.Path]))
+		append(&serials, strings.clone(d.info[.Serial]))
 	}
 	if len(ids) == 0 {
-		delete(ids)
-		delete(urls)
-		delete(alts)
+		free_strings(ids[:], systems[:], names[:], serials[:])
 		return
 	}
 	dir, _ := filepath.join({data, "covers"})
 	if err := os.make_directory_all(dir); err != nil && !(err == .Exist && os.is_dir(dir)) {
 		fmt.eprintln("play: cannot make", dir)
 		delete(dir)
-		free_strings(ids[:], urls[:], alts[:])
+		free_strings(ids[:], systems[:], names[:], serials[:])
 		return
 	}
-	worker.dir, worker.ids, worker.urls, worker.alts = dir, ids[:], urls[:], alts[:]
+	worker.dir, worker.ids, worker.systems, worker.names, worker.serials = dir, ids[:], systems[:], names[:], serials[:]
 	sync.atomic_store(&worker.stop, false)
 	sync.atomic_store(&worker.busy, true)
 	worker.thread = thread.create_and_start_with_data(&worker, cover_work)
@@ -234,9 +402,10 @@ covers_wait :: proc() {
 		return
 	}
 	thread.destroy(worker.thread)
-	free_strings(worker.ids, worker.urls, worker.alts)
+	free_strings(worker.ids, worker.systems, worker.names, worker.serials)
 	delete(worker.dir)
-	worker.thread, worker.dir, worker.ids, worker.urls, worker.alts = nil, "", nil, nil, nil
+	worker.thread, worker.dir = nil, ""
+	worker.ids, worker.systems, worker.names, worker.serials = nil, nil, nil, nil
 }
 
 @(private = "file")
@@ -254,11 +423,16 @@ free_strings :: proc(lists: ..[]string) {
 cover_work :: proc(p: rawptr) {
 	w := (^Cover_Worker)(p)
 	defer sync.atomic_store(&w.busy, false)
-	for id, i in w.ids {
+	defer for &x in w.index {
+		delete(x.dat)
+		delete(x.names)
+		x = {}
+	}
+	for _, i in w.ids {
 		if sync.atomic_load(&w.stop) {
 			break
 		}
-		got := cover_get(w.dir, id, w.urls[i], w.alts[i])
+		got := cover_get(w, i)
 		free_all(context.temp_allocator)
 		if got == .No_Tool {
 			fmt.eprintln("play: no curl to fetch cover art with")
@@ -270,17 +444,53 @@ cover_work :: proc(p: rawptr) {
 	}
 }
 
-// Fetch one game's cover into dir as <id>.ppm, from url, else from alt when
-// url is not there; record its miss as <id>.miss when neither is.
+// Fetch game i of the work's cover into its folder as <id>.ppm, asking its
+// names in the order the file's doc gives until one is there; record its
+// miss as <id>.miss when none is. A fetch that fails another way ends the
+// asking and leaves no record.
 @(private = "file")
-cover_get :: proc(dir, id, url, alt: string) -> Cover_Got {
+cover_get :: proc(work: ^Cover_Worker, i: int) -> Cover_Got {
+	dir, id, system, plain, serial := work.dir, work.ids[i], work.systems[i], work.names[i], work.serials[i]
 	part, _ := filepath.join({dir, strings.concatenate({id, ".part"}, context.temp_allocator)}, context.temp_allocator)
 	defer os.remove(part)
-	body, got := cover_png(url, part)
-	if got == .Missing && alt != "" {
-		body, got = cover_png(alt, part)
+	miss, _ := filepath.join({dir, strings.concatenate({id, ".miss"}, context.temp_allocator)}, context.temp_allocator)
+	region := cover_region_name(plain, serial, context.temp_allocator)
+	asked := make([dynamic]string, 0, 8, context.temp_allocator)
+	body: []u8
+	got := Cover_Got.Missing
+	found := ""
+	stages: for stage in 0 ..< 4 {
+		names: [2]string
+		switch stage {
+		case 0:
+			names = {plain, region}
+		case 1:
+			if dat := cover_index_name(work, system, serial); dat != "" {
+				names = {cover_title_name(dat, false, context.temp_allocator), cover_title_name(dat, true, context.temp_allocator)}
+			}
+		case 2:
+			if plain != "" {
+				names = {fmt.tprintf("%s (Disc 1)", plain), fmt.tprintf("%s (Disc 1)", region) if region != "" else ""}
+			}
+		case 3:
+			names[0] = cover_index_pick(work, id, system, plain, serial)
+		}
+		for name in names {
+			if name == "" || slice.contains(asked[:], name) {
+				continue
+			}
+			append(&asked, name)
+			body, got = cover_png(cover_url(system, name, context.temp_allocator), part)
+			if got != .Missing {
+				found = name
+				break stages
+			}
+		}
 	}
 	if got == .Got {
+		if found != plain {
+			fmt.eprintfln("play: cover for %s found as %q", id, found)
+		}
 		w, h, rgb, ok := png_fit(body, COVER_BOX)
 		if !ok {
 			got = .Missing
@@ -291,14 +501,110 @@ cover_get :: proc(dir, id, url, alt: string) -> Cover_Got {
 				_ = os.remove(tmp)
 				return .Failed
 			}
+			// An older miss record for it is now wrong.
+			_ = os.remove(miss)
 			return .Got
 		}
 	}
 	if got == .Missing {
-		miss, _ := filepath.join({dir, strings.concatenate({id, ".miss"}, context.temp_allocator)}, context.temp_allocator)
-		_ = os.write_entire_file(miss, nil)
+		_ = os.write_entire_file(miss, transmute([]u8)string(MISS_MARK))
 	}
 	return got
+}
+
+// The name the system's Redump dat gives serial, read from the kept dat,
+// fetched when there is none or the kept one lacks serial (once a start);
+// "" when the dat does not have it. The name is in the work's index.
+@(private = "file")
+cover_index_name :: proc(work: ^Cover_Worker, system, serial: string) -> string {
+	if serial == "" {
+		return ""
+	}
+	x := &work.index[1 if system == "ps2" else 0]
+	if x.dat == nil {
+		x.dat = cover_index_read(work.dir, system, .Dat)
+	}
+	name := cover_dat_name(x.dat, serial)
+	if name == "" && !x.dat_fresh {
+		x.dat_fresh = true
+		if fresh := cover_index_fetch(work.dir, system, .Dat); fresh != nil {
+			delete(x.dat)
+			x.dat = fresh
+			name = cover_dat_name(x.dat, serial)
+		}
+	}
+	return name
+}
+
+// The closest name to plain in the system's Named_Boxarts listing
+// (cover_list_pick), read from the kept listing, fetched when there is
+// none or the kept one has no match (once a start), and logged with the
+// game's id; "" when the listing has none. The name is in the work's index.
+@(private = "file")
+cover_index_pick :: proc(work: ^Cover_Worker, id, system, plain, serial: string) -> string {
+	x := &work.index[1 if system == "ps2" else 0]
+	if x.names == nil {
+		x.names = cover_index_read(work.dir, system, .Names)
+	}
+	pick := cover_list_pick(string(x.names), plain, serial)
+	if pick == "" && !x.names_fresh {
+		x.names_fresh = true
+		if fresh := cover_index_fetch(work.dir, system, .Names); fresh != nil {
+			delete(x.names)
+			x.names = fresh
+			pick = cover_list_pick(string(x.names), plain, serial)
+		}
+	}
+	if pick != "" {
+		fmt.eprintfln("play: cover for %s: closest listed name to %q is %q", id, plain, pick)
+	}
+	return pick
+}
+
+// <dir>/<repo>.dat or <repo>.names for system.
+@(private = "file")
+cover_index_path :: proc(dir, system: string, file: Cover_File) -> string {
+	p, _ := filepath.join({dir, strings.concatenate({cover_repo(system), ".dat" if file == .Dat else ".names"}, context.temp_allocator)}, context.temp_allocator)
+	return p
+}
+
+// The kept look-up file, heap allocated; nil when there is none.
+@(private = "file")
+cover_index_read :: proc(dir, system: string, file: Cover_File) -> []u8 {
+	body, err := os.read_entire_file(cover_index_path(dir, system, file), context.allocator)
+	return body if err == nil else nil
+}
+
+// Fetch the look-up file and keep it (the listing as cover_list_names
+// makes it): its body, heap allocated; nil when the fetch fails.
+@(private = "file")
+cover_index_fetch :: proc(dir, system: string, file: Cover_File) -> []u8 {
+	path := cover_index_path(dir, system, file)
+	part := strings.concatenate({path, ".part"}, context.temp_allocator)
+	defer os.remove(part)
+	url: string
+	switch file {
+	case .Dat:
+		url = fmt.tprintf("%s/%s.dat", cover_dat_base, url_encode("Sony - PlayStation 2" if system == "ps2" else "Sony - PlayStation", context.temp_allocator))
+	case .Names:
+		url = fmt.tprintf("%s/%s/git/trees/master:Named_Boxarts", cover_list_base, cover_repo(system))
+	}
+	if cover_fetch(url, part) != .Got {
+		return nil
+	}
+	body, err := os.read_entire_file(part, context.allocator)
+	if err != nil {
+		return nil
+	}
+	if file == .Names {
+		names := cover_list_names(body)
+		delete(body)
+		body = names
+	}
+	if os.write_entire_file(path, body) != nil {
+		fmt.eprintln("play: cannot keep", path)
+	}
+	return body
 }
 
 // Fetch the PNG at url through the file part, following a symlink one hop:
