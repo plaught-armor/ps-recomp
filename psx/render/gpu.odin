@@ -547,6 +547,10 @@ Prim_Mode :: struct {
 	// decal lying on another.
 	world:      bool,
 	decal:      bool,
+	// A copy of its CLUT's row to read in place of VRAM's (index + 1 in
+	// raster.keeps; 0 none): kept when a move rewrote the row while the draw
+	// was queued (clut_keep).
+	clut_keep:  u8,
 	clut_x:     i32,
 	clut_y:     i32,
 }
@@ -585,7 +589,7 @@ Texel_Map :: struct {
 	and_u, or_u, and_v, or_v: u32,
 	tex_x, tex_y:             i32,
 	tp:                       u32,
-	// The CLUT's row in VRAM, and its column.
+	// The CLUT's row (VRAM's, or a copy kept for the draw) and column.
 	clut:                     [^]u16,
 	clut_x:                   i32,
 	// Where a 15-bit page's texels are: VRAM, or the wide picture's buffers,
@@ -603,7 +607,7 @@ texel_map :: #force_inline proc(st: ^Draw_State, m: ^Prim_Mode) -> Texel_Map {
 		tex_x = st.tex_x,
 		tex_y = st.tex_y,
 		tp = st.tp,
-		clut = raw_data(vram[vram_row(m.clut_y):]),
+		clut = m.clut_keep > 0 ? raw_data(raster.keeps[m.clut_keep - 1][:]) : raw_data(vram[vram_row(m.clut_y):]),
 		clut_x = m.clut_x,
 		src = m.from_wide ? raw_data(wide.t.pix) : raw_data(vram[:]),
 	}
@@ -2728,7 +2732,7 @@ move_image :: proc(sx, sy, dx, dy, w, h: i32, reads := true) #no_bounds_check {
 	if sx == dx && sy == dy {
 		return
 	}
-	raster_sync()
+	raster_sync_move(sx, sy, dx, dy, w, h)
 	if reads {
 		hi_only_read(sx, sy, w, h)
 	}

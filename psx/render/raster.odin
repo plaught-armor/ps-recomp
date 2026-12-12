@@ -175,6 +175,12 @@ raster: struct {
 	fly_masks:     [FLY_MASKS]Mask,
 	fly_reads:     Reads,
 	fly_touch:     Touch,
+	// Copies of CLUT rows kept for queued draws (clut_keep): CLUT_KEEP for
+	// the queues from keep * CLUT_KEEP, as many for the batch in flight, and
+	// the count each holds.
+	keeps:         [2 * CLUT_KEEP][VRAM_W]u16,
+	keep:          int,
+	kept:          [2]int,
 	// The hi-res target's passes and VRAM's, one of each per band.
 	passes:        [MAX_BANDS]Raster,
 	native_passes: [MAX_BANDS]Raster,
@@ -466,6 +472,9 @@ raster_fly :: proc() -> bool {
 		row |= raster.writes[i]
 	}
 	raster.reads, raster.writes, raster.touch = {}, {}, {}
+	// The batch's CLUT copies go with it; the last batch's are free.
+	raster.keep = 1 - raster.keep
+	raster.kept[raster.keep] = 0
 	n := len(raster.fly.native) > 0 ? 2 * raster.bands : raster.bands
 	raster.job, raster.data = raster_band, &raster.fly
 	raster.next, raster.jobs = 0, n
@@ -591,6 +600,100 @@ raster_sync_write :: proc(x, y, w, h: i32) {
 	} else {
 		raster_fly_write(x, y, w, h)
 	}
+}
+
+// Before move_image's copy of VRAM's sx, sy, w x h to dx, dy: draw the queues
+// if a queued draw meets it (move_meets), and wait for the batch in flight if
+// that does. Any other copy goes ahead of the queues, left to be drawn while
+// the game runs on (raster_fly): 041b's burning forest cycles a CLUT mid-walk
+// every frame, and drawing the queues there left its frames nothing to draw so.
+raster_sync_move :: proc(sx, sy, dx, dy, w, h: i32) {
+	if stream_on() || gpu_vk.on || prim_queue.prim_n > 0 {
+		raster_sync()
+		return
+	}
+	if raster_queued() && (move_meets(&raster.reads, &raster.touch, &raster.writes, sx, sy, dx, dy, w, h) || !clut_keep(dx, dy, w, h)) {
+		raster_run()
+	} else if raster.flying && (target_count == 2 || move_meets(&raster.fly_reads, &raster.fly_touch, nil, sx, sy, dx, dy, w, h) || clut_hit(&raster.fly_reads, dx, dy, w, h)) {
+		// The copy marks the hi-res target's glow tiles (bloom_mark), as
+		// the batch's bands do theirs.
+		raster_wait()
+	}
+}
+
+// Whether move_image's copy meets draws, CLUTs aside (clut_keep): pixels
+// they draw in either area (drawn, and VRAM's writes when given), texels they
+// read in the one written, or the wide target's rows wide_move copies when
+// they draw them. No draw left queued reads the wide target (wide_feed draws
+// its own before it returns).
+@(private = "file")
+move_meets :: proc(r: ^Reads, t: ^Touch, writes: ^Cells, sx, sy, dx, dy, w, h: i32) -> bool {
+	if cells_hit(&t.drawn, sx, sy, w, h) || cells_hit(&t.drawn, dx, dy, w, h) || cells_hit(&r.pages, dx, dy, w, h) {
+		return true
+	}
+	if writes != nil && (cells_hit(writes, sx, sy, w, h) || cells_hit(writes, dx, dy, w, h)) {
+		return true
+	}
+	if wide.margin == 0 || dx >= WIDE_COLS {
+		return false
+	}
+	from, to := cell_rows(sy, h), cell_rows(dy, h)
+	return t.wide_rows & (from | to) != 0
+}
+
+// CLUT rows a walk's queues can keep copies of (clut_keep).
+@(private)
+CLUT_KEEP :: 8
+
+// Before move_image writes VRAM's dx, dy, w x h, which queued draws reach
+// only through their CLUTs: keep a copy of the CLUT rows under it, which the
+// draws on them read in place of VRAM's, as they would have before the move.
+// The queues' writes are none of the texels they read (raster_queue), so the
+// rows are what they would read were they drawn now. False when the copies do
+// not fit.
+@(private = "file")
+clut_keep :: proc(dx, dy, w, h: i32) -> bool {
+	r := &raster.reads
+	if !clut_hit(r, dx, dy, w, h) {
+		return true
+	}
+	rows: [CLUT_KEEP]i32
+	n := 0
+	for i in 0 ..< min(h, VRAM_H) {
+		y := (dy + i) & (VRAM_H - 1)
+		bit := u8(1) << u32(y & 7)
+		if r.clut_rows[y >> 3] & bit == 0 {
+			continue
+		}
+		if raster.kept[raster.keep] + n == CLUT_KEEP {
+			return false
+		}
+		rows[n] = y
+		n += 1
+	}
+	at := raster.keep * CLUT_KEEP + raster.kept[raster.keep]
+	for y, i in rows[:n] {
+		copy(raster.keeps[at + i][:], vram[y * VRAM_W:][:VRAM_W])
+		// Its readers read the copy from now on.
+		r.clut_rows[y >> 3] &~= u8(1) << u32(y & 7)
+	}
+	lists := [3]^[dynamic]Draw{&raster.draws, &raster.native, &raster.wide}
+	for list in lists {
+		for &d in list {
+			m := &d.m
+			if !m.textured || d.env.st.tp >= 2 || m.clut_keep != 0 {
+				continue
+			}
+			for y, i in rows[:n] {
+				if m.clut_y & (VRAM_H - 1) == y {
+					m.clut_keep = u8(at + i + 1)
+					break
+				}
+			}
+		}
+	}
+	raster.kept[raster.keep] += n
+	return true
 }
 
 // Draw the queues before laying ghost layers. The batch in flight draws on:
@@ -891,6 +994,7 @@ raster_run :: proc() {
 	clear(&raster.wide)
 	clear(&raster.native)
 	raster.reads, raster.writes, raster.touch = {}, {}, {}
+	raster.kept[raster.keep] = 0
 }
 
 @(private)
