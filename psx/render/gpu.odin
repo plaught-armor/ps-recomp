@@ -585,7 +585,9 @@ Texel_Map :: struct {
 	and_u, or_u, and_v, or_v: u32,
 	tex_x, tex_y:             i32,
 	tp:                       u32,
-	clut_x, clut_y:           i32,
+	// The CLUT's row in VRAM, and its column.
+	clut:                     [^]u16,
+	clut_x:                   i32,
 	// Where a 15-bit page's texels are: VRAM, or the wide picture's buffers,
 	// laid out as VRAM is (Prim_Mode.from_wide).
 	src:                      [^]u16,
@@ -601,8 +603,8 @@ texel_map :: #force_inline proc(st: ^Draw_State, m: ^Prim_Mode) -> Texel_Map {
 		tex_x = st.tex_x,
 		tex_y = st.tex_y,
 		tp = st.tp,
+		clut = raw_data(vram[vram_row(m.clut_y):]),
 		clut_x = m.clut_x,
-		clut_y = m.clut_y,
 		src = m.from_wide ? raw_data(wide.t.pix) : raw_data(vram[:]),
 	}
 }
@@ -620,11 +622,11 @@ tp_texel :: #force_inline proc(tm: ^Texel_Map, $TP: u32, row: i32, u: u32) -> u1
 	when TP == 0 {
 		w := vram[row + ((tm.tex_x + i32(u >> 2)) & (VRAM_W - 1))]
 		idx := i32((w >> ((u & 3) * 4)) & 0xf)
-		return vram_pixel(tm.clut_x + idx, tm.clut_y)^
+		return tm.clut[(tm.clut_x + idx) & (VRAM_W - 1)]
 	} else when TP == 1 {
 		w := vram[row + ((tm.tex_x + i32(u >> 1)) & (VRAM_W - 1))]
 		idx := i32((w >> ((u & 1) * 8)) & 0xff)
-		return vram_pixel(tm.clut_x + idx, tm.clut_y)^
+		return tm.clut[(tm.clut_x + idx) & (VRAM_W - 1)]
 	} else {
 		return tm.src[row + ((tm.tex_x + i32(u)) & (VRAM_W - 1))]
 	}
@@ -1705,60 +1707,149 @@ tri_span :: proc($P: typeid, $PERSP: bool, $F: Plot_Flags, ra: ^Raster, m: ^Prim
 // target is copied out before the loop: a store through the target's pixels
 // may alias any of it, so plot reloads all of it at every pixel. On a phone,
 // Fou-Lu's scenes spent about half the CPU in this loop through plot.
+//
+// The loop is made again for each texture depth and, with perspective, for
+// the rare triangle whose sums need shifting (tri_span_plain_run), and a row
+// whose colour does not change along it is drawn without Gouraud stepping:
+// the phone runs about 150 instructions a pixel here and every one counts
+// (a forest's leaves are some four screens of pixels a frame).
 @(private)
 tri_span_plain :: proc($PERSP: bool, $F: Plot_Flags, ra: ^Raster, m: ^Prim_Mode, tri: ^Tri, span: Tri_Span) #no_bounds_check {
+	when .Gouraud in F {
+		// No colour change along the row: its pixels all take the row's
+		// first colour, as attr_next would leave them.
+		r, g, b := span.r, span.g, span.b
+		if r.dq | r.dr | g.dq | g.dr | b.dq | b.dr == 0 {
+			tri_span_plain_tp(PERSP, F - {.Gouraud}, ra, m, tri, span, {i32(r.q), i32(g.q), i32(b.q)})
+			return
+		}
+	}
+	tri_span_plain_tp(PERSP, F, ra, m, tri, span, {tri.v0.r, tri.v0.g, tri.v0.b})
+}
+
+@(private)
+tri_span_plain_tp :: proc($PERSP: bool, $F: Plot_Flags, ra: ^Raster, m: ^Prim_Mode, tri: ^Tri, span: Tri_Span, color: [3]i32) #no_bounds_check {
+	when .Textured in F {
+		when PERSP {
+			if tri.pw.shift > 0 {
+				switch ra.tm.tp {
+				case 0:
+					tri_span_plain_run(true, F, 0, true, ra, m, tri, span, color)
+				case 1:
+					tri_span_plain_run(true, F, 1, true, ra, m, tri, span, color)
+				case:
+					tri_span_plain_run(true, F, 2, true, ra, m, tri, span, color)
+				}
+				return
+			}
+		}
+		switch ra.tm.tp {
+		case 0:
+			tri_span_plain_run(PERSP, F, 0, false, ra, m, tri, span, color)
+		case 1:
+			tri_span_plain_run(PERSP, F, 1, false, ra, m, tri, span, color)
+		case:
+			tri_span_plain_run(PERSP, F, 2, false, ra, m, tri, span, color)
+		}
+	} else {
+		tri_span_plain_run(false, F, 2, false, ra, m, tri, span, color)
+	}
+}
+
+// clamp(clamp(t, a, b), c, d) for every t, as one clamp: the two make a
+// step that does not fall, the same as t between its two ends.
+@(private)
+clamp_then :: #force_inline proc(a, b, c, d: i32) -> (lo, hi: i32) {
+	return clamp(min(a, b), c, d), clamp(b, c, d)
+}
+
+// The row of tri_span_plain for texture depth TP (0, 1, 2: 4-bit, 8-bit,
+// 15-bit) and, with PERSP, EXACT: sums worked out at every pixel rather
+// than stepped. Untextured and flat rows take their colour from `color`.
+@(private)
+tri_span_plain_run :: proc($PERSP: bool, $F: Plot_Flags, $TP: u32, $EXACT: bool, ra: ^Raster, m: ^Prim_Mode, tri: ^Tri, span: Tri_Span, color: [3]i32) #no_bounds_check {
 	TEXTURED :: .Textured in F
 	GOURAUD :: .Gouraud in F
 	LINEAR :: TEXTURED && !PERSP
 	sp := span
-	v0 := tri.v0
 	// Only what the flags use: `when` blocks share the procedure's scope.
 	when GOURAUD || LINEAR {
 		area := tri.area
 	}
-	when PERSP {
-		v1, v2 := tri.v1, tri.v2
+	when PERSP && EXACT {
+		v0, v1, v2 := tri.v0, tri.v1, tri.v2
 		d0, d1, d2 := tri.d0, tri.d1, tri.d2
 		pw := tri.pw
-		u_lo, u_hi, v_lo, v_hi := tri.u_lo, tri.u_hi, tri.v_lo, tri.v_hi
 	}
 	when TEXTURED {
+		// Every clamp a texel coordinate goes through, made one (clamp_then).
+		// With perspective: persp_coord's bounds, which come out as -256 and
+		// 512 once rounded to a texel, then the corners' coordinates. Then
+		// the texels the triangle reads in VRAM, when it reads any.
+		u_lo, u_hi, v_lo, v_hi := min(i32), max(i32), min(i32), max(i32)
+		when PERSP {
+			u_lo, u_hi = clamp_then(-256, 512, tri.u_lo, tri.u_hi)
+			v_lo, v_hi = clamp_then(-256, 512, tri.v_lo, tri.v_hi)
+		}
+		if read := &tri.read; read.ok {
+			u_lo, u_hi = clamp_then(u_lo, u_hi, read.u.x, read.u.y)
+			v_lo, v_hi = clamp_then(v_lo, v_hi, read.tv.x, read.tv.y)
+		}
 		tm := ra.tm
+		and_u, or_u, and_v, or_v := tm.and_u, tm.or_u, tm.and_v, tm.or_v
+		tex_x, tex_y := tm.tex_x, tm.tex_y
+		when TP < 2 {
+			clut, clut_x := tm.clut, tm.clut_x
+		} else {
+			src := tm.src
+		}
 	}
-	read := tri.read
 	t := ra.t
 	pix := raw_data(t.pix)
 	row, wrap := (sp.y & (t.h - 1)) * t.w, t.w - 1
 	abr := ra.e.st.abr
-	dither := m.dither
-	ds := DITHER[sp.y & 3]
+	// No dither: offsets of nothing, so the pixel loop does not test for it.
+	ds := m.dither ? DITHER[sp.y & 3] : [4]i32{}
 	doors := ra.e.depth_on
 	door, walk := m.door, depth_walk.now
 	door_pix, walk_pix := raw_data(t.door), raw_data(t.walk)
 	for x := sp.x; x <= sp.x_end; x += 1 {
 		tu, tv: i32
 		when LINEAR {
-			tu, tv = i32(sp.u.q), i32(sp.v.q)
+			tu = clamp(i32(sp.u.q), u_lo, u_hi)
+			tv = clamp(i32(sp.v.q), v_lo, v_hi)
 		}
 		when PERSP {
-			if pw.shift > 0 {
+			when EXACT {
 				sp.pu, sp.pv, sp.pd = persp_sums(sp.a0, sp.a1, sp.a2, v0, v1, v2, pw)
 				sp.a0 += d0
 				sp.a1 += d1
 				sp.a2 += d2
 			}
-			// Nearest texel, kept within the corners' coordinates.
-			tu = clamp((persp_coord(sp.pu, sp.pd) + 128) >> 8, u_lo, u_hi)
-			tv = clamp((persp_coord(sp.pv, sp.pd) + 128) >> 8, v_lo, v_hi)
+			// The nearest texel, persp_coord's (n / d in 256ths, rounded down)
+			// plus a half, rounded down: (2 n + d) / 2 d rounded down, one
+			// division a coordinate.
+			if sp.pd > 0 {
+				d2 := sp.pd * 2
+				nu, nv := sp.pu * 2 + sp.pd, sp.pv * 2 + sp.pd
+				qu, qv := nu / d2, nv / d2
+				if nu % d2 < 0 {
+					qu -= 1
+				}
+				if nv % d2 < 0 {
+					qv -= 1
+				}
+				tu = i32(clamp(qu, i64(u_lo), i64(u_hi)))
+				tv = i32(clamp(qv, i64(v_lo), i64(v_hi)))
+			} else {
+				tu = clamp(0, u_lo, u_hi)
+				tv = clamp(0, v_lo, v_hi)
+			}
 			sp.pu += sp.dpu
 			sp.pv += sp.dpv
 			sp.pd += sp.dpd
 		}
-		if read.ok {
-			tu = clamp(tu, read.u.x, read.u.y)
-			tv = clamp(tv, read.tv.x, read.tv.y)
-		}
-		r, g, b := v0.r, v0.g, v0.b
+		r, g, b := color[0], color[1], color[2]
 		when GOURAUD {
 			r, g, b = i32(sp.r.q), i32(sp.g.q), i32(sp.b.q)
 		}
@@ -1766,12 +1857,23 @@ tri_span_plain :: proc($PERSP: bool, $F: Plot_Flags, ra: ^Raster, m: ^Prim_Mode,
 		tx := u16(0)
 		semi := .Semi in F
 		when TEXTURED {
-			tx = map_texel(&tm, tu, tv)
+			// map_texel for depth TP.
+			u := u32(tu) & and_u | or_u
+			tex_row := vram_row(tex_y + i32(u32(tv) & and_v | or_v))
+			when TP == 0 {
+				w := vram[tex_row + ((tex_x + i32(u >> 2)) & (VRAM_W - 1))]
+				tx = clut[(clut_x + i32((w >> ((u & 3) * 4)) & 0xf)) & (VRAM_W - 1)]
+			} else when TP == 1 {
+				w := vram[tex_row + ((tex_x + i32(u >> 1)) & (VRAM_W - 1))]
+				tx = clut[(clut_x + i32((w >> ((u & 1) * 8)) & 0xff)) & (VRAM_W - 1)]
+			} else {
+				tx = src[tex_row + ((tex_x + i32(u)) & (VRAM_W - 1))]
+			}
 			semi = semi && tx & 0x8000 != 0
 		}
 		if !TEXTURED || tx != 0 {
 			i := row + (x & wrap)
-			d := dither ? ds[x & 3] : 0
+			d := ds[x & 3]
 			c: u16
 			when TEXTURED {
 				c = to5(i32(tx & 31) * r >> 4, d) | to5(i32((tx >> 5) & 31) * g >> 4, d) << 5 | to5(i32((tx >> 10) & 31) * b >> 4, d) << 10 | (tx & 0x8000)
