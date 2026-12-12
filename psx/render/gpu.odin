@@ -886,6 +886,10 @@ gpu_ghost_flush :: proc() {
 	// The Vulkan target's flush is queued after its draws: only VRAM's are
 	// drawn first.
 	streamed := stream_live()
+	if raster.on && !streamed && !gpu_vk.on {
+		ghost_queue_all()
+		return
+	}
 	if !streamed {
 		sync_cause = .Ghost
 		if gpu_vk.on {
@@ -920,6 +924,54 @@ gpu_ghost_flush :: proc() {
 		g.lo, g.hi = {t.w, t.h}, {0, 0}
 	}
 	wide_ghost_flush()
+}
+
+// gpu_ghost_flush in a walk with software targets: each band lays its rows of
+// each layer after the draws queued before, and the walk's queues stay
+// queued. Drawing them at the flush, a dense wood seen through (BOF4's
+// burning forest, 041b) waited for its whole picture there every frame, and
+// laid both layers on one thread, and the batch could not be drawn while the
+// game ran on (raster_fly). The draws after the flush blend straight in
+// (see.direct) and leave no ghosts, so nothing is left to lay at the walk's
+// end.
+@(private = "file")
+ghost_queue_all :: proc() {
+	for &t in drawn_targets() {
+		ghost_queue(&t, gpu.x1, gpu.x2)
+	}
+	if wide.margin > 0 {
+		st := wide_state(gpu)
+		ghost_queue(&wide.t, st.x1, st.x2)
+	}
+	raster.touch.ghosts = false
+}
+
+// Queue the lay of target t's ghost layer: in the box the walk side knows of
+// and the one each band's own draws left. What it may write, for the
+// queues' order, is the box and the drawing area's rows from column x1 to x2
+// (VRAM's or the wide target's columns, in console pixels).
+@(private = "file")
+ghost_queue :: proc(t: ^Target, x1, x2: i32) {
+	g := &t.ghost
+	d := Draw {
+		kind = .Ghost,
+	}
+	d.ghost = {g.lo, g.hi}
+	k := t.shift
+	lo := [2]i32{x1 << k, gpu.y1 << k}
+	hi := [2]i32{((x2 + 1) << k) - 1, ((gpu.y2 + 1) << k) - 1}
+	if g.lo.x < g.hi.x && g.lo.y < g.hi.y {
+		lo = {min(lo.x, g.lo.x), min(lo.y, g.lo.y)}
+		hi = {max(hi.x, g.hi.x - 1), max(hi.y, g.hi.y - 1)}
+	}
+	g.lo, g.hi = {t.w, t.h}, {0, 0}
+	if lo.x > hi.x || lo.y > hi.y {
+		return
+	}
+	if k > 0 {
+		hi_touch(lo.x >> k, lo.y >> k, (hi.x >> k) - (lo.x >> k) + 1, (hi.y >> k) - (lo.y >> k) + 1)
+	}
+	raster_queue(t, &d, lo.x, lo.y, hi.x, hi.y)
 }
 
 // Lay target t's ghost layer over it in rows y0 ..< y1, columns x0 ..< x1.

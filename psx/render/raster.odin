@@ -719,7 +719,8 @@ raster_queue :: proc(t: ^Target, d: ^Draw, x0, y0, x1, y1: i32) {
 		raster_sync()
 		sync_cause = .Other
 	}
-	raster.touch.ghosts ||= d.env.see_active
+	// A draw blending straight in (see.direct) leaves no ghost to lay.
+	raster.touch.ghosts ||= d.env.see_active && !d.env.see_direct
 	raster.touch.from_wide ||= d.m.from_wide
 	if wider || t.shift > 0 {
 		k := t.shift

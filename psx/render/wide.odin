@@ -114,7 +114,7 @@ wide_takes :: #force_inline proc(st: ^Draw_State) -> bool {
 }
 
 // Draw state st as the wide target takes it.
-@(private = "file")
+@(private)
 wide_state :: proc(st: Draw_State) -> Draw_State {
 	w := st
 	if w.x1 > 0 {
