@@ -57,16 +57,31 @@ code_write :: proc "contextless" (p, n: u32) #no_bounds_check {
 	last := min(u64(p) + u64(n), RAM_SIZE) - 1
 	hit: u8
 	for i in p >> CODE_PAGE_SHIFT ..= u32(last) >> CODE_PAGE_SHIFT {
+		if code_pages[i] != 0 {
+			if p159_guest {p159.gst_pages += 1} else {p159.host_pages += 1}
+			p159_page_clr[i] += 1
+		}
 		hit |= code_pages[i]
 		code_pages[i] = 0
 	}
-	if hit != 0 {code_writes += 1}
+	if hit != 0 {
+		code_writes += 1
+		if p159_guest {p159.gst_calls += 1} else {p159.host_calls += 1}
+		if watch_on != 0 {p159.watch_hits += 1}
+	}
 }
+
+// Card 159 probe: counts since boot, read per frame by ps2/host.
+P159 :: struct {arm_calls, arm_sys, arm_pages, gst_calls, gst_pages, host_calls, host_pages, watch_hits, all: u64}
+p159: P159
+p159_guest: bool
+p159_page_clr: [RAM_SIZE >> CODE_PAGE_SHIFT]u32
 
 // RAM changed wholesale (a snapshot load, a program load): no page is armed.
 code_write_all :: proc "contextless" () {
 	code_pages = {}
 	code_writes += 1
+	p159.all += 1
 }
 
 // Arms the pages of RAM [p, p+n), learned code whose words were just
@@ -74,7 +89,14 @@ code_write_all :: proc "contextless" () {
 code_arm :: proc "contextless" (p, n: u32) #no_bounds_check {
 	if n == 0 || p >= RAM_SIZE {return}
 	last := min(u64(p) + u64(n), RAM_SIZE) - 1
-	for i in p >> CODE_PAGE_SHIFT ..= u32(last) >> CODE_PAGE_SHIFT {code_pages[i] = 1}
+	p159.arm_calls += 1
+	new_pages: u64
+	for i in p >> CODE_PAGE_SHIFT ..= u32(last) >> CODE_PAGE_SHIFT {
+		if code_pages[i] == 0 {new_pages += 1}
+		code_pages[i] = 1
+	}
+	p159.arm_pages += new_pages
+	if new_pages != 0 {p159.arm_sys += 1}
 }
 
 // A store of n bytes at guest address a that slow_addr resolved: marks it
@@ -84,7 +106,9 @@ code_store_slow :: #force_inline proc "contextless" (a, n: u32) {
 	switch a >> 28 {
 	case 0x0, 0x2, 0x3, 0x8, 0xa:
 		p := a & 0x0fffffff
+		p159_guest = true
 		if p < RAM_SIZE {code_write(p, n)}
+		p159_guest = false
 	}
 }
 
@@ -162,7 +186,7 @@ store :: #force_inline proc(a: u32, v: $T) #no_bounds_check {
 	if (a & 0x0fffffff) - watch_lo < watch_len {trace_store(a, u128(v))}
 	if spin_armed {spin_store(a, u128(v), size_of(T))}
 	if a < RAM_SIZE {
-		if code_pages[a >> CODE_PAGE_SHIFT] != 0 {code_write(a, size_of(T))}
+		if code_pages[a >> CODE_PAGE_SHIFT] != 0 {p159_guest = true; code_write(a, size_of(T)); p159_guest = false}
 		intrinsics.unaligned_store((^T)(&ram[a]), v)
 		return
 	}
@@ -196,7 +220,7 @@ wr128 :: proc(addr: u32, v: u128) #no_bounds_check {
 	if watch_len != 0 && (a & 0x0fffffff) + 16 > watch_lo && (a & 0x0fffffff) < watch_lo + watch_len {trace_store(a, v)}
 	if spin_armed {spin_store(a, v, 16)}
 	if a < RAM_SIZE {
-		if code_pages[a >> CODE_PAGE_SHIFT] != 0 {code_write(a, 16)}
+		if code_pages[a >> CODE_PAGE_SHIFT] != 0 {p159_guest = true; code_write(a, 16); p159_guest = false}
 		(^u128)(&ram[a])^ = v
 		return
 	}

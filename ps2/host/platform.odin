@@ -338,6 +338,7 @@ vblank_frame :: proc() {
 	if vblog[1] > 0 && frame >= vblog[0] && frame <= vblog[1] {vblog_line(w, h)}
 	if w > 0 && h > 0 {
 		frame += 1
+		p159_frame()
 		if stats || core.gamedata.on {stats_frame()}
 		core.input_script_frame(u64(frame), mem.ram)
 		snaptest_frame()
@@ -428,6 +429,58 @@ vblank_frame :: proc() {
 stats, stats_each: bool
 @(private)
 STATS_FRAMES :: 300
+
+// Card 159 probe: per-frame deltas of mem.p159, summed and maxed over each
+// STATS_FRAMES window, printed as one c159 line with the live armed pages
+// and the pages cleared most in the window.
+@(private = "file")
+p159_frame :: proc() {
+	@(static) last, sum, mx: mem.P159
+	@(static) mx_frame: [9]int
+	@(static) live_sum, live_max, watch_frames, n: int
+	@(static) clr0: [len(mem.p159_page_clr)]u32
+	cur := mem.p159
+	d := transmute([9]u64)cur
+	l := transmute([9]u64)last
+	s := transmute(^[9]u64)&sum
+	m := transmute(^[9]u64)&mx
+	for i in 0 ..< 9 {
+		v := d[i] - l[i]
+		s[i] += v
+		if v > m[i] {m[i], mx_frame[i] = v, frame}
+	}
+	last = cur
+	live := 0
+	for b in mem.code_pages {live += int(b)}
+	live_sum += live
+	live_max = max(live_max, live)
+	if mem.watch_on != 0 {watch_frames += 1}
+	n += 1
+	if frame % STATS_FRAMES != 0 {return}
+	NAMES := [9]string{"arm_calls", "arm_sys", "arm_pages", "gst_calls", "gst_pages", "host_calls", "host_pages", "watch_hits", "all"}
+	fmt.eprintf("c159 frame %d n %d live mean %.1f max %d watch_frames %d", frame, n, f64(live_sum) / f64(max(n, 1)), live_max, watch_frames)
+	for i in 0 ..< 9 {
+		fmt.eprintf(" | %s mean %.1f max %d@%d", NAMES[i], f64(s[i]) / f64(max(n, 1)), m[i], mx_frame[i])
+	}
+	fmt.eprintf(" | top")
+	top: [8]int
+	topv: [8]u32
+	for c, i in mem.p159_page_clr {
+		v := c - clr0[i]
+		if v <= topv[7] {continue}
+		j := 7
+		for j > 0 && topv[j - 1] < v {
+			topv[j], top[j] = topv[j - 1], top[j - 1]
+			j -= 1
+		}
+		topv[j], top[j] = v, i
+	}
+	for j in 0 ..< 8 {if topv[j] != 0 {fmt.eprintf(" %06x:%d", top[j] << 12, topv[j])}}
+	fmt.eprintln()
+	clr0 = mem.p159_page_clr
+	sum, mx, mx_frame = {}, {}, {}
+	live_sum, live_max, watch_frames, n = 0, 0, 0, 0
+}
 @(private)
 stats_pace: time.Duration // slept pacing the frame rate, in all
 @(private)
