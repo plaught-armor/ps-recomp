@@ -49,6 +49,11 @@ audio_speed_total: f64
 audio_speed_samples: int
 @(private)
 pace := 60 // frames a second, at NTSC's 1000 / 1001 (59.94 Hz); 0 for unpaced
+// PACE_FROM=<vblank>: a headless run is unpaced before this vblank and paced
+// (PACE) from it on, so a timing window late in a run need not wait out the
+// frames before it at the game's rate.
+@(private)
+pace_from: int
 // Presented frames: vblanks whose GS read circuit showed a picture, so a
 // game's boot vblanks with the display off do not count. PRESS, SNAPTEST,
 // RBTEST and DUMP all count these, unlike psx/host, whose PRESS counts every
@@ -145,7 +150,10 @@ platform_init :: proc(title: cstring) -> bool {
 	cpu.prof_on = stats
 	// PACE=<hz> paces a headless run too (netplay tests; a different
 	// rate on each peer stands in for clock drift).
-	if core.headless {pace = strconv.parse_int(core.env("PACE")) or_else 0}
+	if core.headless {
+		pace = strconv.parse_int(core.env("PACE")) or_else 0
+		pace_from = strconv.parse_int(core.env("PACE_FROM")) or_else 0
+	}
 	if !core.dump_init() {return false}
 	if v, ok := core.env_lookup("SNAPTEST"); ok {
 		a, _, b := strings.partition(v, ",")
@@ -477,7 +485,9 @@ vblank_work :: proc() {
 	}
 	if core.frames_done(u64(vblank)) {quit(0)}
 	if core.input_watch_failed() != "" {quit(1, core.input_watch_failed())}
-	if pace == 0 || rerun {return}
+	if pace == 0 || rerun || vblank < pace_from {return}
+	// The first paced vblank after PACE_FROM finds last far behind and starts
+	// again from now (below), as after any long stall.
 	// Netplay time sync stretches the frame while this host is ahead.
 	// NTSC's vblank: pace * 1000 / 1001 Hz, as the guest's clock runs.
 	// On the web the page's display tick sets it instead (display.odin).
