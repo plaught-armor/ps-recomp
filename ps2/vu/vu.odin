@@ -1836,9 +1836,14 @@ vu1_kick_store :: proc(b: u32) -> u32 #no_bounds_check {
 }
 
 // Send the pending XGKICK, if any, with the quadwords the GIF read before
-// the program stored to them put back for the read.
-vu1_kick_flush :: proc() {
-	if vu1.kick == 0 {return}
+// the program stored to them put back for the read. Inlined, so a program
+// that kicked nothing pays the test only.
+vu1_kick_flush :: #force_inline proc() {
+	if vu1.kick != 0 {vu1_kick_flush_pending()}
+}
+
+@(private = "file")
+vu1_kick_flush_pending :: proc() {
 	vu1.kick = 0
 	swap :: proc() #no_bounds_check {
 		for &k in vu1_kick_old[:vu1_kick_n] {

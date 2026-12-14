@@ -203,14 +203,23 @@ capture_of :: #force_inline proc(v: ^Vu) -> ^Capture {
 // Note that control enters v's micro memory at addr; left is the program
 // that handed addr back to the interpreter, if one did. A miss capture
 // skips an addr where a compiled program runs: one other than left, which
-// has no label there.
+// has no label there. Inlined, so the common skip (a compiled program runs
+// at addr) costs the lookup only, not a call into vu_capture_note's 16 KB
+// frame.
 @(private)
-vu_capture :: proc(v: ^Vu, addr: u32, left: ^Vu_Program = nil) {
+vu_capture :: #force_inline proc(v: ^Vu, addr: u32, left: ^Vu_Program = nil) {
 	c := capture_of(v)
 	pc := addr & u32(len(v.micro) - 1) &~ 7
 	if c.miss {
 		if p := v == &vu1 ? vu1_lookup(pc) : vu0_lookup(pc); p != nil && p != left {return}
 	}
+	vu_capture_note(v, c, pc)
+}
+
+// vu_capture past the skip: record v's micro image if new, then pc as an
+// entry of it if new.
+@(private = "file")
+vu_capture_note :: proc(v: ^Vu, c: ^Capture, pc: u32) {
 	gen := v == &vu1 ? vu1_micro_gen : vu0_micro_gen
 	if c.gen != gen {
 		c.gen = gen

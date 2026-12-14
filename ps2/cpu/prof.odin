@@ -29,13 +29,18 @@ when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32 {
 	prof_now :: #force_inline proc() -> u64 {return prof_on ? u64(intrinsics.read_cycle_counter()) : 0}
 }
 
+// Off, a section costs the prof_on test only: prof_on is set once at
+// startup, before any section, so every start and end see one value and
+// prof_depth stays balanced.
 prof_start :: #force_inline proc() -> u64 {
+	if !prof_on {return 0}
 	prof_depth += 1
 	return prof_now()
 }
 
 // Unchecked: p is a Prof, and every caller names one.
 prof_end :: #force_inline proc(p: Prof, t: u64) #no_bounds_check {
+	if !prof_on {return}
 	d := prof_now() - t
 	prof[p] += d
 	prof_depth -= 1
