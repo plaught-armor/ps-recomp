@@ -20,7 +20,10 @@ touch_hw :: proc(a: u32, write: bool, w: u32) {
 	chcr := !write && a &~ 3 == 0x10009000
 	if chcr {vu.chcr_reads[0] += 1}
 	if !vu.win_open {return}
-	if chcr {vu.chcr_reads[1] += 1}
+	if chcr || (!write && a &~ 3 == 0x1000e010) {
+		vu.chcr_reads[1] += chcr ? 1 : 0
+		vu.hist_add(&vu.poll_ra_hist, cpu.reg(&cpu.state.r, 31).w[0] | (chcr ? 0 : 1))
+	}
 	vu.hist_add(&vu.addr_hist, a | (write ? 1 : 0))
 	if a >= 0x12000000 {
 		if write {

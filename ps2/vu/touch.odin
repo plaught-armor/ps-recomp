@@ -164,6 +164,8 @@ side_hist, site_hist, diff_hist: Hist
 addr_hist: Hist
 // Return addresses of GS CSR reads inside a window (bus touch_hw).
 csr_ra_hist: Hist
+// Return addresses (ra) of VIF1 CHCR reads (low bit 0) and D_STAT reads (low bit 1) inside a window (bus touch_hw).
+poll_ra_hist: Hist
 // Values written to the GS CSR inside a window (bus touch_hw).
 csr_w_hist: Hist
 // The code round the last Not_Same site (site - 0x20 on), and GPR slot 2
@@ -189,6 +191,7 @@ touch_print :: proc(frame: int) {
 	hist_print("diff", &diff_hist)
 	hist_print("addr", &addr_hist)
 	hist_print("csr_ra", &csr_ra_hist)
+	hist_print("poll_ra", &poll_ra_hist)
 	hist_print("csr_w", &csr_w_hist)
 	fmt.eprintf("code %08x v0 %x -> %x:", code_site, code_v0[0], code_v0[1])
 	for w in code_words {fmt.eprintf(" %08x", w)}
