@@ -148,7 +148,8 @@ times, each with its own binary and `TMPDIR`. It prints a line per test
 as it ends, then names each failing one, and exits 1 if any failed.
 `--since REF` runs only the tests whose packages import, at any depth,
 a package changed since `REF`; `--only TEXT` keeps only the lines holding
-`TEXT`; `--list` prints the lines chosen. One runner per worktree at a
+`TEXT`; `--no-wasm` drops the `node` lines; `--list` prints the lines
+chosen. One runner per worktree at a
 time: `vu_macro`, `vu_micro` and `ee_emit` write their generated cases
 into the tree, and keep the cases' build there for the next run (see
 `gencases` below). A line carries `-o:speed` where the optimised build saves
@@ -696,6 +697,24 @@ tracking (core/rollback_wasi.odin), which compares pages with their shadows:
 odin build tests/rollback -collection:ps=. -target:wasi_wasm32 -out:rollback.wasm
 node tests/wasi/run.mjs rollback.wasm out-test path/to/any/file
 ```
+
+## The gate
+
+`tools/gate/gate.sh BASE BRANCH [GAMES...]` gates a branch against a base
+in one run. It builds both refs in fresh worktrees under `tmp/gate/<id>/`.
+Phase 1 runs in parallel and unpaced. Each game of `tools/gate/games.tsv`
+runs on both builds, and the gate compares their shots, the guest clock, EE RAM
+and IOP RAM hashes at the game's `hash` frame, exit, guard and fatal or
+unmapped lines. The `hash` frame counts presented frames, which run behind
+vblanks in a game that skips frames; a run with no hash lines fails. Beside the runs go
+`tests/run.py --since BASE --no-wasm`, the wasm32 checks of `ps2` and
+`play`, and a headless Brave smoke (`--web`), these two when the diff
+touches the engine. Phase 2 times the `timing` games, base and branch
+in turn, one run at a time, and only when phase 1 passed. The result
+goes to `tmp/gate/<id>/result.md`. The exit code is 0 only when every
+phase 1 gate passes. Disc paths and seed data come from
+`tools/gate/local.tsv` (see `local.example.tsv`), which stays
+uncommitted. `--help` lists the options.
 
 ## CI
 

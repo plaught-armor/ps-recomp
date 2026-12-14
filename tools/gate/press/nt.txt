@@ -1,0 +1,1 @@
+Start@600,Start@900,Start@1200,Start@1500,Cross@2100,Start@2450,Cross@2650,Cross@2850,Cross@3050,Cross@3350,Cross@3650,Cross@3950,Cross@4250,Cross@4550,Cross@4850,Cross@5150,Cross@5450,LUp@21500+400,Square@22400,Cross@22600,Cross@27500,Cross@27700,Cross@27900,Cross@28100

@@ -1,0 +1,1 @@
+Cross@800,Left@1000,Cross@1060,Right@1120,Cross@1180,Cross@1300,Cross@1420,Cross@1540,Cross@1700,Cross@1850,Cross@2000,Cross@2150,Cross@2300,Cross@2450,Cross@2600,Cross@2750,Cross@2900,Cross@3050,Cross@3200,Cross@3350,Cross@3500,Cross@3650,Cross@3800,Cross@3950,Cross@4100,Cross@4250,Cross@4400,Cross@4550,Cross@4700,Cross@4850,Cross@5000,Cross@5150,Cross@5300

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the test suite of docs/testing.md (its first code block) in parallel.
 
-From the repository root: python3 tests/run.py [-j N] [--since REF] [--only TEXT]
+From the repository root: python3 tests/run.py [-j N] [--since REF] [--only TEXT] [--no-wasm]
 
 Each line of the block is one job. `odin run tests/X FLAGS [-- ARGS]` builds
 tests/X with FLAGS to a binary of its own and runs it with ARGS from the
@@ -20,6 +20,8 @@ code is 1 when any job fails.
 and relative imports, transitively, generated test sources included) a package
 changed since REF (`git diff --name-only REF`, the working tree included). A
 changed file outside every Odin package, other than Markdown, runs every job.
+
+--no-wasm drops the wasm jobs (their node line), for a machine that runs no Node.
 
 Generated tests (vu_macro, vu_micro, ee_emit) write tests/X/cases in the tree:
 run one runner per worktree at a time.
@@ -227,11 +229,14 @@ def main():
 	ap.add_argument("-j", type=int, default=max(1, cpus() // 2), help="jobs at once")
 	ap.add_argument("--since", help="only jobs a change since this git ref can touch")
 	ap.add_argument("--only", action="append", default=[], help="only jobs whose line holds this text (repeatable)")
+	ap.add_argument("--no-wasm", action="store_true", help="drop the wasm jobs, which run under Node")
 	ap.add_argument("--list", action="store_true", help="print the jobs chosen and run none")
 	opt = ap.parse_args()
 	jobs = parse_suite()
 	if opt.since:
 		jobs = select_since(jobs, opt.since)
+	if opt.no_wasm:
+		jobs = [j for j in jobs if j.run[0] != "node"]
 	if opt.only:
 		jobs = [j for j in jobs if any(o in j.label for o in opt.only)]
 	if not jobs:

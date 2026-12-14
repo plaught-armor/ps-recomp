@@ -1,0 +1,22 @@
+# Copy to tools/gate/local.tsv (gitignored) and fill in. Tab-separated key and value.
+# <game>.iso   the game's disc image
+# <game>.seed  a data dir copied as each run's PS_DATA (optional: a game without one starts empty);
+#              the run deletes its native and learned blobs, so each run converts afresh
+# slot_wait    a command run before each build and before phase 2, which blocks until the
+#              machine has room (optional)
+# web.disc     the disc of the --web smoke (a .cue beside its .bin, or an .iso)
+# web.flags    extra Brave flags for the smoke (optional)
+jak.iso	/path/to/jak.iso
+jak.seed	/path/to/jak-data
+nt.iso	/path/to/nt.iso
+gt4w.iso	/path/to/gt4.iso
+gt4w.seed	/path/to/gt4-data
+spartan.iso	/path/to/spartan.iso
+spartan.seed	/path/to/spartan-data
+sotc.iso	/path/to/sotc.iso
+sotc.seed	/path/to/sotc-data
+okami.iso	/path/to/okami.iso
+okami.seed	/path/to/okami-data
+slot_wait	/path/to/wait-for-room.sh
+web.disc	/path/to/disc.cue
+web.flags	--enable-unsafe-swiftshader --use-angle=swiftshader
