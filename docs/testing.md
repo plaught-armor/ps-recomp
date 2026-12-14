@@ -436,7 +436,8 @@ address, `PS_NET_PEER` the other's, `PS_NET_PLAYER` its slot (1 or 2).
 percent of outgoing packets and `PS_NET_ANY_BUILD=1` takes a peer that
 runs another build (both peers print `net: build check off (testing)`);
 `PS_PACE=<hz>` paces a headless run, and a different rate on each peer
-stands in for clock drift. Give each peer
+stands in for clock drift. `PS_PACE_FROM=<vblank>` leaves a headless run
+unpaced until that vblank and paces it from there. Give each peer
 its own press script (`PS_PRESS`, without conditions) so the peers'
 inputs differ and change.
 
@@ -709,8 +710,18 @@ unmapped lines. The `hash` frame counts presented frames, which run behind
 vblanks in a game that skips frames; a run with no hash lines fails. Beside the runs go
 `tests/run.py --since BASE --no-wasm`, the wasm32 checks of `ps2` and
 `play`, and a headless Brave smoke (`--web`), these two when the diff
-touches the engine. Phase 2 times the `timing` games, base and branch
-in turn, one run at a time, and only when phase 1 passed. The result
+touches the engine. The smoke plays a PS2 disc for `ps2` and `recomp`,
+the PS1 disc for `psx`, and both for `core`, `play` and `web`. The wasm
+jobs need Node, so the gate lists the ones the diff selects in a SKIP row.
+Phase 2 times the `timing` games, one run at a time, and only when phase 1
+passed. Each repeat is a pair, and pairs alternate base first and branch
+first (ABBA). A timing run is unpaced up to 300 vblanks before its window
+(`PS_PACE_FROM`). A run whose window saw other processes keep the slot's
+CPUs or the whole machine busier than `--slot-other-max` or
+`--machine-other-max` runs again, up to `--noise-retries` times. Each side
+reports the least ms/f of its repeats, since other load only adds time, and
+the mean user-space instructions per frame (`perf stat`), which vary about
+0.3% between runs. The result
 goes to `tmp/gate/<id>/result.md`. The exit code is 0 only when every
 phase 1 gate passes. Disc paths and seed data come from
 `tools/gate/local.tsv` (see `local.example.tsv`), which stays

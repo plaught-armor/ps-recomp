@@ -4,7 +4,8 @@
 #              the run deletes its native and learned blobs, so each run converts afresh
 # slot_wait    a command run before each build and before phase 2, which blocks until the
 #              machine has room (optional)
-# web.disc     the disc of the --web smoke (a .cue beside its .bin, or an .iso)
+# web.disc     the PS1 disc of the --web smoke (a .cue beside its .bin, or an .iso)
+# web.ps2disc  the PS2 disc of the --web smoke (an .iso)
 # web.flags    extra Brave flags for the smoke (optional)
 jak.iso	/path/to/jak.iso
 jak.seed	/path/to/jak-data
@@ -19,4 +20,5 @@ okami.iso	/path/to/okami.iso
 okami.seed	/path/to/okami-data
 slot_wait	/path/to/wait-for-room.sh
 web.disc	/path/to/disc.cue
+web.ps2disc	/path/to/ps2-disc.iso
 web.flags	--enable-unsafe-swiftshader --use-angle=swiftshader

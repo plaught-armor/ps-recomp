@@ -12,15 +12,20 @@ guest clock, EE RAM and IOP RAM hashes at the game's hash frame match (and exist
 branch logs no more fatal or unmapped
 lines than the base. Blob bytes, learned bytes, peak RSS and convert time are reported, not
 gated. Beside the runs, the branch tree runs tests/run.py --since BASE --no-wasm (the jobs the
-diff can touch; wasm jobs need Node, which the gate does not use), odin check -target:wasi_wasm32
-of ps2 and play when a changed file lies under ps2, gs, host, core, recomp or play, and a
-headless Brave smoke of the web player (--web; on by default when those dirs or web/ change).
+diff can touch; wasm jobs need Node, which the gate does not use, so a SKIP row lists them),
+odin check -target:wasi_wasm32 of ps2 and play when a changed file lies under ps2, gs, host,
+core, recomp or play, and a headless Brave smoke of the web player (--web; by default on a PS2
+disc for ps2 and recomp changes, the PS1 disc for psx, both for core, play and web).
 
 Phase 2, timing, runs only when phase 1 passed, one run at a time on the slot: every game
-marked timing in games.tsv runs base, branch, base, branch (--repeats pairs) with PS_STATS=0
-at the game's pace, and the per-thread CPU between its first and last shot is read from
-/proc. Main is the emulation thread; rest is every other thread (the GS back thread and the
-helpers), per frame of that window. Timing reports and never fails the gate.
+marked timing in games.tsv runs --repeats pairs in ABBA order (base, branch, branch, base)
+with PS_STATS=0, unpaced up to PACE_LEAD vblanks before the window and at the game's pace
+from there. The per-thread CPU between its first and last shot is read from /proc and the
+user-space instructions from perf stat. Main is the emulation thread; rest is every other
+thread (the GS back thread and the helpers), per frame of that window. A run whose window saw
+other processes busy past --slot-other-max or --machine-other-max runs again (--noise-retries).
+Each side reports its least ms/f and its mean instructions. Timing reports and never fails
+the gate.
 
 The result goes to stdout and tmp/gate/<id>/result.md. Exit 0 only when every phase 1 gate
 passes. Disc images, seed data dirs and the slot wait command come from tools/gate/local.tsv
@@ -32,6 +37,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -42,9 +48,14 @@ from concurrent.futures import ThreadPoolExecutor
 TOOL = os.path.dirname(os.path.abspath(__file__))
 SLOT = "4-7,12-15"  # the CPUs ps-recomp builds and runs may use
 RUN_TIMEOUT_S = 900
+PACE_LEAD = 300  # a timing run is unpaced (PS_PACE_FROM) until this many vblanks before its window
 RESERVE_MIB = 4096  # memory left free when sizing phase 1
 CHECK_DIRS = {"ps2", "gs", "host", "core", "recomp", "play"}  # a change here gets the wasm checks
 WEB_FRAMES = 600
+# The web smoke's disc by the top dir of a changed file: web.ps2disc (PS2) for ps2 (gs and vu
+# included) and recomp, web.disc (PS1) for psx, both for the dirs the two share.
+WEB_DISCS = {"ps2": ("web.ps2disc",), "recomp": ("web.ps2disc",), "psx": ("web.disc",),
+             "core": ("web.ps2disc", "web.disc"), "play": ("web.ps2disc", "web.disc"), "web": ("web.ps2disc", "web.disc")}
 log_lock = threading.Lock()
 log_file = None
 
@@ -58,12 +69,16 @@ def say(msg):
             log_file.flush()
 
 
-def slot_cpus():
-    n = 0
+def slot_list():
+    out = []
     for part in SLOT.split(","):
         a, _, b = part.partition("-")
-        n += int(b or a) - int(a) + 1
-    return n
+        out += range(int(a), int(b or a) + 1)
+    return out
+
+
+def slot_cpus():
+    return len(slot_list())
 
 
 def git(*args, cwd=None):
@@ -164,23 +179,82 @@ def thread_ticks(pid):
     return per, time.monotonic()
 
 
+def cpu_ticks():
+    """(busy, total) ticks from /proc/stat: the whole machine, and the slot's CPUs."""
+    slot = {f"cpu{c}" for c in slot_list()}
+    whole, mine = (0, 0), (0, 0)
+    for line in open("/proc/stat"):
+        f = line.split()
+        if not f or not f[0].startswith("cpu"):
+            continue
+        v = list(map(int, f[1:9]))
+        busy, total = sum(v) - v[3] - v[4], sum(v)
+        if f[0] == "cpu":
+            whole = (busy, total)
+        elif f[0] in slot:
+            mine = (mine[0] + busy, mine[1] + total)
+    return whole, mine
+
+
 def cpu_window(pid, run_dir, first, last, out):
-    """Per-thread CPU between the first and the last shot file appearing (polled every 10 ms)."""
-    samples = []
+    """Per-thread CPU between the first and the last shot file appearing (polled every 10 ms), and
+    the busy share of the whole machine and of the slot's CPUs by every other process meanwhile."""
+    samples, perf = [], None
+    perf_out = os.path.join(run_dir, "perf.csv")
     for frame in (first, last):
         path = os.path.join(run_dir, f"shot_{frame}.ppm")
         while not os.path.exists(path):
             if not os.path.exists(f"/proc/{pid}"):
+                if perf:
+                    perf.kill()
                 return
             time.sleep(0.01)
         try:
-            samples.append(thread_ticks(pid))
+            samples.append((thread_ticks(pid), cpu_ticks()))
         except OSError:
             return
-    (a, ta), (b, tb) = samples
+        if perf is None and shutil.which("perf"):
+            perf = subprocess.Popen(["perf", "stat", "--per-thread", "-x,", "-e", "cycles:u,instructions:u",
+                                     "-p", str(pid), "-o", perf_out], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if perf:
+        perf.send_signal(signal.SIGINT)
+        perf.wait()
+        cyc = {"main_cyc": 0, "rest_cyc": 0, "main_ins": 0, "rest_ins": 0}
+        for line in open(perf_out, errors="replace"):
+            f = line.split(",")
+            if len(f) > 3 and f[1].isdigit() and f[3] in ("cycles:u", "instructions:u"):
+                who = "main" if f[0].rsplit("-", 1)[-1] == str(pid) else "rest"
+                cyc[f"{who}_{f[3][:3]}"] += int(f[1])
+        out.update(cyc)
+    ((a, ta), (wa, sa)), ((b, tb), (wb, sb)) = samples
     hz = os.sysconf("SC_CLK_TCK")
+    run = b["main"] + b["rest"] - a["main"] - a["rest"]
     out.update({"wall_ms": (tb - ta) * 1000, "main_ms": (b["main"] - a["main"]) * 1000 / hz,
-                "rest_ms": (b["rest"] - a["rest"]) * 1000 / hz, "frames": last - first})
+                "rest_ms": (b["rest"] - a["rest"]) * 1000 / hz, "frames": last - first,
+                "machine_other": 100 * max(0, wb[0] - wa[0] - run) / max(1, wb[1] - wa[1]),
+                "slot_other": 100 * max(0, sb[0] - sa[0] - run) / max(1, sb[1] - sa[1])})
+
+
+def quiet(c, opt):
+    return c.get("frames") and c["slot_other"] <= opt.slot_other_max and c["machine_other"] <= opt.machine_other_max
+
+
+def time_run(g, binary, local, n, side, r, out, opt):
+    """One timing run; a run whose window saw other processes busy past the caps is run again,
+    up to --noise-retries times, and the last one is kept (marked noisy) when none was quiet."""
+    for k in range(opt.noise_retries + 1):
+        d = os.path.join(out, "p2", f"{n}-{side}{r}" + (f"-retry{k}" if k else ""))
+        c = run_game(g, binary, local[f"{n}.iso"], local.get(f"{n}.seed"), d, "time", opt)["cpu"]
+        if not c.get("frames"):
+            say(f"timing {n}-{side}{r}: no window")
+            return c
+        c["noisy"] = not quiet(c, opt)
+        say(f"timing {n}-{side}{r}: main {c['main_ms'] / c['frames']:.2f} ms/f, others busy: slot {c['slot_other']:.1f}%,"
+            f" machine {c['machine_other']:.1f}%" + (" NOISY" if c["noisy"] else ""))
+        if not c["noisy"]:
+            break
+    return c
 
 
 def run_game(g, binary, iso, seed, run_dir, mode, opt):
@@ -203,7 +277,7 @@ def run_game(g, binary, iso, seed, run_dir, mode, opt):
                    PS_DUMP_FROM=str(g["hash"]), PS_DUMP_EVERY=str(g["hash"]))
         os.makedirs(os.path.join(run_dir, "dump"))
     else:
-        env.update(STATS="0", PS_STATS="0")
+        env.update(STATS="0", PS_STATS="0", PS_PACE_FROM=str(max(0, g["shots"][0] - PACE_LEAD)))
     argv = ["timeout", "-k", "15", str(RUN_TIMEOUT_S), "taskset", "-c", SLOT, "systemd-run", "--user", "--scope",
             "-q", "-p", "MemoryMax=8G", "nice", "-n", "19", binary, iso]
     res = {"run": os.path.basename(run_dir)}
@@ -325,11 +399,9 @@ def free_port():
     return port
 
 
-def run_web(tree, out, local):
-    """Build the web player from the branch and play WEB_FRAMES frames of web.disc in headless Brave."""
-    disc = local.get("web.disc")
-    if not disc:
-        return False, "no web.disc in local.tsv"
+def run_web(tree, out, local, keys):
+    """Build the web player from the branch and play WEB_FRAMES vblanks of each disc of local.tsv's
+    keys (web.disc, PS1; web.ps2disc, PS2) in headless Brave. One (key, ok, note) per key."""
     web = os.path.join(out, "web")
     argv = ["systemd-run", "--user", "--wait", "--collect", "--pipe", "--quiet", f"--working-directory={tree}",
             "-E", f"PATH={os.environ['PATH']}", "-E", f"HOME={os.environ['HOME']}", "-p", "MemoryMax=12G",
@@ -337,7 +409,17 @@ def run_web(tree, out, local):
     with open(os.path.join(out, "web-build.log"), "w") as f:
         rc = subprocess.run(argv, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
     if rc != 0 or not os.path.exists(os.path.join(web, "play.wasm")):
-        return False, f"web build rc {rc}"
+        return [(k, False, f"web build rc {rc}") for k in keys]
+    rows = []
+    for k in keys:
+        disc = local.get(k)
+        ok, note = web_smoke(tree, os.path.join(out, k), web, disc, local.get("web.flags", "")) if disc else (False, f"no {k} in local.tsv")
+        rows.append((k, ok, note))
+    return rows
+
+
+def web_smoke(tree, out, web, disc, flags):
+    os.makedirs(out)
     discs = [disc] + ([disc[:-4] + ".bin"] if disc.endswith(".cue") else [])
     res_path, port = os.path.join(out, "web-result.json"), free_port()
     serve = subprocess.Popen([sys.executable, "-I", "tests/wasi/serve.py", web, res_path, "--play", "play.wasm", *discs,
@@ -357,7 +439,7 @@ def run_web(tree, out, local):
         serve.kill()
         return False, "serve.py printed no url"
     brave = subprocess.Popen(["timeout", "-k", "10", "120", "taskset", "-c", SLOT, "brave", "--headless=new",
-                              "--mute-audio", *local.get("web.flags", "").split(),
+                              "--mute-audio", *flags.split(),
                               f"--user-data-dir={os.path.join(out, 'brave-profile')}", url],
                              stdout=open(os.path.join(out, "brave.log"), "w"), stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL)
@@ -372,10 +454,14 @@ def run_web(tree, out, local):
         r = json.load(open(res_path))
     except (OSError, ValueError):
         return False, "no web result"
+    # PS_FRAMES counts vblanks and ends the run with exit 0; r["frames"] counts presented frames,
+    # which a PS2 game that drops frames or draws at 30 fps keeps below WEB_FRAMES (okami: 555).
+    # Half of WEB_FRAMES still tells a player that froze from one that ran.
     done = r.get("done") or {}
-    ok = (r.get("frames") or 0) >= WEB_FRAMES and done.get("code") == 0
-    note = f"frames {r.get('frames')} exit {done.get('code')} errors {len(r.get('errors') or [])}"
-    say(f"web smoke: {'ok' if ok else 'FAIL'}: {note}")
+    ok = done.get("code") == 0 and (r.get("frames") or 0) >= WEB_FRAMES // 2
+    note = (f"{r.get('frames')} of {WEB_FRAMES} vblanks presented, exit {done.get('code')}, "
+            f"errors {len(r.get('errors') or [])}")
+    say(f"web smoke {os.path.basename(disc)}: {'ok' if ok else 'FAIL'}: {note}")
     return ok, note
 
 
@@ -387,14 +473,30 @@ def side_checks(tree, base, out, opt, local, files):
     if opt.tests:
         ok, note = run_tests(tree, base, out, opt.test_jobs)
         out_rows.append(("tests/run.py --since base", note, ok))
+        wasm = wasm_jobs(tree, base)
+        if wasm:
+            # A SKIP row, not a FAIL: the gate cannot run them, and says so rather than drop them unseen.
+            out_rows.append(("tests/run.py wasm jobs", f"SKIP: {len(wasm)} need Node, which the gate does not use:"
+                             f" {', '.join(wasm)}", True))
     if touches(files, CHECK_DIRS):
         for pkg, ok in run_wasm_checks(tree, out):
             out_rows.append((f"odin check {pkg} wasi_wasm32", "", ok))
-    web = opt.web if opt.web is not None else touches(files, CHECK_DIRS | {"web"})
-    if web:
-        ok, note = run_web(tree, out, local)
-        out_rows.append(("web smoke (Brave)", note, ok))
+    if opt.web is None:
+        hit = {k for f in files for k in WEB_DISCS.get(f.split("/")[0], ())}
+        keys = [k for k in ("web.ps2disc", "web.disc") if k in hit]
+    else:
+        keys = ["web.ps2disc", "web.disc"] if opt.web else []
+    if keys:
+        for k, ok, note in run_web(tree, out, local, keys):
+            out_rows.append((f"web smoke (Brave, {k})", note, ok))
     return out_rows
+
+
+def wasm_jobs(tree, base):
+    """The labels of the wasm jobs tests/run.py --since base would run (the gate runs it with --no-wasm)."""
+    p = subprocess.run([sys.executable, "-I", "tests/run.py", "--since", base, "--list"], cwd=tree,
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    return [line for line in p.stdout.splitlines() if line.endswith("(wasm)")]
 
 
 # Main
@@ -407,8 +509,13 @@ def main():
     ap.add_argument("games", nargs="*", help=f"games to run (default: {' '.join(games)})")
     ap.add_argument("--id", help="the run's dir name under tmp/gate (default: date, time and both short hashes)")
     ap.add_argument("--repeats", type=int, default=2, help="base/branch pairs per timing game (0 skips phase 2)")
+    ap.add_argument("--slot-other-max", type=float, default=2.0,
+                    help="a timing run is noisy when other processes kept the slot's CPUs busier than this percent")
+    ap.add_argument("--machine-other-max", type=float, default=5.0,
+                    help="a timing run is noisy when other processes kept the whole machine busier than this percent")
+    ap.add_argument("--noise-retries", type=int, default=2, help="times a noisy timing run is run again")
     ap.add_argument("--web", action=argparse.BooleanOptionalAction, default=None,
-                    help="run the Brave smoke (default: when ps2, gs, host, core, recomp, play or web change)")
+                    help="run the Brave smoke on both discs (default: by the changed top dirs, see WEB_DISCS)")
     ap.add_argument("--tests", action=argparse.BooleanOptionalAction, default=True, help="run tests/run.py --since BASE")
     ap.add_argument("--test-jobs", type=int, default=2, help="tests/run.py -j beside the game runs")
     ap.add_argument("--run-mib", type=int, default=2048, help="memory one game run is given when sizing phase 1")
@@ -485,10 +592,10 @@ def main():
             for n in timed:
                 timing[n] = {"base": [], "branch": []}
                 for r in range(1, opt.repeats + 1):
-                    for side in ("base", "branch"):
-                        d = os.path.join(out, "p2", f"{n}-{side}{r}")
-                        res = run_game(games[n], bins[side], local[f"{n}.iso"], local.get(f"{n}.seed"), d, "time", opt)
-                        timing[n][side].append(res["cpu"])
+                    # ABBA: odd repeats run base first, even ones branch first, so a drift
+                    # in the machine over the game's runs falls on both sides alike.
+                    for side in ("base", "branch") if r % 2 else ("branch", "base"):
+                        timing[n][side].append(time_run(games[n], bins[side], local, n, side, r, out, opt))
         elif timed:
             say("phase 2 skipped: phase 1 did not pass")
         t_p2 = time.monotonic() - t2
@@ -502,7 +609,7 @@ def main():
 
 
 def per_frame(c, key):
-    return c[key] / c["frames"] if c and c.get("frames") else None
+    return c[key] / c["frames"] if c and c.get("frames") and key in c else None
 
 
 def write_result(out, gid, opt, shas, names, per_game, side_rows, timing, verdict, t_start, results=None, walls=None):
@@ -518,13 +625,23 @@ def write_result(out, gid, opt, shas, names, per_game, side_rows, timing, verdic
               f"| RSS hwm MiB | {delta(b['hwm'], r['hwm'])} | | |",
               f"| convert s | {delta(b['convert_s'], r['convert_s'], digits=1)} | | |"]
         if n in timing:
-            for key, label in (("main_ms", "main ms/f"), ("rest_ms", "rest ms/f")):
-                pairs = list(zip(timing[n]["base"], timing[n]["branch"]))
-                cells = []
-                for cb, cr in pairs:
-                    mb, mr = per_frame(cb, key), per_frame(cr, key)
-                    cells.append(f"{mb:.2f} / {mr:.2f} ({100 * (mr - mb) / mb:+.1f}%)" if mb and mr is not None else "no window")
-                L.append(f"| {label} (base / branch, per repeat) | {' ; '.join(cells)} | | |")
+            # ms/f: the least of the repeats per side (other load only ever adds time);
+            # M instr/f: user-space instructions retired, near exact run to run, the mean.
+            for key, label, scale, pick in (("main_ms", "main ms/f", 1, min), ("rest_ms", "rest ms/f", 1, min),
+                                            ("main_ins", "main M instr/f", 1e6, None),
+                                            ("rest_ins", "rest M instr/f", 1e6, None)):
+                sides = []
+                for side in ("base", "branch"):
+                    v = [per_frame(c, key) / scale for c in timing[n][side] if per_frame(c, key) is not None]
+                    sides.append((pick(v) if pick else sum(v) / len(v)) if v else None)
+                cells = " ; ".join(
+                    "/".join(f"{per_frame(c, key) / scale:.2f}{'*' if c.get('noisy') else ''}"
+                             if per_frame(c, key) is not None else "-" for c in timing[n][side])
+                    for side in ("base", "branch"))
+                L.append(f"| {label} ({'least' if pick else 'mean'}; runs base ; branch) | {delta(*sides, digits=2)}"
+                         f" | {cells} | |")
+            if any(c.get("noisy") for s in timing[n].values() for c in s):
+                L.append("| (* a noisy run: no quiet one in its retries) | | | |")
         L.append("")
     if side_rows:
         L += ["## checks", "", "| check | note | verdict |", "|---|---|---|"]
