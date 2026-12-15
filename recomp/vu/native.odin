@@ -1118,7 +1118,11 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 		// NaN or denormal.
 		if ft == 0 {return true}
 		native.vec_load(a, .V1, 16 * fs, vf)
-		if round_zero(a) {
+		if round_zero(a) && native.vec_has_evex(a) {
+			// One op with embedded round to nearest: no lane test, no
+			// MXCSR switch.
+			native.vec_itof_rn(a, .V0, .V1)
+		} else if round_zero(a) {
 			// The conversion rounds to nearest, but cvtdq2ps is exact in any
 			// rounding for a lane in -2^24 ..= 2^24: only a dest lane outside
 			// -2^24 ..< 2^24 takes the near path. i + 0x81000000 is i + 2^24

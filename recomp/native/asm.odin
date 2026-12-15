@@ -1424,6 +1424,13 @@ vec_op_kz :: proc(a: ^Asm, op: Vop, dst, x: Vreg, y: int, k: u8) {
 	x64_vec_op_kz(a, op, u8(dst), u8(x), u8(y), k)
 }
 
+// dst = the i32 lanes of x as f32, rounded to nearest whatever MXCSR's
+// rounding (vcvtdq2ps {rn-sae}).
+vec_itof_rn :: proc(a: ^Asm, dst, x: Vreg) {
+	assert(vec_has_evex(a), "native: vec_itof_rn")
+	x64_itof_rn(a, u8(dst), u8(x))
+}
+
 // dst = mask register k's bits, lane 0 in bit 0.
 vec_kmov :: proc(a: ^Asm, dst: Reg, k: u8) {
 	assert(vec_has_evex(a) && k > 0, "native: vec_kmov")

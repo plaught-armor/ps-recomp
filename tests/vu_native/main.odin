@@ -23,7 +23,8 @@
 // On x86-64 the host rounds to nearest after each run, and in each call
 // the RZ_MIX program makes out to vu.wait or vu1.wait (wait_check). DIV,
 // SQRT and RSQRT round in a round_zero function as the interpreter does
-// (test_div_rn), and so does ITOF (test_itof_rz).
+// (test_div_rn), and so does ITOF (test_itof_rz; for every i32 with
+// ITOF_ALL=1).
 // The seed is fixed, so a run is reproducible.
 //
 //   odin run tests/vu_native -collection:ps=.
@@ -1294,6 +1295,7 @@ test_itof_rz :: proc(arch: native.Arch) -> (fails: int) {
 	random_state(&init, mem_init)
 	copy(mem, mem_init)
 	runs, bc_fails := 0, [4]int{}
+	all := core.env("ITOF_ALL") == "1"
 	// One case: lanes x of vf1.
 	check :: proc(bc: int, x: [4]i32, code: core.Native_Code, init: ^vu.Vu, status: [4]u32, bc_fails: ^[4]int, runs: ^int) {
 		v := &vu.vu1
@@ -1334,9 +1336,41 @@ test_itof_rz :: proc(arch: native.Arch) -> (fails: int) {
 			for &l in x {l = rand.uint32() & 1 == 0 ? small() : i32(rand.uint32())}
 			check(bc, x, code, &init, status, &bc_fails, &runs)
 		}
+		if all {bc_fails[bc] += itof_all(bc, code, &init, &runs)}
 	}
 	fmt.printfln("vu_native ITOF_RZ: %d runs, failing ITOF0 %d, ITOF4 %d, ITOF12 %d, ITOF15 %d", runs, bc_fails[0], bc_fails[1], bc_fails[2], bc_fails[3])
 	return fails + bc_fails[0] + bc_fails[1] + bc_fails[2] + bc_fails[3]
+}
+
+// With ITOF_ALL=1, test_itof_rz also runs bc's program once for each
+// quad of i32s 4k ..< 4k + 4 (each i32 in one lane), from init and with
+// nothing reset between runs but vf1 and the run's pc and budget, and
+// checks vf3 against f32(i) times the scale, as the interpreter computes it
+// (round to nearest; no lane is clamped). The failures, the first 5 shown.
+@(private = "file")
+itof_all :: proc(bc: int, code: core.Native_Code, init: ^vu.Vu, runs: ^int) -> (fails: int) {
+	SCALE := [4]f32{1, 1.0 / 16, 1.0 / 4096, 1.0 / 32768}
+	v := &vu.vu1
+	nr := &vu.native_run[1]
+	v^ = init^
+	run := cast(proc())rawptr(code.base + uintptr(code.spans[bc].off))
+	for k in u32(0) ..< 1 << 30 {
+		x := [4]u32{4 * k, 4 * k + 1, 4 * k + 2, 4 * k + 3}
+		v.vf[1].u = x
+		nr.pc, nr.budget = 0, BUDGET
+		run()
+		for l in 0 ..< 4 {
+			want := transmute(u32)(f32(i32(x[l])) * SCALE[bc])
+			if v.vf[3].u[l] == want {continue}
+			fails += 1
+			if fails <= 5 {
+				fmt.eprintfln("FAIL vu_native ITOF_RZ all, bc %d, i %d: vf3 %08x, want %08x", bc, i32(x[l]), v.vf[3].u[l], want)
+			}
+		}
+	}
+	runs^ += 1 << 30
+	fmt.printfln("vu_native ITOF_RZ all: bc %d, every i32, %d failing", bc, fails)
+	return fails
 }
 
 // ldmxcsr of round toward zero (recomp/native x64_mxcsr): ldmxcsr

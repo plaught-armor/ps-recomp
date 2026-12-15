@@ -1197,6 +1197,21 @@ x64_float_rn :: proc(a: ^Asm, far: Label, div: bool) {
 	if div {op_rr(a, false, 0x09, B, A)} // or the sign in, bit 34 cleared
 }
 
+// dst = the i32 lanes of x as f32 rounded to nearest, whatever MXCSR's
+// rounding: vcvtdq2ps zmm16, zmm(x) {rn-sae}, then vmovaps dst, xmm16
+// (ymm16 in the 256-bit mode). Embedded rounding takes the 512-bit form;
+// zmm16 has no legacy SSE alias, so the op leaves xmm0-15's upper state
+// clean, and the move zeroes dst above its 128 (or 256) bits.
+x64_itof_rn :: proc(a: ^Asm, dst, x: u8) {
+	assert(dst < 8 && x < 8, "native: x64_itof_rn register")
+	// EVEX.512.0F.W0 5B /r, b set with L'L 00: {rn-sae}. P0: R set, X
+	// set, B set, R' clear (reg 16), map 0F; P1: vvvv 1111, pp none; P2:
+	// b and V' (inverted).
+	emit8(a, 0x62, 0xe1, 0x7c, 0x18, 0x5b, 0xc0 | x)
+	// EVEX.128 (256).0F.W0 28 /r: R set, X clear (rm 16), B set, R' set.
+	emit8(a, 0x62, 0xb1, 0x7c, a.wm.ymm ? 0x28 : 0x08, 0x28, 0xc0 | dst << 3)
+}
+
 // x64_float_rn on AVX-512: vdivss or vsqrtss with embedded round to
 // nearest ({rn-sae}) into V2, which overrides MXCSR's rounding toward
 // zero for that one op; MXCSR's DAZ and FTZ still apply, as they do to
