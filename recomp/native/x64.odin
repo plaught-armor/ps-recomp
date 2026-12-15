@@ -1201,7 +1201,10 @@ x64_float_rn :: proc(a: ^Asm, far: Label, div: bool) {
 // rounding: vcvtdq2ps zmm16, zmm(x) {rn-sae}, then vmovaps dst, xmm16
 // (ymm16 in the 256-bit mode). Embedded rounding takes the 512-bit form;
 // zmm16 has no legacy SSE alias, so the op leaves xmm0-15's upper state
-// clean, and the move zeroes dst above its 128 (or 256) bits.
+// clean, and the move zeroes dst above its 128 (or 256) bits. A zero
+// idiom then clears zmm16 itself: with its upper bits left nonzero, Zen 4
+// ran sotc's main thread 1-2% slower, in code after the program's host
+// calls that the op never touched (card 192).
 x64_itof_rn :: proc(a: ^Asm, dst, x: u8) {
 	assert(dst < 8 && x < 8, "native: x64_itof_rn register")
 	// EVEX.512.0F.W0 5B /r, b set with L'L 00: {rn-sae}. P0: R set, X
@@ -1210,6 +1213,10 @@ x64_itof_rn :: proc(a: ^Asm, dst, x: u8) {
 	emit8(a, 0x62, 0xe1, 0x7c, 0x18, 0x5b, 0xc0 | x)
 	// EVEX.128 (256).0F.W0 28 /r: R set, X clear (rm 16), B set, R' set.
 	emit8(a, 0x62, 0xb1, 0x7c, a.wm.ymm ? 0x28 : 0x08, 0x28, 0xc0 | dst << 3)
+	// vpxord xmm16, xmm16, xmm16 (EVEX.128.66.0F.W0 EF): R and B set, X
+	// and R' clear (reg and rm 16); vvvv 1111 and V' clear (inverted: 16),
+	// pp 66.
+	emit8(a, 0x62, 0xa1, 0x7d, 0x00, 0xef, 0xc0)
 }
 
 // x64_float_rn on AVX-512: vdivss or vsqrtss with embedded round to
