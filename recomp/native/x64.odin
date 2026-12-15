@@ -87,6 +87,15 @@ op_rr :: proc(a: ^Asm, w: bool, op: u32, reg, rm: u8) {
 // displacement is off less the bias.
 @(private = "file")
 op_state :: proc(a: ^Asm, w: bool, op: u32, reg: u8, off: u32, base: u8 = RBX) {
+	d := state_disp(a, off, base)
+	rex(a, w, reg, base)
+	opcode(a, op)
+	modrm_disp(a, reg, base, d)
+}
+
+// op_state's displacement of the field at off from base.
+@(private = "file")
+state_disp :: proc(a: ^Asm, off: u32, base: u8) -> i64 {
 	assert(base & 7 != 4, "native: state base register")
 	d := i64(off)
 	if base == RBX {d -= i64(a.rbx_bias)}
@@ -94,14 +103,143 @@ op_state :: proc(a: ^Asm, w: bool, op: u32, reg: u8, off: u32, base: u8 = RBX) {
 		assert(a.pin != "", "native: r15 as a field base with no pinned import")
 		d -= i64(a.pin_bias)
 	}
-	rex(a, w, reg, base)
-	opcode(a, op)
+	return d
+}
+
+// The ModRM byte of reg and [base + d], and d, in 8 bits where it fits.
+@(private = "file")
+modrm_disp :: proc(a: ^Asm, reg, base: u8, d: i64) {
 	if d >= -128 && d < 128 {
 		emit8(a, 0x40 | (reg & 7) << 3 | base & 7, u8(i8(d)))
 	} else {
 		emit8(a, 0x80 | (reg & 7) << 3 | base & 7)
 		emit32(a, u32(i32(d)))
 	}
+}
+
+// A VEX prefix: pp the implied prefix (0 none, 1 0x66, 2 0xf3, 3 0xf2), m
+// the opcode map (1 0x0f, 2 0x0f38, 3 0x0f3a), nds the extra source
+// register, l the 256-bit form. An index register, where the operand has
+// one, is below 8. The two-byte form where it can encode the op.
+@(private = "file")
+vex :: proc(a: ^Asm, pp, m: u8, w: bool, reg, nds, rm: u8, l: bool) {
+	r := u8(0) if reg >= 8 else 0x80
+	ll := u8(4) if l else 0
+	if m == 1 && !w && rm < 8 {
+		emit8(a, 0xc5, r | (~nds & 15) << 3 | ll | pp)
+		return
+	}
+	b := u8(0) if rm >= 8 else 0x20
+	ww := u8(0x80) if w else 0
+	emit8(a, 0xc4, r | 0x40 | b | m, ww | (~nds & 15) << 3 | ll | pp)
+}
+
+// The legacy prefix byte of each VEX pp.
+@(private = "file", rodata)
+PP := [4]u8{0, 0x66, 0xf3, 0xf2}
+
+// op's VEX map and last byte: op is 0x0fxx, 0x0f38xx or 0x0f3axx.
+@(private = "file")
+vex_map :: proc(op: u32) -> (m, b: u8) {
+	switch op >> 8 {
+	case 0x0f:
+		return 1, u8(op)
+	case 0x0f38:
+		return 2, u8(op)
+	case 0x0f3a:
+		return 3, u8(op)
+	}
+	panic("native: VEX opcode")
+}
+
+// The ops of one source, whose VEX form has no extra source register.
+@(private = "file")
+vex_unary :: proc(op: u32) -> bool {
+	switch op {
+	case 0x0f6f, 0x0f7f, 0x0f70, 0x0f5b, 0x0f5a, 0x0f50, 0x0f6e, 0x0f7e, 0x0f3818, 0x0f385a, 0x0f3a00:
+		return true
+	}
+	return false
+}
+
+// A vector op of reg and register rm: legacy SSE (the prefix pp as vex
+// takes it, then rex and the op), or with Asm.wm.vex its VEX form, 256-bit
+// with wm.ymm unless l says (0 128-bit, 1 256-bit). nds is the VEX extra
+// source: by default reg for an op of two operands, none for one of one.
+// reg may be an opcode digit, and reg or rm a general register (movd,
+// movmskps).
+@(private = "file")
+vop :: proc(a: ^Asm, pp: u8, op: u32, reg, rm: u8, nds := -1, w := false, l := -1) {
+	if !a.wm.vex {
+		if pp != 0 {emit8(a, PP[pp])}
+		op_rr(a, w, op, reg, rm)
+		return
+	}
+	m, b := vex_map(op)
+	n := u8(nds) if nds >= 0 else 0 if vex_unary(op) else reg
+	vex(a, pp, m, w, reg, n, rm, a.wm.ymm if l < 0 else l == 1)
+	emit8(a, b, 0xc0 | (reg & 7) << 3 | rm & 7)
+}
+
+// vop with the field at off from base as rm, as op_state addresses it.
+@(private = "file")
+vop_mem :: proc(a: ^Asm, pp: u8, op: u32, reg: u8, off: u32, base: u8, nds := -1, l := -1) {
+	if !a.wm.vex {
+		if pp != 0 {emit8(a, PP[pp])}
+		op_state(a, false, op, reg, off, base)
+		return
+	}
+	d := state_disp(a, off, base)
+	m, b := vex_map(op)
+	n := u8(nds) if nds >= 0 else 0 if vex_unary(op) else reg
+	vex(a, pp, m, false, reg, n, base, a.wm.ymm if l < 0 else l == 1)
+	emit8(a, b)
+	modrm_disp(a, reg, base, d)
+}
+
+// A shift of v by n, op 0x0f71 (16-bit lanes) or 0x0f72 (32-bit), digit
+// 6 left, 2 right, 4 right arithmetic.
+@(private = "file")
+shift_imm :: proc(a: ^Asm, op: u32, digit: u8, v: Vreg, n: u8) {
+	vop(a, 1, op, digit, u8(v), nds = int(v))
+	emit8(a, n)
+}
+
+// The offset from r15 of a batch's copy of the pinned import's field at
+// off (Wide_Mode.remap), its lane's half outside the 256-bit mode; -1 for
+// a field with none, or a base not r15.
+@(private = "file")
+wide_at :: proc(a: ^Asm, off: u32, reg: u8) -> i64 {
+	n := off / 16
+	if !a.wm.vex || reg != R15 || off % 16 != 0 || n >= 64 || a.wm.remap & (1 << n) == 0 {return -1}
+	at := a.wm.wide + 32 * n
+	if !a.wm.ymm {
+		assert(a.wm.lane >= 0, "native: a remapped field outside a lane")
+		at += 16 * u32(a.wm.lane)
+	}
+	return i64(at)
+}
+
+// An op with no form in a batch's VEX code (Wide_Mode) drops the batch.
+@(private = "file")
+wide_none :: proc(a: ^Asm) {
+	if a.wm.vex {a.wide_fail = true}
+}
+
+// A batch's start (Wide_Mode): each kreg's constant in both 128-bit halves,
+// vinserti128 k, k, k, 1. With wm.vex already set.
+x64_wide_begin :: proc(a: ^Asm) {
+	for n in 0 ..< a.kregs {
+		k := XMM_K + u8(n)
+		vop(a, 1, 0x0f3a38, k, k, nds = int(k), l = 1)
+		emit8(a, 1)
+	}
+}
+
+// A batch's end: vzeroupper, after which legacy SSE code runs at no
+// transition cost. The kregs keep their low halves.
+x64_wide_end :: proc(a: ^Asm) {
+	emit8(a, 0xc5, 0xf8, 0x77)
 }
 
 // op with a register and import slot k, [rip + disp32]; the displacement
@@ -194,6 +332,10 @@ x64_prologue :: proc(a: ^Asm, state: int) {
 @(private = "file")
 x64_kreg_load :: proc(a: ^Asm) {
 	for n in 0 ..< a.kregs {
+		if a.wm.vex {
+			vop_mem(a, 1, 0x0f385a, XMM_K + u8(n), a.kreg[n], RBX, l = 1) // vbroadcasti128, both halves
+			continue
+		}
 		emit8(a, 0xf3)
 		op_state(a, false, 0x0f6f, XMM_K + u8(n), a.kreg[n]) // movdqu
 	}
@@ -668,8 +810,7 @@ x64_vec_ldst :: proc(a: ^Asm, v: Vreg, off: u32, store: bool, base := "") {
 	for n in 0 ..< a.kregs {
 		if base != "" || a.kreg[n] != off {continue}
 		assert(!store, "native: a store to a field held in a register")
-		emit8(a, 0x66)
-		op_rr(a, false, 0x0f6f, u8(v), XMM_K + u8(n)) // movdqa v, xmm
+		vop(a, 1, 0x0f6f, u8(v), XMM_K + u8(n)) // movdqa v, xmm
 		return
 	}
 	if base != "" && base == a.pin {
@@ -677,12 +818,31 @@ x64_vec_ldst :: proc(a: ^Asm, v: Vreg, off: u32, store: bool, base := "") {
 	} else if base != "" {
 		reg = x64_dx(a, base)
 	}
-	emit8(a, 0xf3)
-	op_state(a, false, 0x0f7f if store else 0x0f6f, u8(v), off, reg)
+	op := u32(0x0f7f if store else 0x0f6f) // movdqu
+	if w := wide_at(a, off, reg); w >= 0 {
+		// a batch's copy: both lanes (256-bit), or this lane's half
+		vop_mem(a, 2, op, u8(v), u32(w), R15)
+		return
+	}
+	if a.wm.vex && reg == R15 && store && off < a.wm.wide {
+		// a batch commits nothing to the pinned import before its checks
+		a.wide_fail = true
+		return
+	}
+	if a.wm.ymm {
+		if store {
+			a.wide_fail = true
+			return
+		}
+		vop_mem(a, 1, 0x0f385a, u8(v), off, reg) // vbroadcasti128: the field in both lanes
+		return
+	}
+	vop_mem(a, 2, op, u8(v), off, reg)
 }
 
 // Through rdx = buf and xmm0.
 x64_vec_funnel8 :: proc(a: ^Asm, dst, lo, hi: u32, buf: int) {
+	wide_none(a)
 	op_imp(a, true, 0x8b, RDX, buf) // mov rdx, [slot]
 	a.dx = buf + 1
 	x64_vec_ldst(a, .V0, lo, false)
@@ -698,6 +858,17 @@ x64_vec_funnel8 :: proc(a: ^Asm, dst, lo, hi: u32, buf: int) {
 // address.
 x64_vec_ldst_at :: proc(a: ^Asm, v: Vreg, base: string, store: bool) {
 	assert(X64_REG[.A] == 0 && u8(v) < 8, "native: vector index register")
+	if a.wm.vex && (a.wm.ymm || base == a.pin) {
+		// a batch: one lane's access, and none of a field it may hold apart
+		a.wide_fail = true
+		return
+	}
+	if a.wm.vex {
+		x64_dx(a, base)
+		vex(a, 2, 1, false, u8(v), 0, RDX, false)
+		emit8(a, 0x7f if store else 0x6f, 0x04 | u8(v) << 3, 0x02) // vmovdqu [rdx + rax]
+		return
+	}
 	if base == a.pin {
 		// movdqu [r15 + rax - pin_bias]
 		emit8(a, 0xf3, 0x41, 0x0f, 0x7f if store else 0x6f)
@@ -785,33 +956,31 @@ x64_vec_op :: proc(a: ^Asm, op: Vop, dst, src: Vreg) {
 	}
 	ops := OPS
 	sse :: proc(a: ^Asm, op: u32, dst, src: Vreg, ps := false) {
-		if !ps {emit8(a, 0x66)}
-		op_rr(a, false, op, u8(dst), u8(src))
+		vop(a, 0 if ps else 1, op, u8(dst), u8(src))
 	}
 	if op == .Even8 {
 		sse(a, 0x0f75, .V2, .V2) // pcmpeqw: all ones
-		emit8(a, 0x66, 0x0f, 0x71, 0xd0 | u8(Vreg.V2), 8) // psrlw v2, 8
+		shift_imm(a, 0x0f71, 2, .V2, 8) // psrlw v2, 8
 		sse(a, 0x0fdb, dst, .V2) // pand
 		sse(a, 0x0fdb, src, .V2)
 	}
 	if op == .Even16 {
 		for r in ([2]Vreg{dst, src}) {
-			emit8(a, 0x66, 0x0f, 0x72, 0xf0 | u8(r), 16) // pslld r, 16
-			emit8(a, 0x66, 0x0f, 0x72, 0xe0 | u8(r), 16) // psrad r, 16
+			shift_imm(a, 0x0f72, 6, r, 16) // pslld r, 16
+			shift_imm(a, 0x0f72, 4, r, 16) // psrad r, 16
 		}
 	}
 	if op == .Dup16 {
-		emit8(a, 0xf2)
-		op_rr(a, false, ops[op], u8(dst), u8(src))
-		emit8(a, 0, 0xf3)
-		op_rr(a, false, ops[op], u8(dst), u8(dst))
+		vop(a, 3, ops[op], u8(dst), u8(src)) // pshuflw
+		emit8(a, 0)
+		vop(a, 2, ops[op], u8(dst), u8(dst)) // pshufhw
 		emit8(a, 0)
 		return
 	}
 	if op == .Subu32 {
 		// Unsigned above as signed after flipping the sign bits.
 		sse(a, 0x0f76, .V3, .V3) // pcmpeqd: all ones
-		emit8(a, 0x66, 0x0f, 0x72, 0xf0 | u8(Vreg.V3), 31) // pslld v3, 31
+		shift_imm(a, 0x0f72, 6, .V3, 31) // pslld v3, 31
 		x64_vec_copy(a, .V2, .V3)
 		sse(a, 0x0fef, .V2, dst) // pxor
 		sse(a, 0x0fef, .V3, src)
@@ -830,10 +999,10 @@ x64_vec_op :: proc(a: ^Asm, op: Vop, dst, src: Vreg) {
 		x64_vec_copy(a, .V3, dst)
 		sse(a, 0x0fef, .V3, .V2) // pxor
 		sse(a, 0x0fdb, .V3, src) // pand
-		emit8(a, 0x66, 0x0f, 0x72, 0xe0 | u8(Vreg.V3), 31) // psrad v3, 31
-		emit8(a, 0x66, 0x0f, 0x72, 0xe0 | u8(Vreg.V2), 31) // psrad v2, 31
+		shift_imm(a, 0x0f72, 4, .V3, 31) // psrad v3, 31
+		shift_imm(a, 0x0f72, 4, .V2, 31) // psrad v2, 31
 		sse(a, 0x0f76, src, src) // pcmpeqd: all ones
-		emit8(a, 0x66, 0x0f, 0x72, 0xd0 | u8(src), 1) // psrld src, 1
+		shift_imm(a, 0x0f72, 2, src, 1) // psrld src, 1
 		sse(a, 0x0fef, .V2, src) // pxor
 		sse(a, 0x0fdb, .V2, .V3) // pand
 		sse(a, 0x0fdf, .V3, dst) // pandn
@@ -865,12 +1034,12 @@ x64_vec_op :: proc(a: ^Asm, op: Vop, dst, src: Vreg) {
 		// 0x80000000 comes out as itself, negative, and the paddd of
 		// its sign mask makes it 0x7fffffff.
 		x64_vec_copy(a, .V2, src)
-		emit8(a, 0x66, 0x0f, 0x72, 0xe0 | u8(Vreg.V2), 31) // psrad v2, 31
+		shift_imm(a, 0x0f72, 4, .V2, 31) // psrad v2, 31
 		if dst != src {x64_vec_copy(a, dst, src)}
 		sse(a, 0x0fef, dst, .V2) // pxor
 		sse(a, ops[op], dst, .V2)
 		x64_vec_copy(a, .V2, dst)
-		emit8(a, 0x66, 0x0f, 0x72, 0xe0 | u8(Vreg.V2), 31) // psrad v2, 31
+		shift_imm(a, 0x0f72, 4, .V2, 31) // psrad v2, 31
 		sse(a, 0x0ffe, dst, .V2) // paddd
 		return
 	}
@@ -879,9 +1048,29 @@ x64_vec_op :: proc(a: ^Asm, op: Vop, dst, src: Vreg) {
 		emit8(a, 0x88)
 		return
 	}
+	if (op == .Widen_Lo || op == .Widen_Hi) && a.wm.ymm {
+		// Each lane's f32 pair, quadwords 0 and 2 (Lo) or 1 and 3 (Hi), to
+		// the low half, then widened: f64 lanes in lane order, two a lane.
+		vop(a, 1, 0x0f3a00, u8(dst), u8(src), w = true) // vpermq
+		emit8(a, 0xd8 if op == .Widen_Lo else 0xdd)
+		sse(a, 0x0f5a, dst, dst, ps = true) // vcvtps2pd ymm, xmm
+		return
+	}
 	if op == .Widen_Hi {
 		sse(a, ops[op], dst, src, ps = true)
 		sse(a, 0x0f5a, dst, dst, ps = true) // cvtps2pd
+		return
+	}
+	if op == .Narrow && a.wm.ymm {
+		// Widen's inverse: f32 pairs (lane 0 0-1, lane 1 0-1) from dst and
+		// (lane 0 2-3, lane 1 2-3) from src, joined, then each lane's in
+		// its half.
+		sse(a, ops[op], dst, dst) // vcvtpd2ps xmm, ymm
+		sse(a, ops[op], src, src)
+		vop(a, 1, 0x0f3a18, u8(dst), u8(src), l = 1) // vinsertf128 dst, dst, src, 1
+		emit8(a, 1)
+		vop(a, 1, 0x0f3a00, u8(dst), u8(dst), w = true) // vpermq
+		emit8(a, 0xd8)
 		return
 	}
 	if op == .Narrow {
@@ -900,14 +1089,17 @@ x64_vec_op :: proc(a: ^Asm, op: Vop, dst, src: Vreg) {
 		sse(a, 0x0f6f, .V2, dst) // movdqa
 		sse(a, ops[op], dst, src)
 		sse(a, 0x0f76, .V3, .V3) // pcmpeqd: all ones
-		emit8(a, 0x66, 0x0f, 0x72, 0xf0 | u8(Vreg.V3), 31) // pslld v3, 31
+		shift_imm(a, 0x0f72, 6, .V3, 31) // pslld v3, 31
 		sse(a, 0x0fef, .V2, .V3) // pxor
 		sse(a, 0x0fef, .V3, dst)
 		sse(a, 0x0f66, .V2, .V3) // pcmpgtd
 		sse(a, 0x0feb, dst, .V2) // por
 		return
 	}
-	if op == .Ftoi {emit8(a, 0xf3)}
+	if op == .Ftoi {
+		vop(a, 2, ops[op], u8(dst), u8(src)) // cvttps2dq
+		return
+	}
 	sse(a, ops[op], dst, src, op == .Fadd || op == .Fsub || op == .Fmul || op == .Fdiv || op == .Itof || op == .Ftoi || op == .Min32p || op == .Widen_Lo || op == .Andf || op == .Orf || op == .Xorf)
 	if op == .Nor {
 		sse(a, 0x0f76, .V2, .V2) // pcmpeqd: all ones
@@ -923,6 +1115,7 @@ x64_float_op :: proc(a: ^Asm, op: Vop, dst, src: Reg) {
 		.Fdiv = 0x0f5e, // divss
 	}
 	ss := SS
+	wide_none(a)
 	emit8(a, 0x66)
 	op_rr(a, false, 0x0f6e, u8(Vreg.V0), X64_REG[dst]) // movd
 	emit8(a, 0x66)
@@ -934,6 +1127,7 @@ x64_float_op :: proc(a: ^Asm, op: Vop, dst, src: Reg) {
 }
 
 x64_float_sqrt :: proc(a: ^Asm, r: Reg) {
+	wide_none(a)
 	emit8(a, 0x66)
 	op_rr(a, false, 0x0f6e, u8(Vreg.V0), X64_REG[r]) // movd
 	emit8(a, 0xf3)
@@ -958,6 +1152,7 @@ x64_float_rn :: proc(a: ^Asm, far: Label, div: bool) {
 	RN_ADD :: u64(0xc800_0000_1000_0000) // 2^28 - (1023 - 127) << 52, mod 2^64
 	A, B, C := X64_REG[.A], X64_REG[.B], X64_REG[.C]
 	V0, V1, V2, V3 := u8(Vreg.V0), u8(Vreg.V1), u8(Vreg.V2), u8(Vreg.V3)
+	wide_none(a)
 	emit8(a, 0x66)
 	op_rr(a, false, 0x0f6e, V0, A) // movd
 	emit8(a, 0xf3)
@@ -1021,6 +1216,7 @@ x64_sqrt_near :: proc(a: ^Asm) {
 }
 
 x64_int_to_float :: proc(a: ^Asm, r: Reg) {
+	wide_none(a)
 	emit8(a, 0xf3)
 	op_rr(a, false, 0x0f2a, u8(Vreg.V0), X64_REG[r]) // cvtsi2ss
 	emit8(a, 0x66)
@@ -1028,6 +1224,7 @@ x64_int_to_float :: proc(a: ^Asm, r: Reg) {
 }
 
 x64_float_to_int :: proc(a: ^Asm, r: Reg) {
+	wide_none(a)
 	emit8(a, 0x66)
 	op_rr(a, false, 0x0f6e, u8(Vreg.V0), X64_REG[r]) // movd
 	emit8(a, 0xf3)
@@ -1046,7 +1243,7 @@ x64_vec_op_field :: proc(a: ^Asm, op: Vop, dst: Vreg, off: u32, base: string) {
 	ops := OPS
 	for n in 0 ..< a.kregs {
 		if base != "" || a.kreg[n] != off {continue}
-		op_rr(a, false, ops[op], u8(dst), XMM_K + u8(n))
+		vop(a, 0, ops[op], u8(dst), XMM_K + u8(n))
 		return
 	}
 	reg: u8 = RBX
@@ -1055,26 +1252,33 @@ x64_vec_op_field :: proc(a: ^Asm, op: Vop, dst: Vreg, off: u32, base: string) {
 	} else if base != "" {
 		reg = x64_dx(a, base)
 	}
-	op_state(a, false, ops[op], u8(dst), off, reg)
+	if w := wide_at(a, off, reg); w >= 0 {
+		vop_mem(a, 0, ops[op], u8(dst), u32(w), R15)
+		return
+	}
+	if a.wm.ymm {
+		// the 16-byte field in both lanes of xmm5, which no Vreg names
+		vop_mem(a, 1, 0x0f385a, 5, off, reg) // vbroadcasti128
+		vop(a, 0, ops[op], u8(dst), 5)
+		return
+	}
+	vop_mem(a, 0, ops[op], u8(dst), off, reg)
 }
 
 x64_vec_copy :: proc(a: ^Asm, dst, src: Vreg) {
-	emit8(a, 0x66)
-	op_rr(a, false, 0x0f6f, u8(dst), u8(src)) // movdqa
+	vop(a, 1, 0x0f6f, u8(dst), u8(src)) // movdqa
 }
 
 x64_vec_shuf32 :: proc(a: ^Asm, dst, src: Vreg, lanes: [4]u8) {
-	emit8(a, 0x66)
-	op_rr(a, false, 0x0f70, u8(dst), u8(src)) // pshufd
+	vop(a, 1, 0x0f70, u8(dst), u8(src)) // pshufd
 	emit8(a, lanes[0] | lanes[1] << 2 | lanes[2] << 4 | lanes[3] << 6)
 }
 
 x64_vec_shuf16 :: proc(a: ^Asm, dst, src: Vreg, lanes: [4]u8) {
 	imm := lanes[0] | lanes[1] << 2 | lanes[2] << 4 | lanes[3] << 6
-	emit8(a, 0xf2)
-	op_rr(a, false, 0x0f70, u8(dst), u8(src)) // pshuflw
-	emit8(a, imm, 0xf3)
-	op_rr(a, false, 0x0f70, u8(dst), u8(dst)) // pshufhw
+	vop(a, 3, 0x0f70, u8(dst), u8(src)) // pshuflw
+	emit8(a, imm)
+	vop(a, 2, 0x0f70, u8(dst), u8(dst)) // pshufhw
 	emit8(a, imm)
 }
 
@@ -1084,14 +1288,18 @@ x64_vec_splat_load :: proc(a: ^Asm, dst: Vreg, base: string, off: u32) {
 	if base != a.pin {
 		reg = x64_dx(a, base)
 	}
-	emit8(a, 0x66)
-	op_state(a, false, 0x0f6e, u8(dst), off, reg) // movd
+	if a.wm.ymm {
+		vop_mem(a, 1, 0x0f3818, u8(dst), off, reg) // vbroadcastss
+		return
+	}
+	vop_mem(a, 1, 0x0f6e, u8(dst), off, reg) // movd
 	x64_vec_shuf32(a, dst, dst, {0, 0, 0, 0})
 }
 
+// In the 256-bit mode (Wide_Mode.ymm) 8 bits: lane 0's 4, then lane 1's.
 x64_vec_signs :: proc(a: ^Asm, dst: Reg, v: Vreg) {
 	x64_vec_shuf32(a, v, v, {3, 2, 1, 0})
-	op_rr(a, false, 0x0f50, X64_REG[dst], u8(v)) // movmskps
+	vop(a, 0, 0x0f50, X64_REG[dst], u8(v)) // movmskps
 }
 
 // Through r15 when base is the pinned import, else rdx.
@@ -1101,6 +1309,7 @@ x64_imp_ldst :: proc(a: ^Asm, r: Reg, base: string, store: bool, off: u32, w: Wi
 	if base != a.pin {
 		reg = x64_dx(a, base)
 	}
+	if store && reg == R15 && off < a.wm.wide {wide_none(a)} // a batch commits nothing early
 	op: u32
 	switch {
 	case store:
@@ -1121,6 +1330,7 @@ x64_imp_add_imm :: proc(a: ^Asm, base: string, off: u32, n: i32) {
 	if base != a.pin {
 		reg = x64_dx(a, base)
 	}
+	if reg == R15 && off < a.wm.wide {wide_none(a)}
 	if n >= -128 && n < 128 {
 		op_state(a, false, 0x83, 0, off, reg)
 		emit8(a, u8(i8(n)))
@@ -1132,12 +1342,12 @@ x64_imp_add_imm :: proc(a: ^Asm, base: string, off: u32, n: i32) {
 
 x64_vec_shift16 :: proc(a: ^Asm, op: Alu, v: Vreg, n: u32) {
 	digit: u8 = 6 if op == .Shl else 2 if op == .Shr else 4 // psllw, psrlw, psraw
-	emit8(a, 0x66, 0x0f, 0x71, 0xc0 | digit << 3 | u8(v), u8(n))
+	shift_imm(a, 0x0f71, digit, v, u8(n))
 }
 
 x64_vec_shift32 :: proc(a: ^Asm, op: Alu, v: Vreg, n: u32) {
 	digit: u8 = 6 if op == .Shl else 2 if op == .Shr else 4 // pslld, psrld, psrad
-	emit8(a, 0x66, 0x0f, 0x72, 0xc0 | digit << 3 | u8(v), u8(n))
+	shift_imm(a, 0x0f72, digit, v, u8(n))
 }
 
 x64_set_cond :: proc(a: ^Asm, c: Cond, dst, src: Reg) {

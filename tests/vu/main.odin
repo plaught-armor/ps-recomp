@@ -78,6 +78,7 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "ps:core"
+import "ps:core/isa"
 import "ps:ps2"
 import "ps:ps2/dma"
 import gif "ps:ps2/gif"
@@ -2273,6 +2274,131 @@ kick_latch :: proc() {
 	kick_path1_idle("XGKICK in a program stopped at the step limit", "interpreted")
 }
 
+// A counted VU1 loop that native code on x86-64 AVX2 runs two laps at a
+// time (recomp/vu wide_plan): an LQ through vi2, a dest-masked ADD, a
+// dest-masked SQ through vi3, vi1 counting down. Each setup runs
+// interpreted, as SSE2 native code (no batch) and as the host ISA's
+// (batched where it is AVX2 or wider), and every VF, VI, MAC, status (all
+// kept) and byte of data memory must match, the loads zero, negative or
+// positive by turns: stores far from the loads (the run-time check
+// passes), stores to the quadword the next lap loads (the check fails:
+// lap by lap), counts the second lap would end on (1, 2, odd 5), and a
+// store base below the load base (the check wraps through 0x3ff). The
+// loop ends in IBGTZ vi1, then in IBNE vi1, vi6 with vi6 -2: vi1 counts down
+// through 0 and wraps, then in IBNE vi1, vi0.
+@(private = "file")
+wide_batch :: proc() {
+	wide_batch_loop(0x2d << 25 | 1 << 11 | u32(-5 & 0x7ff), 0)
+	wide_batch_loop(0x29 << 25 | 6 << 16 | 1 << 11 | u32(-5 & 0x7ff), 0xfffe)
+	wide_batch_loop(0x29 << 25 | 1 << 11 | u32(-5 & 0x7ff), 0) // IBNE vi1, vi0
+}
+
+// wide_batch with its loop ending in branch, vi1 started base above the
+// count and vi6 at base.
+@(private = "file")
+wide_batch_loop :: proc(branch: u32, base: u16) {
+	lq :: proc(dest, ft, is: u32, imm: i32) -> u32 {return dest << 21 | ft << 16 | is << 11 | u32(imm) & 0x7ff}
+	sq :: proc(dest, fs, it: u32, imm: i32) -> u32 {return 0x01 << 25 | dest << 21 | it << 16 | fs << 11 | u32(imm) & 0x7ff}
+	addiu :: proc(op, it, is, imm: u32) -> u32 {return op << 25 | it << 16 | is << 11 | imm}
+	add :: proc(dest, fd, fs, ft: u32) -> u32 {return dest << 21 | ft << 16 | fs << 11 | fd << 6 | 0x28}
+	pairs := [?][2]u32 {
+		{lq(15, 1, 2, 0), KICK_UNOP}, // 0: LQ vf1, 0(vi2)
+		{addiu(0x08, 2, 2, 1), add(0xa, 2, 1, 1)}, // 1: IADDIU vi2, vi2, 1 | ADD.xz vf2, vf1, vf1
+		{addiu(0x09, 1, 1, 1), KICK_UNOP}, // 2: ISUBIU vi1, vi1, 1
+		{sq(0xb, 2, 3, 0), KICK_UNOP}, // 3: SQ.xzw vf2, 0(vi3)
+		{branch, KICK_UNOP}, // 4: IBGTZ vi1 or IBNE vi1, vi6, back to 0
+		{addiu(0x08, 3, 3, 1), KICK_UNOP}, // 5: the delay slot: IADDIU vi3, vi3, 1
+		{KICK_NOP, KICK_UNOP}, // 6-9: the flags age past the loop
+		{KICK_NOP, KICK_UNOP},
+		{KICK_NOP, KICK_UNOP},
+		{KICK_NOP, KICK_UNOP},
+		{0x16 << 25 | 4 << 16 | 1 << 21 | 0x7ff, KICK_UNOP}, // 10: FSAND vi4, 0xfff
+		{0x1b << 25 | 5 << 16, KICK_UNOP}, // 11: FMOR vi5, vi0
+		{KICK_NOP, KICK_E},
+		{KICK_NOP, KICK_UNOP},
+	}
+	// A copy for the interpreter and one for each ISA, apart in a last pair
+	// no run reaches: registered programs stay, and the first registered
+	// of those matching the micro memory is the one that runs.
+	codes: [3][]u32
+	for &code, how in codes {
+		code = make([]u32, 2 * len(pairs) + 2, context.temp_allocator)
+		for p, k in pairs {code[2 * k], code[2 * k + 1] = p[0], p[1]}
+		code[2 * len(pairs)], code[2 * len(pairs) + 1] = addiu(0x08, 0, 0, u32(how)), KICK_UNOP
+	}
+	host := isa.host()
+	isas := [2]isa.Isa{.SSE2, host}
+	x64 := ODIN_ARCH == .amd64
+	fns: [2]vu.Vu_Native
+	for i, n in isas {
+		a := r5900.native_asm(native.Arch(core.NATIVE_ARCH))
+		if x64 {a.isa = i}
+		before := rvu.wide_count()
+		code := codes[n + 1]
+		off := u32(rvu.native_program(&a, code, nil, []u32{0}, .VU1, 0xfff))
+		batched := rvu.wide_count() - before
+		if want := 1 if x64 && i >= .AVX2 else 0; batched != want {fail("wide batch %x (%v): %d loops batched, want %d", branch, i, batched, want)}
+		if x64 {a.isa = host} // the SSE2 code runs on the host too: the blob tag is what loads
+		ranges := make([]native.Blob_Range, 1, context.temp_allocator)
+		ranges[0] = {0, code}
+		spans := []native.Blob_Span{{.Vu1, 0, off, ranges}}
+		blob, err := core.native_load(native.make_blob(&a, nil, {}, spans), ps2.native_imports())
+		if err != "" {fail("wide batch (%v): native_load: %s", i, err)}
+		fns[n] = cast(vu.Vu_Native)rawptr(blob.base + uintptr(blob.spans[0].off))
+	}
+	Setup :: struct {
+		count, load, store: u16,
+	}
+	setups := [?]Setup{{8, 0x10, 0x200}, {8, 0x10, 0x11}, {8, 0x10, 0x14}, {1, 0x10, 0x200}, {2, 0x10, 0x200}, {5, 0x10, 0x200}, {6, 0x3fc, 0x3fa}, {6, 0x3fd, 0x3fe}, {8, 0xf, 0x200}, {6, 0x3fe, 0x200}}
+	State :: struct {
+		vf:  [32]vu.Vf,
+		vi:  [16]u16,
+		mac, status: u32,
+		mem: [16 << 10]u8,
+	}
+	got := new([3]State, context.temp_allocator)
+	for s in setups {
+		for how in 0 ..< 3 {
+			for &b in vu.vu1_mem {b = 0}
+			mpg(&vu.vifs[1], END_CODE[:])
+			if how > 0 {vu.vu_register_native(1, {{0, codes[how]}}, fns[how - 1])}
+			mpg(&vu.vifs[1], codes[how])
+			w := vu1_words()
+			for q in u32(0) ..< 1024 {
+				// one lap negative, one zero, the rest positive: the sticky
+				// bits come from one lap of a batch
+				for l in u32(0) ..< 4 {
+					x := f32(q) + 0.25 * f32(l)
+					if q == 0x10 || q == 0x3fd {x = -x}
+					if q == 0x3fe && l == 2 {x = 0}
+					w[4 * q + l] = transmute(u32)x
+				}
+			}
+			vu.vu1.vf = {}
+			vu.vu1.vf[0].f = {0, 0, 0, 1}
+			vu.vu1.vf[2].f = {-1, -2, -3, -4}
+			vu.vu1.vi = {}
+			vu.vu1.vi[1], vu.vu1.vi[2], vu.vu1.vi[3], vu.vu1.vi[6] = s.count + base, s.load, s.store, base
+			vu.vu1.mac, vu.vu1.status = 0, 0
+			tally := (^[2]u32)(&vu.vu1.wide[vu.VU_WIDE_RUN])
+			tally^ = {}
+			vu.vu1_start(0)
+			// Eight laps or more, stored far from the loads: a batch commits.
+			if how == 2 && x64 && host >= .AVX2 && s.count >= 8 && s.store == 0x200 && tally[1] == 0 {fail("wide batch %x %v (native %v): batches tried and committed %v", branch, s, host, tally^)}
+			got[how].vf, got[how].vi = vu.vu1.vf, vu.vu1.vi
+			got[how].mac, got[how].status = vu.vu1.mac, vu.vu1.status
+			copy(got[how].mem[:], vu.vu1_mem[:])
+		}
+		for how in 1 ..< 3 {
+			g, want := &got[how], &got[0]
+			for r in 0 ..< 32 {if g.vf[r].u != want.vf[r].u {fail("wide batch %v (native %v): vf%d %x, want %x", s, isas[how - 1], r, g.vf[r].u, want.vf[r].u)}}
+			if g.vi != want.vi {fail("wide batch %v (native %v): vi %v, want %v", s, isas[how - 1], g.vi, want.vi)}
+			if g.mac != want.mac || g.status != want.status {fail("wide batch %v (native %v): MAC %x status %x, want %x %x", s, isas[how - 1], g.mac, g.status, want.mac, want.status)}
+			for b, k in g.mem {if b != want.mem[k] {fail("wide batch %v (native %v): data byte %x %x, want %x", s, isas[how - 1], k, b, want.mem[k])}}
+		}
+	}
+}
+
 // VIF1's TOPS is 10 bits. An MSCAL copies TOPS to TOP, which XTOP reads,
 // then swaps TOPS between BASE and BASE + OFFSET; a sum past 0x3ff wraps.
 @(private = "file")
@@ -2592,6 +2718,7 @@ main :: proc() {
 	mfifo_hold()
 	window()
 	kick_latch()
+	wide_batch()
 	branch_delay()
 	park()
 	gif_bulk()

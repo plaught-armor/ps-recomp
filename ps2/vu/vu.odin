@@ -88,7 +88,19 @@ Vu :: struct {
 	// Set at init to the vu*_mem and vu*_micro globals, saved apart.
 	mem:    []u8 `snap:"keep"`,
 	micro:  []u8 `snap:"keep"`,
+	// Native code's scratch for a batch, two iterations of a VU1 loop run
+	// as one on x86-64 AVX2 (recomp/vu VU_WIDE): each lane's copy of the
+	// fields it writes, VI shadows, I, MAC and status, and the queued
+	// stores, dead between batches; then the batches tried and committed,
+	// 32 bits each, at VU_WIDE_RUN.
+	wide:   [VU_WIDE_SIZE]u8 `snap:"drop"`,
 }
+
+// Vu.wide's size: as recomp/vu's W_END.
+VU_WIDE_SIZE :: 1792
+
+// The tallies' offset in Vu.wide: as recomp/vu's W_RUN.
+VU_WIDE_RUN :: 1784
 
 vu0, vu1: Vu
 // Data memory sizes in bytes. The recompiler's code wraps addresses with them.
@@ -949,6 +961,7 @@ vu_options :: proc() {
 vu_stats_print :: proc() {
 	if vu0_stats {micro_stats_print(0, vu0_table.programs[:])}
 	if vu1_stats {micro_stats_print(1, vu1_table.programs[:])}
+	if n := (^[2]u32)(&vu1.wide[VU_WIDE_RUN]); n[0] != 0 {fmt.eprintfln("vu1: wide: %d batches tried, %d committed", n[0], n[1])}
 	when VU_STALL_COUNT {
 		for st, k in vu_stalls {
 			fmt.eprintfln("vu%d: %d flag reads, %d with an FMAC stall in their window", k, st.reads, st.stalled)

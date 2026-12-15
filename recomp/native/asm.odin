@@ -339,7 +339,28 @@ Asm :: struct {
 	// finish, how its jump shortening moved the code (code_offset).
 	aligns:     [dynamic]int,
 	moves:      [dynamic]Move,
+	// x86-64: the vector mode of the code being emitted, which a batch of
+	// recomp/vu's loops sets (Wide_Mode); wide_fail, set by an op with no
+	// form in it, drops the batch, which its emitter cuts off the code.
+	wm:        Wide_Mode,
+	wide_fail: bool,
 	wa:        Wasm, // wasm32 only
+}
+
+// x86-64 (AVX2): how vector code is encoded in a batch, two iterations of
+// a loop run as one (recomp/vu). vex: VEX encodings, 128-bit but for ymm,
+// where each 128-bit half of a register is one iteration's vector (lane).
+// remap bit n: the pinned import's field at 16 n is a batch's copy, both
+// lanes', at wide + 32 n from that import; outside ymm an access of one
+// takes lane's half. An op with no form sets Asm.wide_fail, as does a
+// store to the pinned import below wide, which a batch makes only after
+// its checks pass.
+Wide_Mode :: struct {
+	vex:   bool,
+	ymm:   bool,
+	lane:  i8, // -1 none
+	remap: u64,
+	wide:  u32,
 }
 
 // x86-64: functions of a state import address it through rbx = its
@@ -406,6 +427,7 @@ Sig :: struct {
 Cold :: struct {
 	far, done, slow: Label,
 	body:            proc(a: ^Asm), // set: emitted at far instead of a call of slow
+	wm:              Wide_Mode, // the branch's, a body's too
 }
 
 // A fastmem load (Asm.fastmem): its instruction at code offset site, as
@@ -888,7 +910,9 @@ func_end :: proc(a: ^Asm, left := "") {
 	for c in a.cold {
 		bind(a, c.far)
 		if c.body != nil {
+			a.wm = c.wm
 			c.body(a)
+			a.wm = {}
 			jmp(a, c.done)
 			continue
 		}
@@ -1256,6 +1280,57 @@ vec_store :: proc(a: ^Asm, off: u32, src: Vreg, base := "") {
 		wasm_vec_ldst(a, src, off, true, base)
 	}
 	if base == "" {cache_spill(a, off, 16, false)}
+}
+
+// A batch's start and end (Wide_Mode, x86-64 with AVX2): wide_begin with
+// a.wm.vex set copies each kreg to both halves; wide_end clears the upper
+// halves for the legacy SSE code after it.
+wide_begin :: proc(a: ^Asm) {
+	assert((a.arch == .X64_SysV || a.arch == .X64_Win) && a.wm.vex, "native: a batch is x86-64 VEX code")
+	x64_wide_begin(a)
+}
+
+wide_end :: proc(a: ^Asm) {
+	assert(a.arch == .X64_SysV || a.arch == .X64_Win, "native: a batch is x86-64 code")
+	x64_wide_end(a)
+}
+
+// Where the code of the function being emitted stood (mark), for cut to
+// take back all emitted since: a batch dropped for an op with no form in
+// it (Asm.wide_fail) or a loop its emitter refuses part way. Only what an
+// x86-64 VU function's code adds is kept here; a cut asserts the rest did
+// not grow.
+Mark :: struct {
+	code, labels, jumps, imp_refs, cold, aligns, faults: int,
+	slow, slow_entry, shared, sets:                       int,
+	dx, near:                                             int,
+	has_mxcsr:                                            bool,
+	mxcsr:                                                [2]Label,
+}
+
+mark :: proc(a: ^Asm) -> Mark {
+	assert(a.arch == .X64_SysV || a.arch == .X64_Win, "native: a mark is x86-64's")
+	return {
+		code = len(a.code), labels = len(a.labels), jumps = len(a.jumps), imp_refs = len(a.imp_refs),
+		cold = len(a.cold), aligns = len(a.aligns), faults = len(a.faults),
+		slow = len(a.slow), slow_entry = len(a.slow_entry), shared = len(a.shared), sets = len(a.sets),
+		dx = a.dx, near = a.near, has_mxcsr = a.has_mxcsr, mxcsr = a.mxcsr,
+	}
+}
+
+// Back to m: the code, labels and fixups since dropped, the vector mode
+// cleared. Labels made since are gone: none may be used after.
+cut :: proc(a: ^Asm, m: Mark) {
+	assert(len(a.slow) == m.slow && len(a.slow_entry) == m.slow_entry && len(a.shared) == m.shared && len(a.sets) == m.sets, "native: a cut past a shared routine")
+	resize(&a.code, m.code)
+	resize(&a.labels, m.labels)
+	resize(&a.jumps, m.jumps)
+	resize(&a.imp_refs, m.imp_refs)
+	resize(&a.cold, m.cold)
+	resize(&a.aligns, m.aligns)
+	resize(&a.faults, m.faults)
+	a.dx, a.near, a.has_mxcsr, a.mxcsr = m.dx, m.near, m.has_mxcsr, m.mxcsr
+	a.wm, a.wide_fail = {}, false
 }
 
 // A wide Asm's cached 64-bit fields a vector access may touch: cache_spill
@@ -2029,7 +2104,7 @@ call_label :: proc(a: ^Asm, l: Label) {
 out_of_line :: proc(a: ^Asm, body: proc(a: ^Asm)) -> (far, done: Label) {
 	cold_check(a)
 	far, done = new_label(a), new_label(a)
-	append(&a.cold, Cold{far = far, done = done, body = body})
+	append(&a.cold, Cold{far = far, done = done, body = body, wm = a.wm})
 	return
 }
 
@@ -2044,6 +2119,18 @@ out_of_line :: proc(a: ^Asm, body: proc(a: ^Asm)) -> (far, done: Label) {
 // a body that reads through an import sets.
 call_shared :: proc(a: ^Asm, body: proc(a: ^Asm, done: Label), host: bool) {
 	assert(a.arch == .X64_SysV, "native: call_shared is x86-64 SysV's")
+	if a.wm.vex {
+		// A batch (Wide_Mode) emits body in place, where its forms are
+		// checked before the batch is kept.
+		if host {
+			a.wide_fail = true
+			return
+		}
+		done := new_label(a)
+		body(a, done)
+		bind(a, done)
+		return
+	}
 	key := Shared{body = body, host = host, state = a.state, bias = a.rbx_bias, kregs = a.kregs, kreg = a.kreg}
 	if host {key.swap = a.round_zero && a.near == 0}
 	at, found := Label(0), false

@@ -121,6 +121,22 @@ VU_VIH :: 648
 @(private = "file")
 VU_CYCLE, VU_KICK :: 664, 668
 
+// A batch's area (wide_emit), vu.Vu wide, at VU_WIDE from vf as
+// ps2/native.odin asserts: the remapped fields at 32 n, both lanes' copies
+// (native.Wide_Mode); each lane's VI at W_SH + 32 lane; I at W_I; the
+// stores waiting for the commit at W_Q, slot 2 j + lane for a lane's store
+// j, its value and then its byte address at + 16; and lane 1's load bases
+// the overlap checks read, 16 bits each, at W_CK; status and MAC at W_FL
+// and W_FL + 4; the batches tried and committed, 32 bits each, at W_RUN
+// and W_RUN + 4, which live on between batches. W_END: the area's size.
+@(private = "file")
+VU_WIDE :: 720
+@(private = "file")
+W_SH, W_I, W_Q, W_CK, W_FL, W_RUN, W_END :: 1120, 1184, 1200, 1712, 1776, 1784, 1792
+// The stores of an iteration a batch can queue, and its load bases.
+@(private = "file")
+WIDE_STORES, WIDE_BASES :: 8, 32
+
 // The slot of import vf that a microprogram's register holds, on x86-64
 // its address plus 544 (Asm.pin_bias): vf26 to vf31 and every field from
 // VU_VI to VU_KICK (offsets 416 to 671) in a disp8's reach.
@@ -266,14 +282,91 @@ status_merge :: proc(a: ^native.Asm, u: Unit, r: native.Reg) {
 	native.imp_store(a, IMPORTS[u][.Vf], .C, VU_STATUS)
 }
 
+// Where vi[n & 15] is from import vf: in a batch (native.Wide_Mode), its
+// lane's copy (W_SH). A batch reads no VI outside a lane.
+@(private = "file")
+vi_at :: proc(a: ^native.Asm, n: u32) -> u32 {
+	if !a.wm.vex {return VU_VI + 2 * (n & 15)}
+	if a.wm.lane < 0 {a.wide_fail = true}
+	return VU_WIDE + W_SH + 32 * u32(max(a.wm.lane, 0)) + 2 * (n & 15)
+}
+
+// Where I is from import vf: in a batch, its copy (W_I).
+@(private = "file")
+i_at :: proc(a: ^native.Asm) -> u32 {
+	return VU_WIDE + W_I if a.wm.vex else VU_I
+}
+
+// The lane bits of dest in a vec_signs mask: lane 0's and lane 1's in a
+// batch's 256-bit mode.
+@(private = "file")
+dest_signs :: proc(a: ^native.Asm, dest: u32) -> u32 {
+	return dest | dest << 4 if a.wm.ymm else dest
+}
+
+// A batch's flags of an upper op (flags not .None), from A and B as op
+// leaves them in the 256-bit mode: each lap's sign and zero lanes, lane 0's
+// in bits 0-3 and lane 1's in 4-7. MAC and status Z and S take lap 1's, the
+// lap that runs last; the sticky bits gather both laps'. They go to the
+// batch's copies (W_FL), which its commit writes back. The flag shifts are
+// left out: the batch's loop reads no flag (wide_plan), and the lap that
+// leaves it, never in a batch, makes each shift again before a read past
+// it. Any bits of a nibble or byte, v, give 1 as (v + 15) >> 4 and
+// (v + 255) >> 8: set_cond_imm would take C. Uses A, B and C.
+@(private = "file")
+wide_flags :: proc(a: ^native.Asm, u: Unit, flags: Flags) {
+	vf := IMPORTS[u][.Vf]
+	native.alu_imm(a, .Shl, .A, 8)
+	native.alu(a, .Or, .A, .B) // zeros in bits 0-7, signs in 8-15
+	native.mov(a, .B, .A)
+	native.alu_imm(a, .Shr, .B, 4)
+	native.alu_imm(a, .And, .B, 0xf)
+	native.mov(a, .C, .A)
+	native.alu_imm(a, .Shr, .C, 8)
+	native.alu_imm(a, .And, .C, 0xf0)
+	native.alu(a, .Or, .C, .B)
+	native.imp_store(a, vf, .C, VU_WIDE + W_FL + 4)
+	if flags == .Mac {return}
+	// status: lap 1's Z and S in bits 0-1
+	native.mov(a, .C, .A)
+	native.alu_imm(a, .Shr, .C, 12)
+	native.alu_imm(a, .Add, .C, 15)
+	native.alu_imm(a, .Shr, .C, 4)
+	native.alu_imm(a, .Shl, .C, 1)
+	native.mov(a, .B, .A)
+	native.alu_imm(a, .Shr, .B, 4)
+	native.alu_imm(a, .And, .B, 0xf)
+	native.alu_imm(a, .Add, .B, 15)
+	native.alu_imm(a, .Shr, .B, 4)
+	native.alu(a, .Or, .C, .B)
+	if flags == .Mac_Status {
+		// sticky Z and S in bits 6-7, from either lap
+		native.mov(a, .B, .A)
+		native.alu_imm(a, .And, .B, 0xff)
+		native.alu_imm(a, .Add, .B, 255)
+		native.alu_imm(a, .Shr, .B, 8)
+		native.alu_imm(a, .Shr, .A, 8)
+		native.alu_imm(a, .Add, .A, 255)
+		native.alu_imm(a, .Shr, .A, 8)
+		native.alu_imm(a, .Shl, .A, 1)
+		native.alu(a, .Or, .A, .B)
+		native.alu_imm(a, .Shl, .A, 6)
+		native.alu(a, .Or, .C, .A)
+	}
+	native.imp_load(a, .A, vf, VU_WIDE + W_FL)
+	native.alu_imm(a, .And, .A, ~u32(0xf))
+	native.alu(a, .Or, .A, .C)
+	native.imp_store(a, vf, .A, VU_WIDE + W_FL)
+}
+
 // r = vi[n & 15] of unit u, zero-extended, or sign-extended with signed.
 vi_get :: proc(a: ^native.Asm, u: Unit, r: native.Reg, n: u32, signed := false) {
-	native.imp_load(a, r, IMPORTS[u][.Vf], VU_VI + 2 * (n & 15), .B16, signed)
+	native.imp_load(a, r, IMPORTS[u][.Vf], vi_at(a, n), .B16, signed)
 }
 
 // vi[n & 15] of unit u = the low 16 bits of A.
 vi_put :: proc(a: ^native.Asm, u: Unit, n: u32) {
-	native.imp_store(a, IMPORTS[u][.Vf], .A, VU_VI + 2 * (n & 15), .B16)
+	native.imp_store(a, IMPORTS[u][.Vf], .A, vi_at(a, n), .B16)
 }
 
 // Code for op w with fn 0x30-0x3b as vu.vu_op runs it, or false to leave
@@ -665,6 +758,7 @@ upper_reads_q :: proc(uw: u32) -> bool {
 quad :: proc(a: ^native.Asm, u: Unit, store: bool, dest, r: u32) {
 	vf, mem := IMPORTS[u][.Vf], IMPORTS[u][.Mem]
 	if store && dest != 0 {
+		if wide_queue(a, u, true, r) {return}
 		kick_check(a, u)
 		native.vec_load(a, .V0, 16 * r, vf)
 		if dest != 15 {
@@ -709,7 +803,7 @@ lq_sq :: proc(a: ^native.Asm, u: Unit, w, key, pc: u32) {
 		vi_put(a, u, r)
 	}
 	native.mov_imm(a, .C, 0)
-	native.imp_store(a, IMPORTS[u][.Vf], .C, VU_VI, .B16)
+	native.imp_store(a, IMPORTS[u][.Vf], .C, vi_at(a, 0), .B16)
 	window_end(a, win, lw, pc)
 }
 
@@ -1002,7 +1096,7 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 			native.vec_load(a, .V3, VU_ITOF_EDGE, K)
 			native.vec_op(a, .Gt32, .V2, .V3)
 			native.vec_signs(a, .C, .V2)
-			native.alu_imm(a, .And, .C, dest)
+			native.alu_imm(a, .And, .C, dest_signs(a, dest))
 			far, done := native.out_of_line(a, itof_near)
 			native.br_zero(a, .C, far, nonzero = true)
 			native.vec_op(a, .Itof, .V0, .V1)
@@ -1067,7 +1161,7 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 		case .Q:
 			native.vec_splat_load(a, .V1, IMPORTS[u][.Vf], VU_Q)
 		case .I:
-			native.vec_splat_load(a, .V1, IMPORTS[u][.Vf], VU_I)
+			native.vec_splat_load(a, .V1, IMPORTS[u][.Vf], i_at(a))
 		}
 		// The order key of each word: x ^ 0x7fffffff where x < 0, so
 		// signed lanes compare as sign and magnitude.
@@ -1136,7 +1230,7 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 		case .Q:
 			native.vec_splat_load(a, .V1, IMPORTS[u][.Vf], VU_Q)
 		case .I:
-			native.vec_splat_load(a, .V1, IMPORTS[u][.Vf], VU_I)
+			native.vec_splat_load(a, .V1, IMPORTS[u][.Vf], i_at(a))
 		}
 		// The lanes read: dest of fs, and of ft, or its bc lane; Q and I are
 		// never known.
@@ -1185,10 +1279,10 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 		native.vec_load(a, .V2, VU_ZERO, K)
 		native.vec_op(a, .Eq32, .V1, .V2)
 		native.vec_signs(a, .B, .V1)
-		native.alu_imm(a, .And, .B, dest)
+		native.alu_imm(a, .And, .B, dest_signs(a, dest))
 		native.vec_copy(a, .V1, .V0)
 		native.vec_signs(a, .A, .V1)
-		native.alu_imm(a, .And, .A, dest)
+		native.alu_imm(a, .And, .A, dest_signs(a, dest))
 	}
 	if kind == .Add || kind == .Sub || kind == .Mul || kind == .Madd || kind == .Msub {
 		if !upper {
@@ -1204,6 +1298,10 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 		wrote(known, fd, dest, true)
 	}
 	if flags == .None {return true}
+	if a.wm.ymm {
+		wide_flags(a, u, flags)
+		return true
+	}
 	native.mov(a, .C, .A)
 	native.alu_imm(a, .Shl, .C, 4)
 	native.alu(a, .Or, .C, .B)
@@ -1295,7 +1393,7 @@ product :: proc(a: ^native.Asm, dest: u32) {
 	native.vec_load(a, .V4, VU_MAX, K)
 	native.vec_op(a, .Eq32, .V3, .V4)
 	native.vec_signs(a, .C, .V3) // in dest's bit order, as MAC's
-	native.alu_imm(a, .And, .C, dest)
+	native.alu_imm(a, .And, .C, dest_signs(a, dest))
 	far, done := native.out_of_line(a, product_near)
 	native.br_zero(a, .C, far, nonzero = true)
 	native.bind(a, done)
@@ -1502,8 +1600,17 @@ ilw_isw :: proc(a: ^native.Asm, u: Unit, store: bool, dest, it: u32) {
 		vi_put(a, u, it)
 		return
 	}
+	if wide_queue(a, u, false, it) {return}
 	kick_check(a, u)
 	vi_get(a, u, .B, it)
+	isw_put(a, u, dest)
+}
+
+// ISW's store of B to the dest lanes of the quadword at byte A, the rest
+// of ilw_isw's. Uses C and V0-V2.
+@(private = "file")
+isw_put :: proc(a: ^native.Asm, u: Unit, dest: u32) {
+	scratch, mem := IMPORTS[u][.Scratch], IMPORTS[u][.Mem]
 	native.imp_store(a, scratch, .B, SCR_QUAD)
 	native.vec_splat_load(a, .V0, scratch, SCR_QUAD)
 	if dest != 15 {
@@ -1512,6 +1619,35 @@ ilw_isw :: proc(a: ^native.Asm, u: Unit, store: bool, dest, it: u32) {
 	}
 	native.vec_ldst_at(a, .V0, mem, true)
 }
+
+// A store in a batch (native.Wide_Mode) waits for the batch's commit
+// (wide_emit) in its lane's next slot: the byte address A, and vf[r] (vec)
+// or vi[r] as a word. false outside a batch. Reads A; uses B and V0.
+@(private = "file")
+wide_queue :: proc(a: ^native.Asm, u: Unit, vec: bool, r: u32) -> bool {
+	if !a.wm.vex {return false}
+	if a.wm.lane < 0 || wide_stores[a.wm.lane] >= WIDE_STORES {
+		a.wide_fail = true
+		return true
+	}
+	vf := IMPORTS[u][.Vf]
+	lane := u32(a.wm.lane)
+	at := VU_WIDE + W_Q + 32 * (2 * wide_stores[lane] + lane)
+	wide_stores[lane] += 1
+	native.imp_store(a, vf, .A, at + 16)
+	if vec {
+		native.vec_load(a, .V0, 16 * r, vf)
+		native.vec_store(a, at, .V0, vf)
+	} else {
+		vi_get(a, u, .B, r)
+		native.imp_store(a, vf, .B, at)
+	}
+	return true
+}
+
+// The stores each lane of the batch being emitted has queued (wide_queue).
+@(private = "file")
+wide_stores: [2]u32
 
 // vi[it] = A c imm as 0 or 1, for the flag tests. Loses A and C.
 @(private = "file")
@@ -1536,6 +1672,7 @@ micro_lower :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int,
 	key := ((lw >> 4) & 0x7c) | (lw & 3)
 	interp :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int, known: ^[32]u8) {
 		if known != nil {known^ = KNOWN_NONE}
+		if a.wm.vex {a.wide_fail = true} // a batch calls no interpreter
 		fn := lw & 63
 		switch {
 		case lw >> 25 != 0x40:
@@ -1699,6 +1836,7 @@ micro_upper :: proc(a: ^native.Asm, u: Unit, p: Pair, slow: ^map[string]int, kno
 	if upper_reads_q(p.uw) {land_pending(a, u, true)}
 	if inline && op(a, u, p.uw, flags, known) {return}
 	if known != nil {known^ = KNOWN_NONE}
+	if a.wm.vex {a.wide_fail = true} // a batch calls no interpreter
 	if fn & 0x3c != 0x3c {
 		count_slow(slow, fmt.tprintf("upper %02x", fn))
 	} else {
@@ -1964,6 +2102,628 @@ count_slow :: proc(slow: ^map[string]int, key: string) {
 	slow[key] += 1
 }
 
+// ---------------------------------------------------------------- batches
+
+// Two laps of a counted VU1 loop run as one on x86-64 AVX2 (card 188): a
+// conditional branch back to the loop's first pair whose laps hand on only
+// VIs that each lap moves by a constant (inductions), and whose memory
+// work a check before the commit proves lap 1's loads from lap 0's stores
+// apart. The upper ops run both laps at once, a 256-bit register's halves
+// (native.Wide_Mode); the lower ops one lap after the other, on each lap's
+// copy of the VIs; stores wait in the batch's area (Vu.wide) until the
+// checks pass, then run in program order, lap 0's first. Any check that
+// fails, or a count that would end the loop inside the batch, runs the
+// laps one at a time as before: the batch commits nothing until then.
+//
+// Why a loop is not batched, as counted in wide_refused.
+@(private = "file")
+Wide_Refuse :: enum u8 {
+	None,
+	Pair, // a loop that is not one: no pair after its delay slot
+	Ext, // a pair outside the captured image
+	E_Bit, // an E bit, or a branch whose next pair leaves the program (leave_pair)
+	Inner_Branch, // a branch inside the loop
+	Mode, // a pair not run upper then lower (Mode.Serial)
+	Flag_Old, // a pair after which a flag's older value than old_<flag>[0] can be seen (Pair.out)
+	Flag_Read, // a pair that reads a flag (Pair.reads)
+	Waits, // a pair that starts or waits on Q or P, or can stall
+	Lap, // a loop that waits for the EE (Pair.lap)
+	Fixed, // a pair in a branch fixed at compile time (fix_branches)
+	Upper, // an upper op outside the batch's forms (Q, CLIP, integer ops)
+	Lower, // a lower op outside them (XGKICK, the FDIV and EFU units, ...)
+	Vi0, // a write of vi0
+	Vf0, // a write of vf0
+	Store_Load, // a load after a store in one lap
+	Vf_Carried, // a lap reads a VF field an earlier lap wrote
+	Vi_Carried, // a lap reads a VI an earlier lap wrote, not as an induction
+	I_First, // an upper reads I before the lap's I bit sets it
+	Count, // a branch VI is no induction of an entry VI, or both are constant
+	Delayed, // the branch reads its VI through the VI delay
+	Vih, // a pair enters itself into Vu.vih
+	Raw, // lap 1 loads a quadword lap 0 always stores
+	Range, // a load base's offsets span all of data memory
+	Checks, // more load bases to check than WIDE_BASES
+	Stores, // more stores than WIDE_STORES, or not those planned
+	Emit, // an op with no form in a batch (Asm.wide_fail)
+}
+
+// A VI's value as an entry VI plus a constant, mod 2^16: reg 0-15 the
+// entry value of that VI, WIDE_CONST none (c alone), WIDE_UNKNOWN unknown.
+@(private = "file")
+Wide_Sym :: struct {
+	reg: i8,
+	c:   i16,
+}
+
+@(private = "file")
+WIDE_CONST, WIDE_UNKNOWN :: 16, -1
+
+// The VIs of a lap as the planner follows it: each one's value, those
+// written (bit r) and those read before the lap wrote them (carried), and
+// each one's writes so far (ver), which tells one base value from another.
+@(private = "file")
+Wide_Vi :: struct {
+	sym:     [16]Wide_Sym,
+	written: u16,
+	carried: u16,
+	ver:     [16]u8,
+}
+
+@(private = "file")
+wide_vi_read :: proc(v: ^Wide_Vi, r: u32) -> Wide_Sym {
+	r := r & 15
+	if r == 0 {return {WIDE_CONST, 0}}
+	if v.written & (1 << r) == 0 {v.carried |= 1 << r}
+	return v.sym[r]
+}
+
+@(private = "file")
+wide_vi_write :: proc(v: ^Wide_Vi, r: u32, s: Wide_Sym) {
+	r := r & 15
+	v.written |= 1 << r
+	v.ver[r] += 1
+	v.sym[r] = s
+}
+
+// s plus c; unknown stays unknown.
+@(private = "file")
+wide_add :: proc(s: Wide_Sym, c: i32) -> Wide_Sym {
+	if s.reg == WIDE_UNKNOWN {return s}
+	return {s.reg, i16(i32(s.c) + c)}
+}
+
+// The VF fields a half reads, lanes per field (16 n from vf: the VF
+// registers, ACC at 34), the one it writes and its lanes, and whether it
+// reads I.
+@(private = "file")
+Wide_Rw :: struct {
+	reads: [36]u8,
+	write: u32, // 0xff none
+	lanes: u8,
+	i:     bool,
+}
+
+@(private = "file")
+WIDE_ACC :: 34
+
+// A write of lanes of field r: a merge (lanes not all) reads the rest.
+@(private = "file")
+wide_write :: proc(rw: ^Wide_Rw, r, lanes: u32) {
+	if lanes == 0 {return}
+	rw.write, rw.lanes = r, u8(lanes)
+	if lanes != 15 {rw.reads[r] |= u8(~lanes & 15)}
+}
+
+// What upper op uw reads and writes, or why a batch cannot run it.
+@(private = "file")
+wide_upper :: proc(uw: u32) -> (rw: Wide_Rw, why: Wide_Refuse) {
+	rw.write = 0xff
+	dest, ft, fs, fd, bc := (uw >> 21) & 15, (uw >> 16) & 31, (uw >> 11) & 31, (uw >> 6) & 31, uw & 3
+	fn := uw & 63
+	special := fn >= 0x3c
+	key := ((uw >> 4) & 0x7c) | bc if special else fn
+	if (!special && fn >= 0x30) || (special && key >= 0x30) || upper_reads_q(uw) {return rw, .Upper}
+	switch {
+	case special && key == 0x2f: return // NOP
+	case special && (key == 0x1f || key == 0x2b): return rw, .Upper // CLIP
+	case special && ((key >= 0x10 && key <= 0x17) || key == 0x1d): // ITOF, FTOI, ABS
+		rw.reads[fs] |= u8(dest)
+		if ft != 0 {wide_write(&rw, ft, dest)}
+		return
+	}
+	op := key == 0x2e // OPMULA, OPMSUB
+	lanes := u32(0xe) if op else dest
+	rw.reads[fs] |= u8(15 if op else dest)
+	switch {
+	case key <= 0x1b: rw.reads[ft] |= u8(8 >> bc) // the bc forms
+	case key == 0x1d || key == 0x1e || key == 0x1f || key == 0x22 || key == 0x23 || key == 0x26 || key == 0x27: rw.i = true // the I forms
+	case: rw.reads[ft] |= u8(15 if op else dest)
+	}
+	switch key {
+	case 0x08 ..= 0x0f, 0x21, 0x23, 0x25, 0x27, 0x29, 0x2d: rw.reads[WIDE_ACC] |= u8(dest)
+	case 0x2e: if !special {rw.reads[WIDE_ACC] |= 15}
+	}
+	to := WIDE_ACC if special else fd
+	if to == 0 && lanes != 0 {return rw, .Vf0}
+	wide_write(&rw, to, lanes)
+	return
+}
+
+// The kinds of data memory access a batch's lower op makes.
+@(private = "file")
+Wide_Kind :: enum u8 {None, Load, Vec, Isw}
+
+// A lower op's access: the base VI, its version (Wide_Vi.ver) and value,
+// the quadword offset, and the dest lanes.
+@(private = "file")
+Wide_Mem :: struct {
+	kind: Wide_Kind,
+	base: u8,
+	ver:  u8,
+	at:   Wide_Sym, // the base's value
+	off:  i32,
+	dest: u8,
+}
+
+// What lower op lw reads and writes, with its VIs followed in v, or why a
+// batch cannot run it. As micro_lower and lq_sq skip ops.
+@(private = "file")
+wide_lower :: proc(lw: u32, v: ^Wide_Vi) -> (rw: Wide_Rw, mem: Wide_Mem, why: Wide_Refuse) {
+	rw.write = 0xff
+	dest := (lw >> 21) & 15
+	ft, fs, fd := (lw >> 16) & 31, (lw >> 11) & 31, (lw >> 6) & 31
+	it, is := ft & 15, fs & 15
+	imm11 := i32(lw << 21) >> 21
+	key := ((lw >> 4) & 0x7c) | (lw & 3)
+	access :: proc(v: ^Wide_Vi, kind: Wide_Kind, base: u32, off: i32, dest: u32) -> Wide_Mem {
+		ver := v.ver[base & 15]
+		return {kind, u8(base & 15), ver, wide_vi_read(v, base), off, u8(dest)}
+	}
+	vi_write :: proc(v: ^Wide_Vi, r: u32, s: Wide_Sym) -> Wide_Refuse {
+		if r & 15 == 0 {return .Vi0}
+		wide_vi_write(v, r, s)
+		return .None
+	}
+	switch lw >> 25 {
+	case 0x00: // LQ
+		if ft == 0 || dest == 0 {return}
+		mem = access(v, .Load, is, imm11, dest)
+		wide_write(&rw, ft, dest)
+	case 0x01: // SQ
+		if dest == 0 {return}
+		rw.reads[fs] |= u8(dest)
+		mem = access(v, .Vec, it, imm11, dest)
+	case 0x04: // ILW
+		if dest == 0 || it == 0 {return}
+		mem = access(v, .Load, is, imm11, dest)
+		why = vi_write(v, it, {WIDE_UNKNOWN, 0})
+	case 0x05: // ISW
+		if dest == 0 {return}
+		mem = access(v, .Isw, is, imm11, dest)
+		wide_vi_read(v, it)
+	case 0x08, 0x09: // IADDIU, ISUBIU
+		if it == 0 {return}
+		imm15 := i32(((lw >> 10) & 0x7800) | (lw & 0x7ff))
+		why = vi_write(v, it, wide_add(wide_vi_read(v, is), imm15 if lw >> 25 == 0x08 else -imm15))
+	case 0x40:
+		if lw & 63 < 0x3c {
+			switch lw & 63 {
+			case 0x32: // IADDI
+				if ft == 0 {return}
+				why = vi_write(v, ft, wide_add(wide_vi_read(v, fs), i32(fd << 27) >> 27))
+			case 0x30, 0x31, 0x34, 0x35: // IADD, ISUB, IAND, IOR
+				if fd == 0 {return}
+				x, y := wide_vi_read(v, fs), wide_vi_read(v, ft)
+				s := Wide_Sym{WIDE_UNKNOWN, 0}
+				switch {
+				case lw & 63 == 0x30 && y.reg == WIDE_CONST: s = wide_add(x, i32(y.c))
+				case lw & 63 == 0x30 && x.reg == WIDE_CONST: s = wide_add(y, i32(x.c))
+				case lw & 63 == 0x31 && y.reg == WIDE_CONST: s = wide_add(x, -i32(y.c))
+				case lw & 63 == 0x31 && x.reg == y.reg && x.reg != WIDE_UNKNOWN: s = {WIDE_CONST, x.c - y.c}
+				}
+				why = vi_write(v, fd, s)
+			case: why = .Lower
+			}
+			return
+		}
+		switch key {
+		case 0x30, 0x31: // MOVE, MR32
+			if ft == 0 {return}
+			rw.reads[fs] |= u8(15 if key == 0x31 else dest)
+			wide_write(&rw, ft, dest)
+		case 0x34 ..= 0x37: // LQI, SQI, LQD, SQD
+			store := key & 1 != 0
+			r := (ft if store else fs) & 15
+			down := key >= 0x36
+			if down && r == 0 {return rw, {}, .Lower}
+			ver := v.ver[r]
+			s := wide_vi_read(v, r)
+			if !store && ft != 0 && dest != 0 {
+				mem = {.Load, u8(r), ver, s, -1 if down else 0, u8(dest)}
+				wide_write(&rw, ft, dest)
+			} else if store && dest != 0 {
+				mem = {.Vec, u8(r), ver, s, -1 if down else 0, u8(dest)}
+				rw.reads[fs] |= u8(dest)
+			}
+			if r != 0 {wide_vi_write(v, r, wide_add(s, -1 if down else 1))}
+		case 0x3c: // MTIR
+			if it == 0 {return}
+			rw.reads[fs] |= u8(8 >> ((lw >> 21) & 3))
+			why = vi_write(v, it, {WIDE_UNKNOWN, 0})
+		case 0x3e: // ILWR
+			if dest == 0 || it == 0 {return}
+			mem = access(v, .Load, is, 0, dest)
+			why = vi_write(v, it, {WIDE_UNKNOWN, 0})
+		case 0x3f: // ISWR
+			if dest == 0 {return}
+			mem = access(v, .Isw, is, 0, dest)
+			wide_vi_read(v, it)
+		case: why = .Lower
+		}
+	case: why = .Lower
+	}
+	return
+}
+
+// A store of lap 0, as the commit replays it: kind Vec or Isw, its dest
+// lanes and its quadword's value.
+@(private = "file")
+Wide_Store :: struct {
+	kind: Wide_Kind,
+	dest: u8,
+	at:   Wide_Sym,
+}
+
+// The loads of lap 1 from one base value (a VI between two writes):
+// offsets lo to hi, the base's value, the pair of the first, where lap 1
+// keeps the base for the checks (slot, -1 none).
+@(private = "file")
+Wide_Group :: struct {
+	base, ver: u8,
+	at:        Wide_Sym,
+	lo, hi:    i32,
+	pair:      int,
+	slot:      i8,
+}
+
+// A loop a batch runs: pairs head to br (the branch) and br's delay slot;
+// the fields the laps write (remap, as native.Wide_Mode's); the branch's
+// VI, q, at q's entry value plus c0; each VI's step a lap (delta);
+// whether a lap sets I, and whether a jump to head clears Vu.vih; flags:
+// whether an upper op computes flags. checks: the store and group pairs
+// tested at run time.
+@(private = "file")
+Wide_Plan :: struct {
+	head, br:  int,
+	remap:     u64,
+	op:        u32,
+	cond:      [2]Wide_Sym,
+	delta:     [16]i16,
+	has_i:     bool,
+	vih_clear: bool,
+	flags:     bool,
+	stores:    [dynamic]Wide_Store,
+	groups:    [dynamic]Wide_Group,
+	checks:    [dynamic][2]int,
+}
+
+// The plan for the loop from pair head to the conditional VI branch at
+// br (IBEQ, IBNE, IBLTZ, IBGTZ, IBLEZ or IBGEZ), or why it
+// cannot be batched. In the temp allocator.
+@(private = "file")
+wide_plan :: proc(pairs: []Pair, ext: []bool, head, br: int, delayed, enter: []bool, fix: []Fix) -> (pl: Wide_Plan, why: Wide_Refuse) {
+	if br + 1 >= len(pairs) || head > br || pairs[br].ibit {return pl, .Pair}
+	switch pairs[br].lw >> 25 {
+	case 0x28, 0x29, 0x2c ..= 0x2f:
+	case: return pl, .Pair
+	}
+	if delayed[br] {return pl, .Delayed}
+	pl.head, pl.br = head, br
+	pl.vih_clear = delayed[head] || enter[head]
+	ever: [36]u8
+	// Each pair as a batch can run it, and the fields the laps write.
+	for k in head ..= br + 1 {
+		p := pairs[k]
+		if ext != nil && !ext[k] {return pl, .Ext}
+		if p.ebit || leave_pair(pairs, k) {return pl, .E_Bit}
+		if p.mode != .Serial {return pl, .Mode}
+		if p.lap != .None {return pl, .Lap}
+		if fix[k] != {} {return pl, .Fixed}
+		if p.stall || q_waits(p) || p_waits(p) || q_issue(p) != 0 || p_issue(p) != 0 || p.waits != WAITS_NONE {return pl, .Waits}
+		for f in Flag {if p.reads[f] != 0 {return pl, .Flag_Read}}
+		for f in Flag {if p.out[f] & ~(DEPTH_NOW | 2) != 0 {return pl, .Flag_Old}}
+		if p.flags != .None {pl.flags = true}
+		if !p.ibit && p.branch != .None && k != br {return pl, .Inner_Branch}
+		if enter[k] {return pl, .Vih}
+		ur := wide_upper(p.uw) or_return
+		if ur.write != 0xff {ever[ur.write] |= ur.lanes}
+		if p.ibit {pl.has_i = true}
+		if p.ibit || k == br {continue}
+		v: Wide_Vi
+		lr, _ := wide_lower(p.lw, &v) or_return
+		if lr.write != 0xff {ever[lr.write] |= lr.lanes}
+	}
+	for m, n in ever {if m != 0 {pl.remap |= 1 << u64(n)}}
+	// Lap 0: what each half reads against what the lap has written.
+	reads :: proc(rw: Wide_Rw, w, ever: ^[36]u8) -> bool {
+		for m, n in rw.reads {if m & ~w[n] & ever[n] != 0 {return false}}
+		if rw.write != 0xff {w[rw.write] |= rw.lanes}
+		return true
+	}
+	v: Wide_Vi
+	for r in 1 ..< 16 {v.sym[r] = {i8(r), 0}}
+	w: [36]u8
+	i_set, stored := false, false
+	for k in head ..= br + 1 {
+		p := pairs[k]
+		ur, _ := wide_upper(p.uw)
+		if ur.i && !i_set {return pl, .I_First}
+		if !reads(ur, &w, &ever) {return pl, .Vf_Carried}
+		if p.ibit {
+			i_set = true
+			continue
+		}
+		if k == br {
+			// Operand 0 is is, operand 1 it (IBEQ and IBNE only).
+			pl.op = p.lw >> 25
+			pl.cond = {wide_vi_read(&v, (p.lw >> 11) & 15), {WIDE_CONST, 0}}
+			if pl.op <= 0x29 {pl.cond[1] = wide_vi_read(&v, (p.lw >> 16) & 15)}
+			for s in pl.cond {if s.reg < 1 || s.reg > WIDE_CONST {return pl, .Count}}
+			if pl.op <= 0x29 && pl.cond[0].reg == WIDE_CONST && pl.cond[1].reg == WIDE_CONST {return pl, .Count}
+			if pl.op > 0x29 && pl.cond[0].reg == WIDE_CONST {return pl, .Count}
+			continue
+		}
+		lr, mem, _ := wide_lower(p.lw, &v)
+		if !reads(lr, &w, &ever) {return pl, .Vf_Carried}
+		switch mem.kind {
+		case .None:
+		case .Load: if stored {return pl, .Store_Load}
+		case .Vec, .Isw:
+			stored = true
+			append(&pl.stores, Wide_Store{mem.kind, mem.dest, wide_add(mem.at, mem.off)})
+		}
+	}
+	if len(pl.stores) > WIDE_STORES {return pl, .Stores}
+	// The VIs a lap hands on: inductions only.
+	start: [16]Wide_Sym
+	for r in 1 ..< 16 {
+		s := v.sym[r]
+		switch {
+		case s.reg == i8(r): pl.delta[r], start[r] = s.c, {i8(r), s.c}
+		case v.carried & (1 << u32(r)) != 0: return pl, .Vi_Carried
+		case: start[r] = {WIDE_UNKNOWN, 0}
+		}
+	}
+	// Lap 1's loads, grouped by base value.
+	v1 := Wide_Vi{sym = start, written = 0xffff}
+	for k in head ..= br + 1 {
+		p := pairs[k]
+		if p.ibit || k == br {continue}
+		_, mem, _ := wide_lower(p.lw, &v1)
+		if mem.kind != .Load {continue}
+		found := false
+		for &g in pl.groups {
+			if g.base != mem.base || g.ver != mem.ver {continue}
+			g.lo, g.hi = min(g.lo, mem.off), max(g.hi, mem.off)
+			found = true
+		}
+		if !found {append(&pl.groups, Wide_Group{mem.base, mem.ver, mem.at, mem.off, mem.off, k, -1})}
+	}
+	// Each group against each store of lap 0: apart at compile time, the
+	// same quadword always, or a check at run time.
+	slots := 0
+	for &g, gi in pl.groups {
+		if g.hi - g.lo >= 1023 {return pl, .Range}
+		for s, j in pl.stores {
+			if s.at.reg != WIDE_UNKNOWN && s.at.reg == g.at.reg {
+				if (i32(s.at.c) - i32(g.at.c) - g.lo) & 0x3ff <= g.hi - g.lo {return pl, .Raw}
+				continue
+			}
+			if g.slot < 0 {
+				if slots >= WIDE_BASES {return pl, .Checks}
+				g.slot = i8(slots)
+				slots += 1
+			}
+			append(&pl.checks, [2]int{j, gi})
+		}
+	}
+	return pl, .None
+}
+
+// What the batches of the programs being compiled came to: the loops
+// batched and refused, and the checks and their bytes of code.
+@(private = "file")
+wide_refused: [Wide_Refuse]int
+@(private = "file")
+wide_batched, wide_checks, wide_check_bytes: int
+
+// The loops batched since native_programs last began, for tests/vu.
+wide_count :: proc() -> int {return wide_batched}
+
+// One more batch tried (at 0) or committed (at 4), at W_RUN.
+@(private = "file")
+wide_tally :: proc(a: ^native.Asm, u: Unit, at: u32) {
+	vf := IMPORTS[u][.Vf]
+	native.imp_load(a, .A, vf, VU_WIDE + W_RUN + at)
+	native.alu_imm(a, .Add, .A, 1)
+	native.imp_store(a, vf, .A, VU_WIDE + W_RUN + at)
+}
+
+// The batch of plan pl at its loop's first pair, its label head bound
+// just before: two laps, or straight on to the pairs one lap at a time.
+// Cut back to nothing when an op has no batch form.
+@(private = "file")
+wide_emit :: proc(a: ^native.Asm, u: Unit, pl: Wide_Plan, pairs: []Pair, head: native.Label) {
+	vf, mem, budget := IMPORTS[u][.Vf], IMPORTS[u][.Mem], IMPORTS[u][.Run_Budget]
+	m := native.mark(a)
+	pend := cycle_pend
+	serial := native.new_label(a)
+	wide_tally(a, u, 0)
+	// Both laps take the branch, nothing waits on a kick, vi0 is 0 and the
+	// budget covers both jumps.
+	if kick_timed {
+		native.imp_load(a, .A, vf, VU_KICK)
+		native.br_zero(a, .A, serial, nonzero = true)
+	}
+	vi_get(a, u, .A, 0)
+	native.br_zero(a, .A, serial, nonzero = true)
+	native.imp_load(a, .A, budget)
+	native.br_cmp_imm(a, .Lt, .A, 3, serial)
+	// Lap k's branch operand: its entry VI moved on by k laps, or a constant,
+	// shifted up 16 so a 32-bit test sees the 16-bit VI.
+	operand :: proc(a: ^native.Asm, u: Unit, r: native.Reg, delta: [16]i16, s: Wide_Sym, k: i32) {
+		if s.reg == WIDE_CONST {
+			native.mov_imm(a, r, u32(s.c) << 16)
+			return
+		}
+		vi_get(a, u, r, u32(s.reg))
+		if c := i32(s.c) + k * i32(delta[s.reg]); c != 0 {native.alu_imm(a, .Add, r, u32(c))}
+		native.alu_imm(a, .Shl, r, 16)
+	}
+	// Both laps branch back: the lap that leaves the loop runs serially.
+	NOT_TAKEN := [4]native.Cond{.Ge, .Le, .Gt, .Lt} // IBLTZ, IBGTZ, IBLEZ, IBGEZ
+	for k in i32(0) ..< 2 {
+		operand(a, u, .A, pl.delta, pl.cond[0], k)
+		if pl.op <= 0x29 {
+			operand(a, u, .B, pl.delta, pl.cond[1], k)
+			native.alu(a, .Sub, .A, .B)
+			native.br_zero(a, .A, serial, nonzero = pl.op == 0x28)
+		} else {
+			native.br_cmp_imm(a, NOT_TAKEN[pl.op - 0x2c], .A, 0, serial)
+		}
+	}
+	// Each lap's VIs, lap 1's moved on by a lap, and the fields both write.
+	native.vec_load(a, .V0, VU_VI, vf)
+	native.vec_load(a, .V1, VU_VI + 16, vf)
+	for lane in u32(0) ..< 2 {
+		native.vec_store(a, VU_WIDE + W_SH + 32 * lane, .V0, vf)
+		native.vec_store(a, VU_WIDE + W_SH + 32 * lane + 16, .V1, vf)
+	}
+	for d, r in pl.delta {
+		if d == 0 {continue}
+		native.imp_load(a, .A, vf, VU_WIDE + W_SH + 32 + 2 * u32(r), .B16)
+		native.alu_imm(a, .Add, .A, u32(i32(d)))
+		native.imp_store(a, vf, .A, VU_WIDE + W_SH + 32 + 2 * u32(r), .B16)
+	}
+	for n in u32(0) ..< 36 {
+		if pl.remap & (1 << u64(n)) == 0 {continue}
+		native.vec_load(a, .V0, 16 * n, vf)
+		native.vec_store(a, VU_WIDE + 32 * n, .V0, vf)
+		native.vec_store(a, VU_WIDE + 32 * n + 16, .V0, vf)
+	}
+	if pl.flags {
+		native.imp_load(a, .A, vf, VU_STATUS)
+		native.imp_store(a, vf, .A, VU_WIDE + W_FL)
+		native.imp_load(a, .A, vf, VU_MAC)
+		native.imp_store(a, vf, .A, VU_WIDE + W_FL + 4)
+	}
+	// The laps: each upper both at once, each lower lap 0's then lap 1's.
+	a.wm = {vex = true, ymm = true, lane = -1, remap = pl.remap, wide = VU_WIDE}
+	wide_stores = {}
+	native.wide_begin(a)
+	for k in pl.head ..= pl.br + 1 {
+		p := pairs[k]
+		a.wm.ymm, a.wm.lane = true, -1
+		micro_upper(a, u, p, nil, nil)
+		if p.ibit { // the upper still reads the old I
+			native.mov_imm(a, .A, p.lw)
+			native.imp_store(a, vf, .A, i_at(a))
+			continue
+		}
+		if k == pl.br {continue}
+		a.wm.ymm = false
+		for lane in i8(0) ..< 2 {
+			a.wm.lane = lane
+			if lane == 1 {
+				for g in pl.groups {
+					if g.pair != k || g.slot < 0 {continue}
+					vi_get(a, u, .A, u32(g.base))
+					native.imp_store(a, vf, .A, VU_WIDE + W_CK + 2 * u32(g.slot), .B16)
+				}
+			}
+			micro_lower(a, u, p.lw, u32(k) * 8, nil, nil)
+		}
+	}
+	a.wm.ymm, a.wm.lane = true, -1
+	native.wide_end(a)
+	cycle_pend = pend // the laps count their pairs below, as two jumps
+	why := Wide_Refuse.None
+	switch {
+	case a.wide_fail: why = .Emit
+	case wide_stores[0] != u32(len(pl.stores)) || wide_stores[1] != u32(len(pl.stores)): why = .Stores
+	}
+	a.wm = {}
+	if why != .None {
+		native.cut(a, m)
+		wide_refused[why] += 1
+		return
+	}
+	// The checks: no store of lap 0 to a quadword lap 1 loaded.
+	at := len(a.code)
+	for c in pl.checks {
+		g := pl.groups[c[1]]
+		native.imp_load(a, .A, vf, VU_WIDE + W_Q + 64 * u32(c[0]) + 16)
+		native.alu_imm(a, .Shr, .A, 4)
+		native.imp_load(a, .B, vf, VU_WIDE + W_CK + 2 * u32(g.slot), .B16)
+		native.alu(a, .Sub, .A, .B)
+		if g.lo != 0 {native.alu_imm(a, .Sub, .A, u32(g.lo))}
+		native.alu_imm(a, .And, .A, 0x3ff)
+		native.br_cmp_imm(a, .Ltu, .A, u32(g.hi - g.lo + 1), serial)
+	}
+	wide_checks += len(pl.checks)
+	wide_check_bytes += len(a.code) - at
+	wide_tally(a, u, 4)
+	// The commit: lap 1's fields, VIs and I, then the stores in order.
+	for n in u32(0) ..< 36 {
+		if pl.remap & (1 << u64(n)) == 0 {continue}
+		native.vec_load(a, .V0, VU_WIDE + 32 * n + 16, vf)
+		native.vec_store(a, 16 * n, .V0, vf)
+	}
+	native.vec_load(a, .V0, VU_WIDE + W_SH + 32, vf)
+	native.vec_load(a, .V1, VU_WIDE + W_SH + 48, vf)
+	native.vec_store(a, VU_VI, .V0, vf)
+	native.vec_store(a, VU_VI + 16, .V1, vf)
+	if pl.has_i {
+		native.imp_load(a, .A, vf, VU_WIDE + W_I)
+		native.imp_store(a, vf, .A, VU_I)
+	}
+	if pl.flags {
+		native.imp_load(a, .A, vf, VU_WIDE + W_FL)
+		native.imp_store(a, vf, .A, VU_STATUS)
+		native.imp_load(a, .A, vf, VU_WIDE + W_FL + 4)
+		native.imp_store(a, vf, .A, VU_MAC)
+	}
+	for lane in u32(0) ..< 2 {
+		for s, j in pl.stores {
+			slot := VU_WIDE + W_Q + 32 * (2 * u32(j) + lane)
+			native.imp_load(a, .A, vf, slot + 16)
+			if s.kind == .Isw {
+				native.imp_load(a, .B, vf, slot)
+				isw_put(a, u, u32(s.dest))
+				continue
+			}
+			native.vec_load(a, .V0, slot, vf)
+			if s.dest != 15 {
+				native.vec_ldst_at(a, .V1, mem, false)
+				merge_dest(a, u32(s.dest))
+			}
+			native.vec_ldst_at(a, .V0, mem, true)
+		}
+	}
+	// The two jumps back, as the branch takes them.
+	if pl.vih_clear {
+		native.mov_imm(a, .A, 0)
+		for off in u32(0) ..< 4 {native.imp_store(a, vf, .A, VU_VIH + 4 * off)}
+	}
+	if counted {cycle_add(a, u, 2 * i64(pl.br + 2 - pl.head))}
+	native.imp_load(a, .A, budget)
+	native.alu_imm(a, .Sub, .A, 2)
+	native.imp_store(a, budget, .A)
+	native.jmp(a, head)
+	native.bind(a, serial)
+	wide_batched += 1
+}
+
 // The native function for a microprogram of unit u: words from micro
 // address 0, compiling the pairs ext marks (nil: all) and entered at
 // entries, as emit_program compiles it. Returns its code offset. The run
@@ -2014,6 +2774,20 @@ native_program :: proc(a: ^native.Asm, words: []u32, ext: []bool, entries: []u32
 	k := VU_CLAMP_ELIDE && entries != nil ? &known : nil
 	fix, fixed := fix_branches(pairs, ext, target, delayed, entries, mask, k == nil)
 	_, enter := delay_pairs(pairs, ext, fixed)
+	// The counted loops two laps can run at once (wide_plan).
+	wide := make(map[int]Wide_Plan, context.temp_allocator)
+	if u == .VU1 && (a.arch == .X64_SysV || a.arch == .X64_Win) && a.isa >= .AVX2 {
+		for p, i in pairs {
+			if !in_ext(ext, i) || p.ibit || p.branch != .Cond {continue}
+			t := int(branch_target(p.lw, u32(i) * 8, mask) / 8)
+			if t > i || t in wide {continue}
+			if pl, why := wide_plan(pairs, ext, t, i, delayed, enter, fix); why == .None {
+				wide[t] = pl
+			} else {
+				wide_refused[why] += 1
+			}
+		}
+	}
 	fell := false // the previous pair falls through
 	at := native.func_begin(a, K, round_zero_span(a.arch, pairs, ext), SPAN_CONSTS[:])
 	labels := make(map[u32]native.Label, context.temp_allocator)
@@ -2077,6 +2851,7 @@ native_program :: proc(a: ^native.Asm, words: []u32, ext: []bool, entries: []u32
 			native.bind(a, labels[pc])
 			append(&pcs, pc)
 			known = KNOWN_NONE
+			if pl, ok := wide[i]; ok {wide_emit(a, u, pl, pairs, labels[pc])}
 		}
 		fell = false
 		branch := !p.ibit && p.branch != .None
@@ -2235,6 +3010,7 @@ native_programs :: proc(a: ^native.Asm, img: mips.Image, capture: string, u: Uni
 	progs := load_programs(img, capture, u) or_return
 	carry_stubs = 0
 	delayed_branches, fixed_branches = 0, 0
+	wide_refused, wide_batched, wide_checks, wide_check_bytes = {}, 0, 0, 0
 	status := status_all ? STATUS_ALL : status_kept(reads_status(progs[:], u))
 	timed := 0
 	for p in progs {
@@ -2254,6 +3030,11 @@ native_programs :: proc(a: ^native.Asm, img: mips.Image, capture: string, u: Uni
 		free_all(context.temp_allocator)
 	}
 	if u == .VU1 {fmt.eprintfln("vu1: %d of %d programs can XGKICK and count their pairs, %d dispatch entries carry pairs", timed, len(progs), carry_stubs)}
+	if u == .VU1 {
+		sb := strings.builder_make(context.temp_allocator)
+		for n, why in wide_refused {if n != 0 {fmt.sbprintf(&sb, " %v=%d", why, n)}}
+		fmt.eprintfln("vu1: wide: %d loops batched; refused:%s; %d checks, %d bytes of checks", wide_batched, strings.to_string(sb), wide_checks, wide_check_bytes)
+	}
 	fmt.eprintfln("vu%d: %d delayed branches, %d of them fixed at compile time", int(u), delayed_branches, fixed_branches)
 	return true
 }
