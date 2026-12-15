@@ -304,6 +304,24 @@ dest_signs :: proc(a: ^native.Asm, dest: u32) -> u32 {
 	return dest | dest << 4 if a.wm.ymm else dest
 }
 
+// dest's lanes in lane order, as a mask register holds them: x (dest bit
+// 3) in bit 0 to w in bit 3, and the 256-bit mode's second lap in 4-7.
+lane_signs :: proc(a: ^native.Asm, dest: u32) -> u32 {
+	l := dest >> 3 & 1 | dest >> 1 & 2 | dest << 1 & 4 | dest << 3 & 8
+	return l | l << 4 if a.wm.ymm else l
+}
+
+// The ternlog function of a sign put back: dst & mask | b, mask the sign
+// bits (vec_tern).
+TERN_SIGN_OR :: 0xec
+
+// The kreg register holding the vu.k field at off with AVX-512, else -1:
+// the AVX-512 forms take it only there.
+evex_kreg :: proc(a: ^native.Asm, off: u32) -> int {
+	if !native.vec_has_evex(a) {return -1}
+	return native.vec_field_kreg(a, off, K)
+}
+
 // A batch's flags of an upper op (flags not .None), from A and B as op
 // leaves them in the 256-bit mode: each lap's sign and zero lanes, lane 0's
 // in bits 0-3 and lane 1's in 4-7. MAC and status Z and S take lap 1's, the
@@ -1056,7 +1074,17 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 	// out: 4 ALU ops in place of 7, the same bits (tests/vu_native
 	// MACC_GUARD, tests/vu_rz den_pair). The sign and largest-finite masks
 	// are the ops' operands (vec_op_field), not loads. Loses t1, t2 and t3.
+	// With AVX-512 and the masks in kregs a round_zero clamp is 3 ops: the
+	// magnitude's min, then the sign back in by one ternlog.
 	clamp :: proc(a: ^native.Asm, x, t1, t2, t3: native.Vreg) {
+		if round_zero(a) {
+			if sign := evex_kreg(a, VU_SIGN); sign >= 0 && evex_kreg(a, VU_MAX) >= 0 {
+				native.vec_op_field3(a, .Andf, t1, x, t3, VU_ABS, K)
+				native.vec_op_field(a, .Min32p, t1, t3, VU_MAX, K)
+				native.vec_tern(a, x, t1, sign, TERN_SIGN_OR)
+				return
+			}
+		}
 		native.vec_op_field3(a, .Andf, t1, x, t3, VU_SIGN, K)
 		native.vec_op(a, .Xorf, x, t1) // the magnitude
 		if round_zero(a) {
@@ -1408,17 +1436,25 @@ product :: proc(a: ^native.Asm, dest: u32) {
 	}
 	native.vec_copy(a, .V2, .V0)
 	native.vec_op(a, .Fmul, .V0, .V1)
-	if native.vec_has_op3(a, .Eq32) {
+	if max := evex_kreg(a, VU_MAX); max >= 0 {
+		// with AVX-512 the compare writes a mask register, lane 0 in bit 0
 		native.vec_op_field3(a, .Andf, .V3, .V0, .V4, VU_ABS, K)
-		native.vec_op_field3(a, .Eq32, .V3, .V3, .V4, VU_MAX, K)
+		native.vec_cmp_k(a, 1, .Eq32, .V3, max)
+		native.vec_kmov(a, .C, 1)
+		native.alu_imm(a, .And, .C, lane_signs(a, dest))
 	} else {
-		native.vec_load(a, .V3, VU_ABS, K)
-		native.vec_op(a, .And, .V3, .V0)
-		native.vec_load(a, .V4, VU_MAX, K)
-		native.vec_op(a, .Eq32, .V3, .V4)
+		if native.vec_has_op3(a, .Eq32) {
+			native.vec_op_field3(a, .Andf, .V3, .V0, .V4, VU_ABS, K)
+			native.vec_op_field3(a, .Eq32, .V3, .V3, .V4, VU_MAX, K)
+		} else {
+			native.vec_load(a, .V3, VU_ABS, K)
+			native.vec_op(a, .And, .V3, .V0)
+			native.vec_load(a, .V4, VU_MAX, K)
+			native.vec_op(a, .Eq32, .V3, .V4)
+		}
+		native.vec_signs(a, .C, .V3) // in dest's bit order, as MAC's
+		native.alu_imm(a, .And, .C, dest_signs(a, dest))
 	}
-	native.vec_signs(a, .C, .V3) // in dest's bit order, as MAC's
-	native.alu_imm(a, .And, .C, dest_signs(a, dest))
 	far, done := native.out_of_line(a, product_near)
 	native.br_zero(a, .C, far, nonzero = true)
 	native.bind(a, done)
@@ -1551,11 +1587,30 @@ add_body :: proc(a: ^native.Asm, rz: bool) {
 // product) makes V1's C FMAX (minps): |x| + FMAX rounds to a multiple of
 // 2^104 or saturates, and inf + the cut V1 is inf as before. The cut sum
 // is ps2/vu ps2_add's, as add_body's int cut (tests/vu_native ADD_CUT).
+// With AVX-512 and the largest-finite and sign masks in kregs, 20 ops:
+// the compares write mask registers, the and with a compare and the min
+// take them as zeroing masks, and each sign goes back in by one ternlog.
 @(private = "file")
 add_cut_rz :: proc(a: ^native.Asm) {
 	// V2 = V0's field, V3 = V1's; V4 = V0's C (V1's field where larger)
 	native.vec_op_field3(a, .Andf, .V2, .V0, .V4, VU_EXP, K)
 	native.vec_op_field3(a, .Andf, .V3, .V1, .V4, VU_EXP, K)
+	if max, sign := evex_kreg(a, VU_MAX), evex_kreg(a, VU_SIGN); max >= 0 && sign >= 0 {
+		native.vec_cmp_k(a, 1, .Gt32, .V3, int(native.Vreg.V2))
+		native.vec_op_kz(a, .And, .V4, .V3, int(native.Vreg.V3), 1)
+		native.vec_cmp_k(a, 2, .Gt32, .V2, int(native.Vreg.V3))
+		native.vec_op_kz(a, .Min32p, .V2, .V2, max, 2)
+		native.vec_op_field3(a, .Andf, .V3, .V0, .V1, VU_ABS, K)
+		native.vec_op(a, .Fadd, .V3, .V4)
+		native.vec_op(a, .Fsub, .V3, .V4)
+		native.vec_tern(a, .V0, .V3, sign, TERN_SIGN_OR)
+		native.vec_op_field3(a, .Andf, .V4, .V1, .V3, VU_ABS, K)
+		native.vec_op(a, .Fadd, .V4, .V2)
+		native.vec_op(a, .Fsub, .V4, .V2)
+		native.vec_tern(a, .V1, .V4, sign, TERN_SIGN_OR)
+		native.vec_op(a, .Fadd, .V0, .V1)
+		return
+	}
 	native.vec_op3(a, .Gt32, .V4, .V3, .V2)
 	native.vec_op(a, .And, .V4, .V3)
 	// V2 = V1's C: V0's field where larger, FMAX at most

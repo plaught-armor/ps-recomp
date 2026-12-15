@@ -1382,6 +1382,54 @@ vec_op_field :: proc(a: ^Asm, op: Vop, dst, tmp: Vreg, off: u32, base := "") {
 	}
 }
 
+// Whether the AVX-512 forms below apply: x86-64 with AVX-512 (AVX-512VL
+// for the 128 and 256-bit forms). Each takes registers by number: a
+// Vreg's, or a kreg's from vec_field_kreg. In the 256-bit mode a mask
+// register's bits 4-7 are the second lap's lanes.
+vec_has_evex :: proc(a: ^Asm) -> bool {
+	return (a.arch == .X64_SysV || a.arch == .X64_Win) && a.isa == .AVX512
+}
+
+// The register number of the kreg that holds the field at off from base,
+// or -1 for a field in none.
+vec_field_kreg :: proc(a: ^Asm, off: u32, base := "") -> int {
+	assert(vec_has_evex(a), "native: vec_field_kreg")
+	base := base
+	if base == a.state {base = ""}
+	r := x64_field_kreg(a, off, base)
+	if r >= 0 {
+		vec_check(a, off)
+		cache_spill(a, off, 16, true)
+	}
+	return r
+}
+
+// dst = the bitwise function imm of dst, b and c, as vpternlogd: bit
+// dst << 2 | b << 1 | c of imm.
+vec_tern :: proc(a: ^Asm, dst: Vreg, b: Vreg, c: int, imm: u8) {
+	assert(vec_has_evex(a) && c >= 0, "native: vec_tern")
+	x64_vec_tern(a, u8(dst), u8(b), u8(c), imm)
+}
+
+// Mask register k (1-7) = the lanes where x op y, Gt32 or Eq32.
+vec_cmp_k :: proc(a: ^Asm, k: u8, op: Vop, x: Vreg, y: int) {
+	assert(vec_has_evex(a) && y >= 0 && k > 0, "native: vec_cmp_k")
+	x64_vec_cmp_k(a, k, op, u8(x), u8(y))
+}
+
+// dst = x op y, And or Min32p, in mask register k's lanes, zero in the
+// others.
+vec_op_kz :: proc(a: ^Asm, op: Vop, dst, x: Vreg, y: int, k: u8) {
+	assert(vec_has_evex(a) && y >= 0 && k > 0, "native: vec_op_kz")
+	x64_vec_op_kz(a, op, u8(dst), u8(x), u8(y), k)
+}
+
+// dst = mask register k's bits, lane 0 in bit 0.
+vec_kmov :: proc(a: ^Asm, dst: Reg, k: u8) {
+	assert(vec_has_evex(a) && k > 0, "native: vec_kmov")
+	x64_kmov_gpr(a, dst, k)
+}
+
 // dst = x op y: on x86-64 with AVX2 one VEX op where it has one
 // (x64_has_op3), else a copy and vec_op, the same code as before. dst is
 // not y unless it is x.

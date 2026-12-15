@@ -1316,6 +1316,66 @@ x64_vec_blend32 :: proc(a: ^Asm, dst, x, y: Vreg, lanes: u8) {
 	emit8(a, lanes & 15 | (lanes & 15) << 4)
 }
 
+// An EVEX.128 op in register form, EVEX.256 in the 256-bit mode: reg, the first source vvvv (-1 for
+// none) and rm, all under 16; map 1 0F, 2 0F38, 3 0F3A; pp 0 none, 1 66,
+// 2 F3, 3 F2; k the write mask (0 for none), z zeroing the lanes it
+// leaves out.
+@(private = "file")
+evex_rr :: proc(a: ^Asm, m, pp: u8, opc: u8, reg: u8, vvvv: int, rm: u8, k: u8 = 0, z := false) {
+	assert(reg < 16 && rm < 16 && vvvv < 16 && k < 8, "native: evex_rr register")
+	v := u8(vvvv) if vvvv >= 0 else 0
+	emit8(a, 0x62)
+	// R X B R' inverted; X is rm's bit 4, R' reg's, both 0 here
+	emit8(a, (~reg >> 3 & 1) << 7 | 1 << 6 | (~rm >> 3 & 1) << 5 | 1 << 4 | m)
+	emit8(a, (~v & 15) << 3 | 1 << 2 | pp) // W0
+	emit8(a, (z ? 0x80 : 0) | (a.wm.ymm ? 0x20 : 0) | 1 << 3 | k) // L'L, b 0, V' inverted
+	emit8(a, opc)
+	emit8(a, 0xc0 | (reg & 7) << 3 | rm & 7)
+}
+
+// dst = the bitwise function imm of dst, b and c (vpternlogd: imm's bit
+// dst << 2 | b << 1 | c), registers by number.
+x64_vec_tern :: proc(a: ^Asm, dst, b, c: u8, imm: u8) {
+	evex_rr(a, 3, 1, 0x25, dst, int(b), c)
+	emit8(a, imm)
+}
+
+// Mask register k = the lanes where x op y, op Gt32 or Eq32 (signed).
+x64_vec_cmp_k :: proc(a: ^Asm, k: u8, op: Vop, x, y: u8) {
+	assert(op == .Gt32 || op == .Eq32, "native: x64_vec_cmp_k op")
+	evex_rr(a, 1, 1, 0x66 if op == .Gt32 else 0x76, k, int(x), y)
+}
+
+// dst = x op y in the lanes of mask register k, zero in the others; op
+// And or Min32p.
+x64_vec_op_kz :: proc(a: ^Asm, op: Vop, dst, x, y: u8, k: u8) {
+	assert(op == .And || op == .Min32p, "native: x64_vec_op_kz op")
+	if op == .And {
+		evex_rr(a, 1, 1, 0xdb, dst, int(x), y, k, true) // vpandd
+	} else {
+		evex_rr(a, 1, 0, 0x5d, dst, int(x), y, k, true) // vminps
+	}
+}
+
+// dst = mask register k's 16 bits (kmovw r32, k).
+x64_kmov_gpr :: proc(a: ^Asm, dst: Reg, k: u8) {
+	r := X64_REG[dst]
+	emit8(a, 0xc5)
+	emit8(a, (~r >> 3 & 1) << 7 | 0x78) // vvvv 1111, L0, pp none
+	emit8(a, 0x93)
+	emit8(a, 0xc0 | (r & 7) << 3 | k)
+}
+
+// The xmm register that holds the field at off (base "": the state), a
+// kreg, or -1.
+x64_field_kreg :: proc(a: ^Asm, off: u32, base: string) -> int {
+	if base != "" {return -1}
+	for n in 0 ..< a.kregs {
+		if a.kreg[n] == off {return int(XMM_K) + n}
+	}
+	return -1
+}
+
 // dst = dst op the 16-byte field at off (vec_op_field). With x >= 0 dst =
 // x op the field instead, in one VEX op (x64_has_op3).
 x64_vec_op_field :: proc(a: ^Asm, op: Vop, dst: Vreg, off: u32, base: string, x := -1) {
