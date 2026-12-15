@@ -415,6 +415,12 @@ int_op :: proc(a: ^native.Asm, u: Unit, w: u32) -> bool {
 // V0 = its dest lanes, V1's in the others. Loses V2.
 @(private = "file")
 merge_dest :: proc(a: ^native.Asm, dest: u32) {
+	if native.vec_has_op3(a, .Or) {
+		// one vblendps: dest's x (bit 8) is lane 0, its w (bit 1) lane 3
+		lanes := u8(dest >> 3 & 1 | dest >> 1 & 2 | dest << 1 & 4 | dest << 3 & 8)
+		native.vec_blend32(a, .V0, .V1, .V0, lanes)
+		return
+	}
 	native.vec_load(a, .V2, VU_DEST + 16 * dest, K)
 	native.vec_op(a, .And, .V0, .V2)
 	native.vec_op(a, .Andn, .V2, .V1)
@@ -1051,8 +1057,7 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 	// MACC_GUARD, tests/vu_rz den_pair). The sign and largest-finite masks
 	// are the ops' operands (vec_op_field), not loads. Loses t1, t2 and t3.
 	clamp :: proc(a: ^native.Asm, x, t1, t2, t3: native.Vreg) {
-		native.vec_copy(a, t1, x)
-		native.vec_op_field(a, .Andf, t1, t3, VU_SIGN, K)
+		native.vec_op_field3(a, .Andf, t1, x, t3, VU_SIGN, K)
 		native.vec_op(a, .Xorf, x, t1) // the magnitude
 		if round_zero(a) {
 			native.vec_op_field(a, .Min32p, x, t3, VU_MAX, K)
@@ -1091,10 +1096,15 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 			// -2^24 ..< 2^24 takes the near path. i + 0x81000000 is i + 2^24
 			// with its top bit flipped, so as signed it is above 0x81ffffff
 			// just where i + 2^24, unsigned, is 2^25 or more.
-			native.vec_load(a, .V2, VU_ITOF_BIAS, K)
-			native.vec_op(a, .Add32, .V2, .V1)
-			native.vec_load(a, .V3, VU_ITOF_EDGE, K)
-			native.vec_op(a, .Gt32, .V2, .V3)
+			if native.vec_has_op3(a, .Add32) {
+				native.vec_op_field3(a, .Add32, .V2, .V1, .V3, VU_ITOF_BIAS, K)
+				native.vec_op_field3(a, .Gt32, .V2, .V2, .V3, VU_ITOF_EDGE, K)
+			} else {
+				native.vec_load(a, .V2, VU_ITOF_BIAS, K)
+				native.vec_op(a, .Add32, .V2, .V1)
+				native.vec_load(a, .V3, VU_ITOF_EDGE, K)
+				native.vec_op(a, .Gt32, .V2, .V3)
+			}
 			native.vec_signs(a, .C, .V2)
 			native.alu_imm(a, .And, .C, dest_signs(a, dest))
 			far, done := native.out_of_line(a, itof_near)
@@ -1123,6 +1133,18 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 			native.vec_op(a, .Fmul, .V0, .V1)
 		}
 		native.vec_op(a, .Ftoi, .V1, .V0)
+		if native.vec_has_op3(a, .Andn) {
+			// cvttps2dq gives 0x80000000 out of range, NaN and infinity
+			// included, and an in-range lane of x >= 0 has its sign
+			// clear: where r's sign is set and x's is not, r ^ -1 is
+			// 0x7fffffff. The same bits as the select below.
+			native.vec_op3(a, .Andn, .V2, .V0, .V1) // r &~ x
+			native.vec_shift32(a, .Sar, .V2, 31)
+			native.vec_op3(a, .Xor, .V0, .V1, .V2)
+			put(a, 16 * ft, vf, dest)
+			wrote(known, ft, dest, false)
+			return true
+		}
 		native.vec_load(a, .V2, VU_ABS, K)
 		native.vec_op(a, .And, .V2, .V0)
 		native.vec_load(a, .V3, VU_BIG, K)
@@ -1356,14 +1378,12 @@ ps2_mul :: proc(a: ^native.Asm) {
 	native.vec_op(a, .And, .V3, .V4)
 	// p &~ (|p| < 2^-126, without the sign), lanes 0-1 into V0, 2-3 into V1
 	native.vec_load(a, .V4, VU_ABS64, K)
-	native.vec_copy(a, .V0, .V2)
-	native.vec_op(a, .And, .V0, .V4)
+	native.vec_op3(a, .And, .V0, .V2, .V4)
 	native.vec_load(a, .V1, VU_TINY64, K)
 	native.vec_op(a, .Lt64f, .V0, .V1)
 	native.vec_op(a, .And, .V0, .V4)
 	native.vec_op(a, .Andn, .V0, .V2)
-	native.vec_copy(a, .V1, .V3)
-	native.vec_op(a, .And, .V1, .V4)
+	native.vec_op3(a, .And, .V1, .V3, .V4)
 	native.vec_load(a, .V2, VU_TINY64, K)
 	native.vec_op(a, .Lt64f, .V1, .V2)
 	native.vec_op(a, .And, .V1, .V4)
@@ -1388,10 +1408,15 @@ product :: proc(a: ^native.Asm, dest: u32) {
 	}
 	native.vec_copy(a, .V2, .V0)
 	native.vec_op(a, .Fmul, .V0, .V1)
-	native.vec_load(a, .V3, VU_ABS, K)
-	native.vec_op(a, .And, .V3, .V0)
-	native.vec_load(a, .V4, VU_MAX, K)
-	native.vec_op(a, .Eq32, .V3, .V4)
+	if native.vec_has_op3(a, .Eq32) {
+		native.vec_op_field3(a, .Andf, .V3, .V0, .V4, VU_ABS, K)
+		native.vec_op_field3(a, .Eq32, .V3, .V3, .V4, VU_MAX, K)
+	} else {
+		native.vec_load(a, .V3, VU_ABS, K)
+		native.vec_op(a, .And, .V3, .V0)
+		native.vec_load(a, .V4, VU_MAX, K)
+		native.vec_op(a, .Eq32, .V3, .V4)
+	}
 	native.vec_signs(a, .C, .V3) // in dest's bit order, as MAC's
 	native.alu_imm(a, .And, .C, dest_signs(a, dest))
 	far, done := native.out_of_line(a, product_near)
@@ -1468,18 +1493,14 @@ add_body :: proc(a: ^native.Asm, rz: bool) {
 	// pick the same big; where they are equal d is 0 and neither operand is
 	// cut, so the sum is the same in either order (and Fast2Sum below needs
 	// only big's exponent at least small's).
-	native.vec_copy(a, .V2, .V0)
-	native.vec_op_field(a, .Andf, .V2, .V4, VU_EXP, K)
-	native.vec_copy(a, .V3, .V1)
-	native.vec_op_field(a, .Andf, .V3, .V4, VU_EXP, K)
-	native.vec_copy(a, .V4, .V3)
-	native.vec_op(a, .Gt32, .V4, .V2)
+	native.vec_op_field3(a, .Andf, .V2, .V0, .V4, VU_EXP, K)
+	native.vec_op_field3(a, .Andf, .V3, .V1, .V4, VU_EXP, K)
+	native.vec_op3(a, .Gt32, .V4, .V3, .V2)
 	// V2 = d << 23, d the fields' difference: (x ^ -1) - -1 is -x
 	native.vec_op(a, .Sub32, .V2, .V3)
 	native.vec_op(a, .Xor, .V2, .V4)
 	native.vec_op(a, .Sub32, .V2, .V4)
-	native.vec_copy(a, .V3, .V0)
-	native.vec_op(a, .Xor, .V3, .V1)
+	native.vec_op3(a, .Xor, .V3, .V0, .V1)
 	native.vec_op(a, .And, .V3, .V4)
 	native.vec_op(a, .Xor, .V0, .V3)
 	native.vec_op(a, .Xor, .V1, .V3)
@@ -1503,17 +1524,13 @@ add_body :: proc(a: ^native.Asm, rz: bool) {
 		return
 	}
 	// r = big + small in V1, e = small - (r - big) in V4
-	native.vec_copy(a, .V1, .V0)
-	native.vec_op(a, .Fadd, .V1, .V4)
-	native.vec_copy(a, .V2, .V1)
-	native.vec_op(a, .Fsub, .V2, .V0)
+	native.vec_op3(a, .Fadd, .V1, .V0, .V4)
+	native.vec_op3(a, .Fsub, .V2, .V1, .V0)
 	native.vec_op(a, .Fsub, .V4, .V2)
 	// r - 1 where e's sign is not r's and e is not zero
-	native.vec_copy(a, .V2, .V4)
-	native.vec_op(a, .Xor, .V2, .V1)
+	native.vec_op3(a, .Xor, .V2, .V4, .V1)
 	native.vec_shift32(a, .Sar, .V2, 31)
-	native.vec_copy(a, .V3, .V4)
-	native.vec_op_field(a, .Andf, .V3, .V0, VU_ABS, K)
+	native.vec_op_field3(a, .Andf, .V3, .V4, .V0, VU_ABS, K)
 	native.vec_op(a, .Xor, .V0, .V0)
 	native.vec_op(a, .Eq32, .V3, .V0)
 	native.vec_op(a, .Andn, .V3, .V2)
@@ -1537,12 +1554,9 @@ add_body :: proc(a: ^native.Asm, rz: bool) {
 @(private = "file")
 add_cut_rz :: proc(a: ^native.Asm) {
 	// V2 = V0's field, V3 = V1's; V4 = V0's C (V1's field where larger)
-	native.vec_copy(a, .V2, .V0)
-	native.vec_op_field(a, .Andf, .V2, .V4, VU_EXP, K)
-	native.vec_copy(a, .V3, .V1)
-	native.vec_op_field(a, .Andf, .V3, .V4, VU_EXP, K)
-	native.vec_copy(a, .V4, .V3)
-	native.vec_op(a, .Gt32, .V4, .V2)
+	native.vec_op_field3(a, .Andf, .V2, .V0, .V4, VU_EXP, K)
+	native.vec_op_field3(a, .Andf, .V3, .V1, .V4, VU_EXP, K)
+	native.vec_op3(a, .Gt32, .V4, .V3, .V2)
 	native.vec_op(a, .And, .V4, .V3)
 	// V2 = V1's C: V0's field where larger, FMAX at most
 	native.vec_op(a, .Gt32, .V2, .V3)
@@ -1550,14 +1564,12 @@ add_cut_rz :: proc(a: ^native.Asm) {
 	native.vec_op_field(a, .Andf, .V2, .V3, VU_EXP, K)
 	native.vec_op_field(a, .Min32p, .V2, .V3, VU_MAX, K)
 	// V0 = sign | (|V0| + C - C), then V1 likewise
-	native.vec_copy(a, .V3, .V0)
-	native.vec_op_field(a, .Andf, .V3, .V1, VU_ABS, K)
+	native.vec_op_field3(a, .Andf, .V3, .V0, .V1, VU_ABS, K)
 	native.vec_op(a, .Fadd, .V3, .V4)
 	native.vec_op(a, .Fsub, .V3, .V4)
 	native.vec_op_field(a, .Andf, .V0, .V4, VU_SIGN, K)
 	native.vec_op(a, .Or, .V0, .V3)
-	native.vec_copy(a, .V4, .V1)
-	native.vec_op_field(a, .Andf, .V4, .V3, VU_ABS, K)
+	native.vec_op_field3(a, .Andf, .V4, .V1, .V3, VU_ABS, K)
 	native.vec_op(a, .Fadd, .V4, .V2)
 	native.vec_op(a, .Fsub, .V4, .V2)
 	native.vec_op_field(a, .Andf, .V1, .V3, VU_SIGN, K)

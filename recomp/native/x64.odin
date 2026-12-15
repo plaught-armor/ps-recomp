@@ -167,10 +167,10 @@ vex_unary :: proc(op: u32) -> bool {
 // with wm.ymm unless l says (0 128-bit, 1 256-bit). nds is the VEX extra
 // source: by default reg for an op of two operands, none for one of one.
 // reg may be an opcode digit, and reg or rm a general register (movd,
-// movmskps).
+// movmskps). force: the VEX form outside a batch too, 128-bit there.
 @(private = "file")
-vop :: proc(a: ^Asm, pp: u8, op: u32, reg, rm: u8, nds := -1, w := false, l := -1) {
-	if !a.wm.vex {
+vop :: proc(a: ^Asm, pp: u8, op: u32, reg, rm: u8, nds := -1, w := false, l := -1, force := false) {
+	if !a.wm.vex && !force {
 		if pp != 0 {emit8(a, PP[pp])}
 		op_rr(a, w, op, reg, rm)
 		return
@@ -183,8 +183,8 @@ vop :: proc(a: ^Asm, pp: u8, op: u32, reg, rm: u8, nds := -1, w := false, l := -
 
 // vop with the field at off from base as rm, as op_state addresses it.
 @(private = "file")
-vop_mem :: proc(a: ^Asm, pp: u8, op: u32, reg: u8, off: u32, base: u8, nds := -1, l := -1) {
-	if !a.wm.vex {
+vop_mem :: proc(a: ^Asm, pp: u8, op: u32, reg: u8, off: u32, base: u8, nds := -1, l := -1, force := false) {
+	if !a.wm.vex && !force {
 		if pp != 0 {emit8(a, PP[pp])}
 		op_state(a, false, op, reg, off, base)
 		return
@@ -1233,17 +1233,56 @@ x64_float_to_int :: proc(a: ^Asm, r: Reg) {
 
 // dst = dst op the field at off (vec_op_field): its kreg, or the field in
 // memory as x64_vec_ldst finds it; the ops have no 0x66 prefix.
-x64_vec_op_field :: proc(a: ^Asm, op: Vop, dst: Vreg, off: u32, base: string) {
-	OPS :: #partial [Vop]u32 {
-		.Andf   = 0x0f54, // andps
-		.Orf    = 0x0f56, // orps
-		.Xorf   = 0x0f57, // xorps
-		.Min32p = 0x0f5d, // minps
-	}
-	ops := OPS
+// The ops of one instruction that x64_vec_op3 takes, and their prefixes:
+// 0x66, or none for the ps ones.
+@(private = "file", rodata)
+OPS3 := #partial [Vop]u32 {
+	.Or     = 0x0feb, // por
+	.And    = 0x0fdb, // pand
+	.Andn   = 0x0fdf, // pandn
+	.Xor    = 0x0fef, // pxor
+	.Eq32   = 0x0f76, // pcmpeqd
+	.Gt32   = 0x0f66, // pcmpgtd
+	.Add32  = 0x0ffe, // paddd
+	.Sub32  = 0x0ffa, // psubd
+	.Fadd   = 0x0f58, // addps
+	.Fsub   = 0x0f5c, // subps
+	.Fmul   = 0x0f59, // mulps
+	.Fdiv   = 0x0f5e, // divps
+	.Andf   = 0x0f54, // andps
+	.Orf    = 0x0f56, // orps
+	.Xorf   = 0x0f57, // xorps
+	.Min32p = 0x0f5d, // minps
+}
+@(private = "file")
+OPS3_PS :: bit_set[Vop]{.Fadd, .Fsub, .Fmul, .Fdiv, .Andf, .Orf, .Xorf, .Min32p}
+
+// Whether x64_vec_op3 takes op: one of OPS3, on a CPU with AVX2 (Asm.isa)
+// or in a batch's VEX code. SSE2 code keeps the copy and the 2-operand op.
+x64_has_op3 :: proc(a: ^Asm, op: Vop) -> bool {
+	return (a.wm.vex || a.isa >= .AVX2) && OPS3[op] != 0
+}
+
+// dst = x op y in one VEX op (x64_has_op3).
+x64_vec_op3 :: proc(a: ^Asm, op: Vop, dst, x, y: Vreg) {
+	vop(a, 0 if op in OPS3_PS else 1, OPS3[op], u8(dst), u8(y), nds = int(x), force = true)
+}
+
+// vblendps dst, x, y, lanes: the 4 bits for each 128-bit half.
+x64_vec_blend32 :: proc(a: ^Asm, dst, x, y: Vreg, lanes: u8) {
+	vop(a, 1, 0x0f3a0c, u8(dst), u8(y), nds = int(x), force = true)
+	emit8(a, lanes & 15 | (lanes & 15) << 4)
+}
+
+// dst = dst op the 16-byte field at off (vec_op_field). With x >= 0 dst =
+// x op the field instead, in one VEX op (x64_has_op3).
+x64_vec_op_field :: proc(a: ^Asm, op: Vop, dst: Vreg, off: u32, base: string, x := -1) {
+	pp := u8(0 if op in OPS3_PS else 1)
+	code, v := OPS3[op], x >= 0
+	nds := x if v else -1
 	for n in 0 ..< a.kregs {
 		if base != "" || a.kreg[n] != off {continue}
-		vop(a, 0, ops[op], u8(dst), XMM_K + u8(n))
+		vop(a, pp, code, u8(dst), XMM_K + u8(n), nds = nds, force = v)
 		return
 	}
 	reg: u8 = RBX
@@ -1253,16 +1292,16 @@ x64_vec_op_field :: proc(a: ^Asm, op: Vop, dst: Vreg, off: u32, base: string) {
 		reg = x64_dx(a, base)
 	}
 	if w := wide_at(a, off, reg); w >= 0 {
-		vop_mem(a, 0, ops[op], u8(dst), u32(w), R15)
+		vop_mem(a, pp, code, u8(dst), u32(w), R15, nds = nds)
 		return
 	}
 	if a.wm.ymm {
 		// the 16-byte field in both lanes of xmm5, which no Vreg names
 		vop_mem(a, 1, 0x0f385a, 5, off, reg) // vbroadcasti128
-		vop(a, 0, ops[op], u8(dst), 5)
+		vop(a, pp, code, u8(dst), 5, nds = nds)
 		return
 	}
-	vop_mem(a, 0, ops[op], u8(dst), off, reg)
+	vop_mem(a, pp, code, u8(dst), off, reg, nds = nds, force = v)
 }
 
 x64_vec_copy :: proc(a: ^Asm, dst, src: Vreg) {

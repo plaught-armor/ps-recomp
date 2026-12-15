@@ -1382,6 +1382,54 @@ vec_op_field :: proc(a: ^Asm, op: Vop, dst, tmp: Vreg, off: u32, base := "") {
 	}
 }
 
+// dst = x op y: on x86-64 with AVX2 one VEX op where it has one
+// (x64_has_op3), else a copy and vec_op, the same code as before. dst is
+// not y unless it is x.
+vec_op3 :: proc(a: ^Asm, op: Vop, dst, x, y: Vreg) {
+	if dst == x {
+		vec_op(a, op, dst, y)
+		return
+	}
+	assert(dst != y, "native: vec_op3 into its second operand")
+	if (a.arch == .X64_SysV || a.arch == .X64_Win) && x64_has_op3(a, op) {
+		x64_vec_op3(a, op, dst, x, y)
+		return
+	}
+	vec_copy(a, dst, x)
+	vec_op(a, op, dst, y)
+}
+
+// dst's 32-bit lane k = y's where bit k of lanes is set, else x's: one VEX
+// vblendps, so only where vec_has_op3 is true (of any op).
+vec_blend32 :: proc(a: ^Asm, dst, x, y: Vreg, lanes: u8) {
+	assert(vec_has_op3(a, .Or), "native: vec_blend32 without VEX")
+	x64_vec_blend32(a, dst, x, y, lanes)
+}
+
+// Whether vec_op3 and vec_op_field3 make op one VEX op: x86-64 with AVX2.
+vec_has_op3 :: proc(a: ^Asm, op: Vop) -> bool {
+	return (a.arch == .X64_SysV || a.arch == .X64_Win) && x64_has_op3(a, op)
+}
+
+// dst = x op the 16-byte field at off, as vec_op3 and vec_op_field: one VEX
+// op on x86-64 with AVX2 (any op vec_has_op3 takes), else a copy and
+// vec_op_field (its ops only). dst is not tmp.
+vec_op_field3 :: proc(a: ^Asm, op: Vop, dst, x, tmp: Vreg, off: u32, base := "") {
+	assert(dst != tmp && x != tmp, "native: vec_op_field3 tmp")
+	if vec_has_op3(a, op) {
+		base := base
+		if base == a.state {base = ""}
+		if base == "" {
+			vec_check(a, off)
+			cache_spill(a, off, 16, true)
+		}
+		x64_vec_op_field(a, op, dst, off, base, x = int(x))
+		return
+	}
+	if dst != x {vec_copy(a, dst, x)}
+	vec_op_field(a, op, dst, tmp, off, base)
+}
+
 // dst = dst op src, Fadd, Fsub, Fmul or Fdiv, on the f32 bits in two
 // registers, rounded to nearest; uses V0 and V1.
 float_op :: proc(a: ^Asm, op: Vop, dst, src: Reg) {
