@@ -10,6 +10,7 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "ps:core/coldsort"
+import "ps:core/isa"
 import "core:strconv"
 import "core:strings"
 
@@ -127,9 +128,25 @@ NATIVE_MAGIC :: 0x4e525350 // "PSRN"
 // not by a countdown each pair.
 // 18: the header ends with where the slow routines start and the count of
 // shared routines, whose offsets follow the fault table.
-NATIVE_VERSION :: 18
-// Bytes of the header: magic, version, arch, then the counts and sizes.
-NATIVE_HEADER :: 64
+// 19: the header ends with the vector ISA of x86-64 code (core/isa), 0 on
+// the other archs; a blob made for another ISA is converted again.
+NATIVE_VERSION :: 19
+// Bytes of the header: magic, version, arch, then the counts and sizes,
+// and last the ISA word (NATIVE_ISA_AT).
+NATIVE_HEADER :: 68
+NATIVE_ISA_AT :: 64
+
+// The ISA word of the blobs this host runs: the one core/isa picks, read
+// once (its setting is read at start, as the arch is fixed at build).
+native_isa :: proc() -> u32 {
+	@(static) got: u32
+	@(static) done: bool
+	if !done {
+		got = u32(isa.host())
+		done = true
+	}
+	return got
+}
 
 // The blob arch of a wasm build (recomp/native Arch .Wasm32): its code is
 // a module whose functions the host puts in the runtime's function table
@@ -181,6 +198,9 @@ native_slots :: proc(blob: []u8) -> (h: [NATIVE_HEADER / 4]u32, slots: []string,
 	}
 	if h[2] != NATIVE_BLOB_ARCH {
 		return h, nil, 0, fmt.tprintf("built for arch %d, this host runs %d", h[2], NATIVE_BLOB_ARCH)
+	}
+	if h[NATIVE_ISA_AT / 4] != native_isa() {
+		return h, nil, 0, fmt.tprintf("built for ISA %d, this host runs %d", h[NATIVE_ISA_AT / 4], native_isa())
 	}
 	if u64(h[3]) > u64(len(blob)) {return h, nil, 0, "short import table"}
 	slots = make([]string, h[3], context.temp_allocator)

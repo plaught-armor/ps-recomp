@@ -54,7 +54,9 @@ BLOB_MAGIC :: 0x4e525350 // "PSRN"
 // 18: the header ends with where the slow routines start (0 on wasm32) and
 // the count of shared routines (Asm.shared), whose offsets follow the fault
 // table: perf_map names them.
-BLOB_VERSION :: 18
+// 19: the header ends with the vector ISA x86-64 code uses (Asm.isa, core/isa),
+// 0 on the other archs.
+BLOB_VERSION :: 19
 
 // core/native.odin's Native_Kind.
 Span_Kind :: enum u32 {
@@ -114,7 +116,7 @@ make_blob :: proc(a: ^Asm, funcs: []Blob_Func, ovls: []Blob_Ovl, spans: []Blob_S
 	}
 	outside := a.ram.outside if len(a.faults) > 0 else 0
 	routines := u32(code_offset(a, a.routines)) if a.arch != .Wasm32 else 0
-	for v in ([?]u32{BLOB_MAGIC, BLOB_VERSION, blob_arch(a.arch), u32(len(a.imports)), u32(len(funcs)), u32(len(ovls)), u32(len(interp)), u32(len(spans)), u32(n_ranges), u32(len(pool)), u32(len(code)), u32(imports_at), u32(len(a.faults)), outside, routines, u32(len(a.shared))}) {
+	for v in ([?]u32{BLOB_MAGIC, BLOB_VERSION, blob_arch(a.arch), u32(len(a.imports)), u32(len(funcs)), u32(len(ovls)), u32(len(interp)), u32(len(spans)), u32(n_ranges), u32(len(pool)), u32(len(code)), u32(imports_at), u32(len(a.faults)), outside, routines, u32(len(a.shared)), u32(a.isa)}) {
 		put(&b, v)
 	}
 	for name in a.imports {

@@ -34,6 +34,7 @@ blob :: proc(version, arch: u32) -> []u8 {
 	endian.put_u32(b[0:], .Little, core.NATIVE_MAGIC)
 	endian.put_u32(b[4:], .Little, version)
 	endian.put_u32(b[8:], .Little, arch)
+	endian.put_u32(b[core.NATIVE_ISA_AT:], .Little, core.native_isa())
 	return b
 }
 

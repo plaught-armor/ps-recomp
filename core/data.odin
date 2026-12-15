@@ -186,7 +186,7 @@ blob_cached :: proc(dir: string, commit := COMMIT, kind := Blob_Kind.Native, set
 }
 
 // Whether blob (or its first NATIVE_HEADER bytes) starts with a whole header
-// of this format and host arch; native_load checks the rest.
+// of this format, host arch and ISA; native_load checks the rest.
 blob_valid :: proc(blob: []u8) -> bool {
 	if len(blob) < NATIVE_HEADER {
 		return false
@@ -194,7 +194,7 @@ blob_valid :: proc(blob: []u8) -> bool {
 	word :: proc(b: []u8) -> u32 {
 		return u32(b[0]) | u32(b[1]) << 8 | u32(b[2]) << 16 | u32(b[3]) << 24
 	}
-	return word(blob[0:]) == NATIVE_MAGIC && word(blob[4:]) == NATIVE_VERSION && word(blob[8:]) == NATIVE_BLOB_ARCH
+	return word(blob[0:]) == NATIVE_MAGIC && word(blob[4:]) == NATIVE_VERSION && word(blob[8:]) == NATIVE_BLOB_ARCH && word(blob[NATIVE_ISA_AT:]) == native_isa()
 }
 
 // Store a blob in the disc directory with its key (blob_cached). The old

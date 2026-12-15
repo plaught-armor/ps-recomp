@@ -20,6 +20,7 @@ package native
 import "core:fmt"
 import "core:strconv"
 import "core:strings"
+import "ps:core/isa"
 
 Arch :: enum u32 {
 	X64_SysV = 1,
@@ -222,6 +223,9 @@ Fixup_Kind :: enum u8 {
 
 Asm :: struct {
 	arch:      Arch,
+	// x86-64: the vector ISA its code may use (core/isa host), in the
+	// blob header; None on the other archs. Every op has an SSE2 form.
+	isa:       isa.Isa,
 	code:      [dynamic]u8,
 	labels:    [dynamic]int, // code offset, -1 while unbound
 	jumps:     [dynamic]Fixup, // to labels
@@ -566,7 +570,8 @@ CACHE_MAX :: 4
 // None is NO_CACHE64, not 0: the field may lead the state (the EE's cycles).
 make_asm :: proc(arch: Arch, ram := Ram{}, cached: []u32 = nil, cached64: u32 = NO_CACHE64) -> Asm {
 	assert(len(cached) <= CACHE_MAX, "native: too many cached fields")
-	return {arch = arch, ram = ram, cached = cached, cached64 = cached64 if arch == .Wasm32 else NO_CACHE64}
+	x64 := arch == .X64_SysV || arch == .X64_Win
+	return {arch = arch, isa = isa.host() if x64 else .None, ram = ram, cached = cached, cached64 = cached64 if arch == .Wasm32 else NO_CACHE64}
 }
 
 NO_CACHE64 :: max(u32)
