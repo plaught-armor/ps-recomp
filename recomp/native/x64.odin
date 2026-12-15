@@ -1153,6 +1153,10 @@ x64_float_rn :: proc(a: ^Asm, far: Label, div: bool) {
 	A, B, C := X64_REG[.A], X64_REG[.B], X64_REG[.C]
 	V0, V1, V2, V3 := u8(Vreg.V0), u8(Vreg.V1), u8(Vreg.V2), u8(Vreg.V3)
 	wide_none(a)
+	if a.isa >= .AVX512 {
+		x64_float_rn_sae(a, far, div)
+		return
+	}
 	emit8(a, 0x66)
 	op_rr(a, false, 0x0f6e, V0, A) // movd
 	emit8(a, 0xf3)
@@ -1191,6 +1195,44 @@ x64_float_rn :: proc(a: ^Asm, far: Label, div: bool) {
 	jump(a, int(CC[.Geu]), far)
 	// An in-range root is under 2^31 already.
 	if div {op_rr(a, false, 0x09, B, A)} // or the sign in, bit 34 cleared
+}
+
+// x64_float_rn on AVX-512: vdivss or vsqrtss with embedded round to
+// nearest ({rn-sae}) into V2, which overrides MXCSR's rounding toward
+// zero for that one op; MXCSR's DAZ and FTZ still apply, as they do to
+// the f64 path's cvtss2sd. The far path is taken on the same results, the
+// ones with exponent 0 or 255, and redoes the op from V0 and V1, left as
+// they were loaded.
+@(private = "file")
+x64_float_rn_sae :: proc(a: ^Asm, far: Label, div: bool) {
+	A, B, C := X64_REG[.A], X64_REG[.B], X64_REG[.C]
+	V0, V1, V2 := u8(Vreg.V0), u8(Vreg.V1), u8(Vreg.V2)
+	assert(V0 < 8 && V1 < 8 && V2 < 8)
+	emit8(a, 0x66)
+	op_rr(a, false, 0x0f6e, V0, A) // movd
+	if div {
+		emit8(a, 0x66)
+		op_rr(a, false, 0x0f6e, V1, B)
+	}
+	// EVEX.LIG.F3.0F.W0, b set with L'L 00: {rn-sae}. P0: R X B R' set
+	// (inverted, all registers under 8), map 0F; P1: vvvv the inverted
+	// first source, pp F3; P2: b and V' (inverted).
+	emit8(a, 0x62)
+	emit8(a, 0xf1)
+	src1 := div ? V0 : V2 // sqrtss: the first source gives the upper lanes
+	emit8(a, (~src1 & 15) << 3 | 0x06)
+	emit8(a, 0x18)
+	emit8(a, div ? 0x5e : 0x51) // vdivss / vsqrtss
+	emit8(a, 0xc0 | V2 << 3 | (div ? V1 : V0))
+	emit8(a, 0x66)
+	op_rr(a, false, 0x0f7e, V2, A) // movd eax, xmm2
+	op_rr(a, false, 0x89, A, C)
+	op_rr(a, false, 0xc1, 5, C) // shr 23
+	emit8(a, 23)
+	if div {op_imm(a, 4, C, 0xff)} // and: the sign off
+	op_imm(a, 5, C, 1) // sub
+	op_imm(a, 7, C, 254) // cmp
+	jump(a, int(CC[.Geu]), far)
 }
 
 // float_div_rn's rare path: A = V0 / V1 as divss rounds to nearest.

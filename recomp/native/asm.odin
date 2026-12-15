@@ -1469,7 +1469,8 @@ rn_by_bits :: proc(a: ^Asm) -> bool {
 // divide in f64 rounded to f32 by integer ops, with no MXCSR load. The f64
 // quotient of two f32 values is never an f32 midpoint, and truncated to 53
 // bits stays on the side of each midpoint the exact one is on, so the
-// result is the correctly rounded one. A result with exponent 0 or 255 is
+// result is the correctly rounded one. On AVX-512 the hot path is instead
+// one vdivss with embedded round to nearest. A result with exponent 0 or 255 is
 // redone out of line as float_op in a near region: f32 denormals round
 // at a coarser step, and NaN, infinity and zero need no rounding.
 // With clamp, A is then clamped as fclamp_gpr does, on the redone path
