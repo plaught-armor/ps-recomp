@@ -512,6 +512,57 @@ carry_stubs: int
 // fixed (fix_branches).
 @(private = "file")
 delayed_branches, fixed_branches: int
+// The flag shift copies native_program's pairs demand, and those of them
+// left out as dead (Track.same).
+@(private = "file")
+shift_copies, shift_elided: int
+
+// What compiled code knows of the VU state past the code emitted so far,
+// on the one path that reaches it: native_program starts it over at each
+// label, and each call of the runtime's forgets it.
+//
+// same[f] bit k: old_<f>[k] holds the value its shift copy would store,
+// the newest for k 0 and old_<f>[k - 1] above, so the copy is dead. A
+// shift moves the bits as its copies move the values, a write of the
+// newest clears bit 0, and every other store of the flags is a call's.
+@(private = "file")
+Track :: struct {
+	lanes: [32]u8, // the lanes of each VF register known clamped, as op's known
+	same:  [Flag]u8,
+}
+
+// Forgets all t knows, after a call of the runtime's.
+@(private = "file")
+forget :: proc(t: ^Track) {
+	if t != nil {t^ = {lanes = KNOWN_NONE}}
+}
+
+// t's lanes for op, or nil.
+@(private = "file")
+lanes :: proc(t: ^Track) -> ^[32]u8 {
+	return nil if t == nil else &t.lanes
+}
+
+// The same bits (Track) after a shift that runs the copies in c (bit k:
+// the copy into old[k]) from same bits e. A copy left out as dead counts
+// as run: it would store the value already there.
+@(private = "file")
+same_after :: proc(e, c: u8) -> u8 {
+	r := (c | e) & 1
+	for k in u8(1) ..= 2 {
+		ek, ej := e >> k & 1, e >> (k - 1) & 1
+		ck, cj := c >> k & 1, c >> (k - 1) & 1
+		bit: u8
+		switch {
+		case ck != 0 && cj != 0: bit = ej // both copied: old[k - 1] against its own source
+		case ck != 0: bit = 1 // old[k] took old[k - 1], which stayed
+		case cj != 0: bit = ek & ej // old[k] stayed, old[k - 1] took its source
+		case: bit = ek
+		}
+		r |= bit << k
+	}
+	return r
+}
 
 // A delayed branch (delay_pairs) whose four pairs before it run in a line:
 // none an E-bit pair, left out, or a JR, B or other branch that always
@@ -1730,9 +1781,10 @@ vi_test :: proc(a: ^native.Asm, u: Unit, it: u32, c: native.Cond, imm: u32) {
 // Code for non-branch lower op lw at pc as vu.odin's emit_lower writes it,
 // else a call of the interpreter's. A DIV-family op keeps its I and D bits
 // at VU_Q_FLAGS. Uses A, B, C, LD and V0-V4, and keeps T. Counts a call of the interpreter's in slow, as emit_pair.
-// known, when not nil, loses the lanes lw can write, or all with a call.
+// t, when not nil, loses the lanes lw can write, or all it knows with a
+// call.
 @(private = "file")
-micro_lower :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int, known: ^[32]u8) {
+micro_lower :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int, t: ^Track) {
 	dest := (lw >> 21) & 15
 	ft, fs := (lw >> 16) & 31, (lw >> 11) & 31
 	it, is := ft & 15, fs & 15
@@ -1741,8 +1793,8 @@ micro_lower :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int,
 	imm24 := lw & 0xffffff
 	imm12 := ((lw >> 10) & 0x800) | (lw & 0x7ff)
 	key := ((lw >> 4) & 0x7c) | (lw & 3)
-	interp :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int, known: ^[32]u8) {
-		if known != nil {known^ = KNOWN_NONE}
+	interp :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int, t: ^Track) {
+		forget(t)
 		if a.wm.vex {a.wide_fail = true} // a batch calls no interpreter
 		fn := lw & 63
 		switch {
@@ -1759,7 +1811,7 @@ micro_lower :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int,
 		native.call(a, IMPORTS[u][.Lower], .A, .B)
 	}
 	vf := IMPORTS[u][.Vf]
-	if known != nil && ft != 0 && lower_writes_vf(lw) {known[ft] &~= u8(dest)}
+	if t != nil && ft != 0 && lower_writes_vf(lw) {t.lanes[ft] &~= u8(dest)}
 	switch lw >> 25 {
 	case 0x00: // LQ
 		if ft == 0 || dest == 0 {return}
@@ -1847,12 +1899,12 @@ micro_lower :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int,
 			switch lw & 63 {
 			case 0x30, 0x31, 0x32, 0x34, 0x35: if int_op(a, u, lw) {return}
 			}
-			interp(a, u, lw, pc, slow, known)
+			interp(a, u, lw, pc, slow, t)
 			return
 		}
 		switch key {
 		case 0x30, 0x31, 0x34 ..= 0x37, 0x3b, 0x3d, 0x7b: // MOVE, MR32, LQI-SQD, WAITQ, MFIR, WAITP
-			if key != 0x7b && !op(a, u, lw, .None, pc = pc) {interp(a, u, lw, pc, slow, known)}
+			if key != 0x7b && !op(a, u, lw, .None, pc = pc) {interp(a, u, lw, pc, slow, t)}
 		case 0x38 ..= 0x3a: // DIV, SQRT, RSQRT: the pending Q lands first
 			land_pending(a, u, true)
 			div(a, u, lw, key, true, VU_Q_NEXT, false)
@@ -1873,7 +1925,7 @@ micro_lower :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int,
 			vf_put_gpr(a, u, ft, dest)
 		case 0x68, 0x69: // XTOP (VU1 only), XITOP: as emit_lower
 			if u == .VU0 && key == 0x68 {
-				interp(a, u, lw, pc, slow, known)
+				interp(a, u, lw, pc, slow, t)
 				return
 			}
 			if it == 0 {return}
@@ -1881,32 +1933,33 @@ micro_lower :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int,
 			vi_put(a, u, it)
 		case 0x6c: // XGKICK (VU1 only)
 			if u == .VU0 {
-				interp(a, u, lw, pc, slow, known)
+				interp(a, u, lw, pc, slow, t)
 				return
 			}
 			cycle_flush(a, u)
 			vi_get(a, u, .A, is)
+			if t != nil {t.same = {}} // the lanes stay: the kick writes no VF
 			native.call(a, IMPORTS[u][.Xgkick], .A)
 		case 0x70 ..= 0x76, 0x78 ..= 0x7a, 0x7c ..= 0x7e: // the EFU
 			efu(a, u, lw, key)
-		case: interp(a, u, lw, pc, slow, known)
+		case: interp(a, u, lw, pc, slow, t)
 		}
-	case: interp(a, u, lw, pc, slow, known)
+	case: interp(a, u, lw, pc, slow, t)
 	}
 }
 
 // The upper op of pair p, as emit_pair's: inline when op lowers it, else a
 // call of the interpreter's. Upper words with fn 0x30-0x3b, or special
 // keys from 0x30, are not upper ops: op would take them for integer or
-// lower ones. known as op's; a call forgets all of it.
+// lower ones. t's lanes as op's known; a call forgets all t knows.
 @(private = "file")
-micro_upper :: proc(a: ^native.Asm, u: Unit, p: Pair, slow: ^map[string]int, known: ^[32]u8) {
+micro_upper :: proc(a: ^native.Asm, u: Unit, p: Pair, slow: ^map[string]int, t: ^Track) {
 	flags := p.flags // analyze's
 	fn := p.uw & 63
 	inline := fn < 0x30 || (fn >= 0x3c && ((p.uw >> 4) & 0x7c) | (p.uw & 3) < 0x30)
 	if upper_reads_q(p.uw) {land_pending(a, u, true)}
-	if inline && op(a, u, p.uw, flags, known) {return}
-	if known != nil {known^ = KNOWN_NONE}
+	if inline && op(a, u, p.uw, flags, lanes(t)) {return}
+	forget(t)
 	if a.wm.vex {a.wide_fail = true} // a batch calls no interpreter
 	if fn & 0x3c != 0x3c {
 		count_slow(slow, fmt.tprintf("upper %02x", fn))
@@ -1918,22 +1971,46 @@ micro_upper :: proc(a: ^native.Asm, u: Unit, p: Pair, slow: ^map[string]int, kno
 }
 
 // Pair p at pc, without its branch, as emit_pair orders its halves. Uses
-// A, B, C, LD and V0-V4, and keeps T. known, when not nil, tracks the
-// clamped lanes past it, and due sets status I and D due from the FDIV
+// A, B, C, LD and V0-V4, and keeps T. t, when not nil, tracks what is
+// known past it (Track), and due sets status I and D due from the FDIV
 // unit after the flag shift, as emit_pair's.
 @(private = "file")
-micro_pair :: proc(a: ^native.Asm, u: Unit, p: Pair, pc: u32, slow: ^map[string]int, known: ^[32]u8, due: bool) {
+micro_pair :: proc(a: ^native.Asm, u: Unit, p: Pair, pc: u32, slow: ^map[string]int, t: ^Track, due: bool) {
 	vf, scratch := IMPORTS[u][.Vf], IMPORTS[u][.Scratch]
 	// The flag shift, after a flag-reading lower and before the rest, as
-	// emit_pair's.
-	shift :: proc(a: ^native.Asm, u: Unit, p: Pair) {
+	// emit_pair's: without the copies t knows are dead. The newest of each
+	// flag the pair can write then differs from old[0] as far as t knows:
+	// MAC and status from a MAC-writing upper, clip from CLIP or FCSET,
+	// status from I and D due (set_due) or a DIV-family op (VU0's merge).
+	// A call that writes any flag forgets t.
+	shift :: proc(a: ^native.Asm, u: Unit, p: Pair, t: ^Track, due: bool) {
 		vf := IMPORTS[u][.Vf]
+		writes: bit_set[Flag]
+		if upper_writes_mac(p.uw) {writes += {.Mac, .Status}}
+		if p.uw & 0x7ff == 0x1ff {writes += {.Clip}} // CLIP
+		if !p.ibit && p.lw >> 25 == 0x11 {writes += {.Clip}} // FCSET
+		if !p.ibit && p.lw >> 25 == 0x40 && p.lw & 0x3c == 0x3c {
+			switch ((p.lw >> 4) & 0x7c) | (p.lw & 3) {
+			case 0x38 ..= 0x3a: writes += {.Status}
+			}
+		}
+		if due {writes += {.Status}}
 		for f in Flag {
 			o := p.out[f]
+			same := t.same[f] if t != nil else 0
 			for k := 2; k >= 0; k -= 1 {
 				if o & (2 << u32(k)) == 0 {continue}
+				shift_copies += 1
+				if same & (1 << u32(k)) != 0 {
+					shift_elided += 1
+					continue
+				}
 				native.imp_load(a, .A, vf, k == 0 ? VU_NOW[f] : VU_OLD[f] + 4 * u32(k - 1))
 				native.imp_store(a, vf, .A, VU_OLD[f] + 4 * u32(k))
+			}
+			if t != nil {
+				t.same[f] = same_after(same, o >> 1 & 7)
+				if f in writes {t.same[f] &~= 1}
 			}
 		}
 	}
@@ -1958,18 +2035,18 @@ micro_pair :: proc(a: ^native.Asm, u: Unit, p: Pair, pc: u32, slow: ^map[string]
 		native.bind(a, none)
 	}
 	if p.mode != .Slow && p.mode != .Lower_First {
-		shift(a, u, p)
+		shift(a, u, p, t, due)
 		set_due(a, u, due)
 	}
 	if p.ibit { // the upper still reads the old I
-		micro_upper(a, u, p, slow, known)
+		micro_upper(a, u, p, slow, t)
 		native.mov_imm(a, .A, p.lw)
 		native.imp_store(a, vf, .A, VU_I)
 		return
 	}
 	if p.mode == .Slow {
 		count_slow(slow, "pair")
-		if known != nil {known^ = KNOWN_NONE}
+		forget(t)
 		cycle_flush(a, u)
 		native.mov_imm(a, .A, p.uw)
 		native.mov_imm(a, .B, p.lw)
@@ -1979,13 +2056,13 @@ micro_pair :: proc(a: ^native.Asm, u: Unit, p: Pair, pc: u32, slow: ^map[string]
 	}
 	switch p.mode {
 	case .Serial:
-		micro_upper(a, u, p, slow, known)
-		if p.branch == .None {micro_lower(a, u, p.lw, pc, slow, known)}
+		micro_upper(a, u, p, slow, t)
+		if p.branch == .None {micro_lower(a, u, p.lw, pc, slow, t)}
 	case .Lower_First:
-		micro_lower(a, u, p.lw, pc, slow, known) // reads MAC or clip, writes only VI
-		shift(a, u, p)
+		micro_lower(a, u, p.lw, pc, slow, t) // reads MAC or clip, writes only VI
+		shift(a, u, p, t, due)
 		set_due(a, u, due)
-		micro_upper(a, u, p, slow, known)
+		micro_upper(a, u, p, slow, t)
 	case .Hazard:
 		// As vu_pair: the lower reads the upper's dest from before the
 		// upper, and the upper's write stands over the lower's whole, when
@@ -1993,17 +2070,17 @@ micro_pair :: proc(a: ^native.Asm, u: Unit, p: Pair, pc: u32, slow: ^map[string]
 		ud := upper_dest(p.uw)
 		native.vec_load(a, .V0, 16 * ud, vf)
 		native.vec_store(a, SCR_SAVED, .V0, scratch)
-		micro_upper(a, u, p, slow, known)
+		micro_upper(a, u, p, slow, t)
 		native.vec_load(a, .V0, 16 * ud, vf)
 		native.vec_store(a, SCR_RESULT, .V0, scratch)
 		native.vec_load(a, .V0, SCR_SAVED, scratch)
 		native.vec_store(a, 16 * ud, .V0, vf)
-		micro_lower(a, u, p.lw, pc, slow, known)
+		micro_lower(a, u, p.lw, pc, slow, t)
 		if (p.uw >> 21) & 15 != 0 {
 			native.vec_load(a, .V0, SCR_RESULT, scratch)
 			native.vec_store(a, 16 * ud, .V0, vf)
 		}
-		if known != nil && ud != 0 {known[ud] = 0} // either half's value
+		if t != nil && ud != 0 {t.lanes[ud] = 0} // either half's value
 	case .Slow:
 	}
 }
@@ -2011,7 +2088,7 @@ micro_pair :: proc(a: ^native.Asm, u: Unit, p: Pair, pc: u32, slow: ^map[string]
 // micro_pair with the Q and P waits around it, from those it starts with,
 // w, as emit_wait_pair. Uses A besides, and keeps T.
 @(private = "file")
-micro_wait_pair :: proc(a: ^native.Asm, u: Unit, p: Pair, pc: u32, slow: ^map[string]int, known: ^[32]u8, w: Waits) {
+micro_wait_pair :: proc(a: ^native.Asm, u: Unit, p: Pair, pc: u32, slow: ^map[string]int, t: ^Track, w: Waits) {
 	vf := IMPORTS[u][.Vf]
 	// The pair's cycle, as emit_wait_pair counts it, added later
 	// (cycle_flush).
@@ -2037,6 +2114,7 @@ micro_wait_pair :: proc(a: ^native.Asm, u: Unit, p: Pair, pc: u32, slow: ^map[st
 			if n := cycle_pend + (0 if q else 1); n != 0 {native.alu_imm(a, .Sub, .A, n)}
 			native.br_cmp_imm(a, .Le, .A, 0, skip)
 		}
+		if t != nil {t.same = {}} // vu_wait shifts every flag, the lanes stay
 		native.call(a, IMPORTS[u][.Wait], .A)
 		native.bind(a, skip)
 	}
@@ -2052,7 +2130,7 @@ micro_wait_pair :: proc(a: ^native.Asm, u: Unit, p: Pair, pc: u32, slow: ^map[st
 		pend_clear(a, u, PEND_P)
 		native.bind(a, none)
 	}
-	micro_pair(a, u, p, pc, slow, known, !slow_pair && q_due(p, w))
+	micro_pair(a, u, p, pc, slow, t, !slow_pair && q_due(p, w))
 	if slow_pair {return}
 	// An issue starts its value's wait, as vu.vu_q_issue and vu_p_issue
 	// (div and efu have stored the value and I and D): it lands lat cycles
@@ -2841,8 +2919,8 @@ native_program :: proc(a: ^native.Asm, words: []u32, ext: []bool, entries: []u32
 	// misses it, so the lanes carry into it. Without entries every pair
 	// keeps its label. The jumps' targets are dispatch targets, labelled
 	// up front; the others as the loop reaches them, the search after it.
-	known := KNOWN_NONE
-	k := VU_CLAMP_ELIDE && entries != nil ? &known : nil
+	track := Track{lanes = KNOWN_NONE}
+	k := VU_CLAMP_ELIDE && entries != nil ? &track : nil
 	fix, fixed := fix_branches(pairs, ext, target, delayed, entries, mask, k == nil)
 	_, enter := delay_pairs(pairs, ext, fixed)
 	// The counted loops two laps can run at once (wide_plan).
@@ -2911,8 +2989,8 @@ native_program :: proc(a: ^native.Asm, words: []u32, ext: []bool, entries: []u32
 		if fix[i].fall {
 			cycle_flush(a, u) // nothing: the code before ends with a jump
 			native.bind(a, labels[pc])
-			known = KNOWN_NONE
-		} else if !fell || k == nil || target[i] || (known == KNOWN_NONE && !fix[i].no_label) {
+			forget(&track)
+		} else if !fell || k == nil || target[i] || (track.lanes == KNOWN_NONE && !fix[i].no_label) {
 			if pc not_in labels {labels[pc] = native.new_label(a)}
 			if fell && !fwd[i] {
 				if cycle_pend != 0 {carry[pc] = cycle_pend}
@@ -2921,7 +2999,8 @@ native_program :: proc(a: ^native.Asm, words: []u32, ext: []bool, entries: []u32
 			}
 			native.bind(a, labels[pc])
 			append(&pcs, pc)
-			known = KNOWN_NONE
+			forget(&track)
+			// A batch leaves through labels, where track starts over too.
 			if pl, ok := wide[i]; ok {wide_emit(a, u, pl, pairs, labels[pc])}
 		}
 		fell = false
@@ -3081,6 +3160,7 @@ native_programs :: proc(a: ^native.Asm, img: mips.Image, capture: string, u: Uni
 	progs := load_programs(img, capture, u) or_return
 	carry_stubs = 0
 	delayed_branches, fixed_branches = 0, 0
+	shift_copies, shift_elided = 0, 0
 	wide_refused, wide_batched, wide_checks, wide_check_bytes = {}, 0, 0, 0
 	status := status_all ? STATUS_ALL : status_kept(reads_status(progs[:], u))
 	timed := 0
@@ -3107,5 +3187,6 @@ native_programs :: proc(a: ^native.Asm, img: mips.Image, capture: string, u: Uni
 		fmt.eprintfln("vu1: wide: %d loops batched; refused:%s; %d checks, %d bytes of checks", wide_batched, strings.to_string(sb), wide_checks, wide_check_bytes)
 	}
 	fmt.eprintfln("vu%d: %d delayed branches, %d of them fixed at compile time", int(u), delayed_branches, fixed_branches)
+	fmt.eprintfln("vu%d: %d flag shift copies, %d of them dead and left out", int(u), shift_copies, shift_elided)
 	return true
 }
