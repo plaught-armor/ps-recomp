@@ -563,6 +563,7 @@ hw_init :: proc(win: ^sdl.Window, scale: u32) -> bool {
 	hw.fsr = core.vk_compute_pipeline(#load("shaders/fsr.comp.spv"), hw.comp_layout)
 	hw.fsr_on = core.env("UPSCALER") == "fsr1"
 	census_on = core.env("GS_CENSUS") == "1"
+	gts_init()
 	fsr_format := core.vkc.swap_fmt == .R8G8B8A8_UNORM || core.vkc.swap_fmt == .B8G8R8A8_UNORM
 	if hw.fsr_on && win != nil && !fsr_format {
 		fmt.eprintfln("gs: FSR 1 does not support swapchain format %v; using linear scaling", core.vkc.swap_fmt)
@@ -608,6 +609,7 @@ hw_barrier :: proc(cmd: vk.CommandBuffer) {
 // tex_read.
 @(private)
 hw_op_barrier :: proc(cmd: vk.CommandBuffer) {
+	if gts.on {gts_mark(cmd, hw.cur)}
 	core.vk_barrier(cmd)
 	hw.barriers += 1
 	hw.ops, hw.drawn = {}, false
@@ -662,6 +664,7 @@ hw_op_done :: proc(op: ^Op) {
 hw_begin_slot :: proc() {
 	s := &hw.slots[hw.cur]
 	core.vk_begin(s.cmd, s.fence)
+	if gts.on {gts_begin(s.cmd, hw.cur)}
 	s.nverts, s.nstates, s.ncluts, s.nup, s.njobs, s.nlists = 0, 0, 0, 0, 0, 0
 	if census_on {cz.vd[hw.cur], cz.p.sidx = 0, max(u32)}
 	hw_clut_open()
@@ -679,6 +682,7 @@ hw_end_render :: proc() {
 	if hw.rendering {
 		if census_on {census_pass()}
 		vk.CmdEndRendering(hw.slots[hw.cur].cmd)
+		if gts.on {gts_mark(hw.slots[hw.cur].cmd, hw.cur)}
 		hw.rendering = false
 	}
 }
@@ -724,6 +728,7 @@ hw_flush_draws :: proc() {
 			r := vk.Rect2D{{i32(x0), i32(y0)}, {u32(x1 - x0), u32(y1 - y0)}}
 			vk.CmdSetScissor(s.cmd, 0, 1, &r)
 			vk.CmdDraw(s.cmd, u32(n), 1, u32(hw.batch), 0)
+			if gts.on {gts.open.verts += u32(n); gts.open.kinds += {.Draw}}
 			hw.drawn = true
 		}
 	}
@@ -758,6 +763,7 @@ hw_clut_run :: proc() {
 	assert(!hw.rendering, "gs: CLUT loads queued behind recorded draws")
 	op := Op{src = hw.clut_src, clut = true}
 	if hw_op_waits(&op) {hw_barrier(s.cmd)}
+	if gts.on {gts.open.kinds += {.Clut}}
 	cin := hw.clut_cur.addr + vk.DeviceAddress(hw.clut_half * CLUT_SIZE)
 	cout := hw.clut_cur.addr + vk.DeviceAddress((hw.clut_half ~ 1) * CLUT_SIZE)
 	words := 3 * (hw.clut_nouts + 1) + hw.clut_now.n
@@ -904,6 +910,7 @@ hw_dispatch :: proc(p: vk.Pipeline, pc: ^$T, gx, gy: u32, op: ^Op = nil) where s
 	cmd := hw.slots[hw.cur].cmd
 	if op == nil || hw_op_waits(op) {hw_barrier(cmd)}
 	vk.CmdBindPipeline(cmd, .COMPUTE, p)
+	if gts.on {gts.open.kinds += {gts_kind(p)}}
 	vk.CmdPushConstants(cmd, hw.comp_layout, {.COMPUTE}, 0, size_of(T), pc)
 	vk.CmdDispatch(cmd, gx, gy, 1)
 	if op != nil {
@@ -962,6 +969,7 @@ hw_flush_upload_run :: proc() {
 	assert(!hw.rendering, "gs: upload hoisted into a recording pass")
 	if hw_op_waits(&op) {hw_op_barrier(s.cmd)}
 	vk.CmdBindPipeline(s.cmd, .COMPUTE, hw.upload)
+	if gts.on {gts.open.kinds += {.Upload}}
 	vk.CmdPushConstants(s.cmd, hw.comp_layout, {.COMPUTE}, 0, size_of(pc), &pc)
 	vk.CmdDispatch(s.cmd, (u.count + 63) / 64, 1, 1)
 	hw_op_done(&op)
@@ -974,6 +982,10 @@ hw_submit :: proc(wait, signal: vk.Semaphore) {
 	if hw.clut_npend != 0 {hw_clut_job(0, 0, 0, 0, 0, false, 0, 0, false)}
 	hw_close_pass()
 	s := &hw.slots[hw.cur]
+	if gts.on {
+		gts_mark(s.cmd, hw.cur)
+		gts.frames[hw.cur][1] = gts.frame
+	}
 	core.vk_submit(s.cmd, s.fence, wait, signal)
 }
 
@@ -2681,6 +2693,7 @@ hw_frame :: proc(psm, fbp, fbw, dbx, dby: u32, w, h: int) {
 		}
 	}
 	if acquired {hw_present_record(s, core.vkc.swap_imgs[img])}
+	if gts.on {gts.open.kinds += {.Present}}
 	hw_submit(acquired ? s.acquire : 0, acquired ? core.vkc.swap_done[img] : 0)
 	if acquired {
 		info := vk.PresentInfoKHR {
@@ -2696,6 +2709,7 @@ hw_frame :: proc(psm, fbp, fbw, dbx, dby: u32, w, h: int) {
 	}
 	hw.shown = hw.cur
 	hw.cur ~= 1
+	gts.frame += 1
 	hw_begin_slot()
 }
 

@@ -300,6 +300,12 @@ is a fused lwl/lwr or swl/swr pair, which learned code charges at its
 first word for both halves: it shows only off RAM, on ROM (constant) or
 I/O (no game reads a timer unaligned).
 
+`PS_GPU_TS=<n>` (Vulkan GS, native only) prints the GPU time of each slot
+that holds hw_frame calls n to n+2 to stderr: the total, the time per kind
+(draw, CLUT, upload, decode, scan, present) and the 12 slowest groups of
+commands between barriers, with their vertex counts (ps2/gs/gpu_ts.odin).
+Unset, it writes no timestamps.
+
 ### Press scripts with conditions
 
 A `PS_PRESS` entry (core/input.odin input_script_load; [compat.md](compat.md) has the
