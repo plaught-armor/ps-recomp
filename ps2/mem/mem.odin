@@ -169,8 +169,28 @@ spin_clean_read :: #force_inline proc(a: u32) -> bool {
 	return false
 }
 
+// What a load of size bytes (1, 2, 4 or 8) at a reads, zero-extended, when
+// reading it changes nothing and an EE store or an event is all that can
+// change it (the spin skip's counted loops, ps2/spin_affine.odin): memory,
+// and the registers spin_clean_read names but D_STAT, whose read may pump
+// the IPU. ok is false for any other address, and for an unaligned one.
+spin_peek :: proc(a: u32, size: int) -> (v: u64, ok: bool) {
+	if a & u32(size - 1) != 0 {return}
+	if a < RAM_SIZE || slow_addr(a) != nil {
+		switch size {
+		case 1: return u64(load(a, u8)), true
+		case 2: return u64(load(a, u16)), true
+		case 4: return u64(load(a, u32)), true
+		case 8: return load(a, u64), true
+		}
+		return
+	}
+	if size != 4 || (a & 0x1fffffff) == D_STAT || !spin_clean_read(a) {return}
+	return hw_read(a, 4), true
+}
+
 @(private)
-store :: #force_inline proc(a: u32, v: $T) #no_bounds_check {
+store ::#force_inline proc(a: u32, v: $T) #no_bounds_check {
 	if (a & 0x0fffffff) - watch_lo < watch_len {trace_store(a, u128(v))}
 	if spin_armed {spin_store(a, u128(v), size_of(T))}
 	if a < RAM_SIZE {

@@ -7,7 +7,8 @@
 // each vblank, the words the program stores as it leaves the loop (COP0
 // Count among them) and the shadow stack's depth and innermost return
 // address. The loop polls FLAG, which the vblank hook sets at frame
-// FLAG_FRAME; the skip on must take cycles before then where the case says.
+// FLAG_FRAME; the skip on must take cycles before the first vblank where
+// the case says.
 //
 // The cases: a loop that calls a function that only returns (skipped); one
 // whose function counts in memory (not skipped); and one whose passes match
@@ -19,6 +20,11 @@
 // The innermost return address is all that tells two passes apart, and it
 // decides where the loop ends: a skip of an odd count of passes would leave
 // at the other one.
+//
+// Two more are counted polls, a counter stepped each pass, as a DMA wait's
+// timeout (ps2/spin_affine.odin): the skip moves the counter on, and both
+// must leave the way and with the count the serial run does, on FLAG
+// (counted) and on the counter passing its limit first (timeout).
 package main
 
 import "core:fmt"
@@ -41,7 +47,11 @@ FLAG_FRAME :: 4
 FRAMES :: 8 // vblanks noted; the child prints at the last
 DEPTH :: cpu.UNWIND_MAX + 6 // calls the stack case leaves open first
 
-ZERO, T0, T1, T2, T3, A0, SP, RA :: u32(0), u32(8), u32(9), u32(10), u32(11), u32(4), u32(29), u32(31)
+ZERO, T0, T1, T2, T3, A0, A1, SP, RA :: u32(0), u32(8), u32(9), u32(10), u32(11), u32(4), u32(5), u32(29), u32(31)
+// The counted polls' limits, at 6 cycles a pass: past FLAG_FRAME's vblank,
+// and between the first vblank and it.
+LIMIT_FLAG :: u32(0x01000000)
+LIMIT_TIMEOUT :: u32(0x00200000)
 NOP :: u32(0)
 JR_RA :: u32(0x03e00008)
 
@@ -59,6 +69,8 @@ sw :: proc(rt, off, base: u32) -> u32 {return 0x2b << 26 | base << 21 | rt << 16
 jal :: proc(t: u32) -> u32 {return 0x03 << 26 | t >> 2 & 0x03ffffff}
 j :: proc(t: u32) -> u32 {return 0x02 << 26 | t >> 2 & 0x03ffffff}
 mfc0_count :: proc(rt: u32) -> u32 {return 0x40000000 | rt << 16 | 9 << 11}
+sltu :: proc(rd, rs, rt: u32) -> u32 {return rs << 21 | rt << 16 | rd << 11 | 0x2b}
+addu :: proc(rd, rs, rt: u32) -> u32 {return rs << 21 | rt << 16 | rd << 11 | 0x21}
 // A branch at a's pc, the next word put, to t: a put's first word: beq (4) or bne (5).
 br :: proc(a: ^Asm, op, rs, rt, t: u32) -> u32 {return op << 26 | rs << 21 | rt << 16 | (t - pc(a) - 4) >> 2 & 0xffff}
 
@@ -128,12 +140,33 @@ program_stack :: proc(a: ^Asm) {
 	done(a)
 }
 
-Case :: struct {
-	name:    string,
-	skipped: bool, // whether the skip on must take cycles before FLAG_FRAME
+// A counted poll, as jak's sceGsSyncPath: t1 past limit leaves at TIMEOUT
+// (a1 = 2), FLAG set leaves at once (a1 = 1); t3 counts the passes, and t1
+// follows it in the branch back's delay slot. RES + 8 = a1.
+program_counted :: proc(a: ^Asm, limit: u32) {
+	put(a, lui(SP, STACK >> 16), lui(T2, FLAG >> 16), lui(A0, limit >> 16), ori(A0, A0, limit))
+	put(a, addiu(T3, ZERO, 0), addiu(T1, ZERO, 0))
+	loop := pc(a)
+	timeout := loop + 4 * 9
+	put(a, sltu(T0, A0, T1))
+	put(a, br(a, 5, T0, ZERO, timeout), addiu(T3, T3, 1))
+	put(a, lw(T0, 0, T2))
+	put(a, br(a, 4, T0, ZERO, loop), addu(T1, T3, ZERO))
+	put(a, addiu(A1, ZERO, 1))
+	put(a, br(a, 4, ZERO, ZERO, timeout + 4), NOP)
+	assert(pc(a) == timeout)
+	put(a, addiu(A1, ZERO, 2))
+	put(a, sw(A1, RES + 8 - FLAG, T2))
+	done(a)
 }
 
-CASES :: [?]Case{{"call", true}, {"count", false}, {"stack", false}}
+Case :: struct {
+	name:    string,
+	skipped: bool, // whether the skip on must take cycles before the first vblank
+	exit:    u32, // the counted polls' way out (RES + 8), 0 for the others
+}
+
+CASES :: [?]Case{{"call", true, 0}, {"count", false, 0}, {"stack", false, 0}, {"counted", true, 1}, {"timeout", true, 2}}
 
 vblanks: [FRAMES]u64
 skipped: u64
@@ -142,14 +175,12 @@ vblank :: proc() {
 	f := kernel.k.frame
 	if f == 0 || f > FRAMES {return}
 	vblanks[f - 1] = cpu.state.cycles
-	if f == FLAG_FRAME {
-		skipped = cpu.spin_cycles
-		mem.wr32(FLAG, 1)
-	}
+	if f == 1 {skipped = cpu.spin_cycles}
+	if f == FLAG_FRAME {mem.wr32(FLAG, 1)}
 	if f < FRAMES {return}
 	x := kernel.flat_ctx()
 	top := x.depth > 0 ? x.ret[x.depth - 1] : 0
-	fmt.printfln("res %d %d count %d depth %d top %08x vblanks %v", mem.rd32(RES), mem.rd32(RES + 4), mem.rd32(COUNT), x.depth, top, vblanks)
+	fmt.printfln("res %d %d exit %d count %d depth %d top %08x vblanks %v", mem.rd32(RES), mem.rd32(RES + 4), mem.rd32(RES + 8), mem.rd32(COUNT), x.depth, top, vblanks)
 	fmt.printfln("skipped %d", skipped)
 	os.exit(0)
 }
@@ -166,6 +197,10 @@ child :: proc(name, on: string) -> ! {
 		program_call(&a, true)
 	case "stack":
 		program_stack(&a)
+	case "counted":
+		program_counted(&a, LIMIT_FLAG)
+	case "timeout":
+		program_counted(&a, LIMIT_TIMEOUT)
 	case:
 		fmt.eprintln("fail: no case", name)
 		os.exit(1)
@@ -204,7 +239,11 @@ main :: proc() {
 			failed += 1
 			fmt.eprintfln("FAIL %s: %s on, %s off; want skipped %v", c.name, on_skipped, off_skipped, c.skipped)
 		}
-		fmt.printfln("%-6s %s, %s", c.name, got[0][0], on_skipped)
+		if want := fmt.tprintf(" exit %d ", c.exit); c.exit != 0 && !strings.contains(got[1][0], want) {
+			failed += 1
+			fmt.eprintfln("FAIL %s: want%sserial, got %s", c.name, want, got[1][0])
+		}
+		fmt.printfln("%-7s %s, %s", c.name, got[0][0], on_skipped)
 	}
 	if failed != 0 {os.exit(1)}
 	fmt.println("ok")

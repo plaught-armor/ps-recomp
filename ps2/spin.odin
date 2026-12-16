@@ -19,6 +19,11 @@
 // below next_event: none of them would have run run_events, and the run is
 // the same as without the skip, cycle for cycle.
 //
+// A pass that left the same state but GPRs moved on by a step each, as a
+// poll's timeout counter, is a counted loop's (spin_affine.odin): its pass
+// is decoded, and the passes before the first that leaves skipped, each
+// counting GPR moved on by them.
+//
 // A pass may also go round other threads at the loop's priority: a loop
 // that yields with RotateThreadReadyQueue to one that yields back (a thread
 // idling while another polls). The probe then passes the other loops'
@@ -120,20 +125,31 @@ spin_probe :: proc(site: u32) {
 		}
 		spin_disarm()
 		dirty := cpu.spin_dirty
-		same :=
-			own &&
-			runtime.memory_equal(&cpu.state.r, &spin.cpu.r, cpu.STATE_BYTES) &&
-			runtime.memory_equal(&vu.vu0, &spin.vu0, VU_BYTES)
 		now, next := cpu.state.cycles, cpu.state.next_event
 		d := now - spin.cycles
 		rotated := dirty & cpu.SPIN_ROTATE != 0
-		skip := same && dirty &~ cpu.SPIN_ROTATE == 0 && d > 0 && now < next && !cpu.in_interrupt && next != max(u64)
+		skip :=
+			own &&
+			dirty &~ cpu.SPIN_ROTATE == 0 &&
+			d > 0 &&
+			now < next &&
+			!cpu.in_interrupt &&
+			next != max(u64) &&
+			runtime.memory_equal(&vu.vu0, &spin.vu0, VU_BYTES)
+		same := skip && runtime.memory_equal(&cpu.state.r, &spin.cpu.r, cpu.STATE_BYTES)
+		// A pass that moved GPRs on is a counted loop's (spin_affine.odin),
+		// and only on its own, with no other thread or branch passed.
+		skip = same || (skip && !rotated && spin.passed == 0)
 		if skip && rotated {skip = kernel.spin_threads_same()}
 		if skip {skip = cpu.wasm_depth == spin.depth && kernel.spin_flat_same()}
+		// Every pass skipped ends at or before now + n*d <= next - 1,
+		// below next_event; see the top of the file.
+		n := skip ? (next - 1 - now) / d : 0
+		if skip && !same {
+			n = spin_affine(site, &spin.cpu, n)
+			skip = n > 0
+		}
 		if skip {
-			// Every pass skipped ends at or before now + n*d <= next - 1,
-			// below next_event; see the top of the file.
-			n := (next - 1 - now) / d
 			cpu.state.cycles = now + n * d
 			cpu.spin_cycles += n * d
 			if rotated {kernel.spin_threads_skip(n, d)}
