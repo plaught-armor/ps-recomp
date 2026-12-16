@@ -3,6 +3,8 @@
 // in the fragment's layer: texture mapping, fog, alpha test, destination
 // alpha test, depth test, blending and masked frame/depth writes. Pixel
 // interlock orders the read-modify-write of each pixel by primitive.
+// UNORDERED builds it without the interlock, for add runs (../gpu.odin
+// hw_draw), whose frame writes commute and are swapped in atomically.
 #extension GL_ARB_fragment_shader_interlock : require
 #ifndef LANE_LOCAL_STATE
 #extension GL_KHR_shader_subgroup_ballot : require
@@ -10,7 +12,10 @@
 #include "common.glsl"
 #include "draw.glsl"
 
+#ifndef UNORDERED
 layout(pixel_interlock_ordered) in;
+#endif
+#define SWAP_TRIES (1u << 20)
 
 // Local memory again, without `coherent`, for the reads ahead of the
 // interlock that need no coherent load: ZPRE's depth read and the in-place
@@ -254,6 +259,42 @@ ivec3 blend_sel(uint n, ivec4 s, ivec4 d) {
 	return ivec3(0);
 }
 
+// The frame bits a live fragment of colour src leaves in a pixel holding
+// dst_raw (as load reads it): blend, COLCLAMP, FBA and FBMSK, as
+// ../draw.odin `pixel`.
+uint frame_bits(ivec4 src, uint dst_raw, uint fl, bool fb32, uint fpsm, uint blend, uint fix, uint fbmsk, bool write_alpha) {
+	ivec4 dst;
+	if (fb32) {
+		dst = unpack(dst_raw);
+		if (fpsm == PSMCT24 || fpsm == PSMZ24) dst.a = 0x80;
+	} else {
+		dst = ivec4(int(dst_raw & 0x1fu) << 3, int((dst_raw >> 5) & 0x1fu) << 3,
+			int((dst_raw >> 10) & 0x1fu) << 3, (dst_raw & 0x8000u) != 0u ? 0x80 : 0);
+	}
+	if ((fl & F_ABE) != 0u && !((fl & F_PABE) != 0u && src.a < 0x80)) {
+		uint bl = blend;
+		ivec3 ca = blend_sel(bl & 3u, src, dst);
+		ivec3 cb = blend_sel((bl >> 2) & 3u, src, dst);
+		ivec3 cd = blend_sel((bl >> 6) & 3u, src, dst);
+		uint cs = (bl >> 4) & 3u;
+		int alpha = cs == 0u ? src.a : cs == 1u ? dst.a : int(fix);
+		src.rgb = (((ca - cb) * alpha) >> 7) + cd;
+	}
+	src.rgb = (fl & F_COLCLAMP) != 0u ? clamp(src.rgb, 0, 255) : (src.rgb & 0xff);
+	if ((fl & F_FBA) != 0u) src.a |= 0x80;
+	if (!write_alpha) src.a = dst.a;
+
+	uint o, msk = fbmsk;
+	if (fb32) {
+		o = uint(src.r) | uint(src.g) << 8 | uint(src.b) << 16 | uint(src.a & 0xff) << 24;
+	} else {
+		o = uint(src.r >> 3) | uint(src.g >> 3) << 5 | uint(src.b >> 3) << 10 | ((src.a & 0x80) != 0 ? 0x8000u : 0u);
+		dst_raw &= 0xffffu;
+		msk = (msk >> 3) & 0x1fu | (msk >> 6) & 0x3e0u | (msk >> 9) & 0x7c00u | (msk >> 16) & 0x8000u;
+	}
+	return (o & ~msk) | (dst_raw & msk);
+}
+
 // The texture function on texel t when tex, then fog and the alpha test,
 // on the pixel's colour src, as ../draw.odin `pixel`.
 void shade(ivec4 t, bool tex, uint fl, inout ivec4 src, inout bool alive, out bool write_fb, out bool write_z, out bool write_alpha) {
@@ -384,7 +425,9 @@ void main() {
 	if ((fl & F_OWN) != 0u) S = pc.states.s[key];
 	if (!alive && (i_state & 0x40000000u) != 0u) discard;
 
+#ifndef UNORDERED
 	beginInvocationInterlockARB();
+#endif
 	// The texture is the frame, each pixel sampling its own position (see
 	// ../gpu.odin own_pixel): its texel is the pixel as earlier primitives
 	// left it, read in primitive order as the pixel to blend is, in the
@@ -422,37 +465,26 @@ void main() {
 	// store reads them again.
 	bool zfb = (fl & F_ZFB) != 0u;
 	if (alive && write_z && zte) store_old(zp, dz, z);
+#ifdef UNORDERED
+	// An add run (../gpu.odin hw_draw): no interlock, so the frame word is
+	// swapped in whole, each try blending on the word as the last swap
+	// found it. Add runs draw PSMCT32 and PSMCT24 only (fp.sh 0); a 24-bit
+	// frame's first try fails when its top byte is set, as load drops it,
+	// and the next has the whole word. A try fails only where another
+	// fragment's swap landed in between, and each fragment's lands once, so
+	// no fragment fails as often as there are fragments in flight on the
+	// GPU at once (about 2^17 on a 7900 XTX), under SWAP_TRIES.
 	if (alive && write_fb) {
-		ivec4 dst;
-		if (fb32) {
-			dst = unpack(dst_raw);
-			if (fpsm == PSMCT24 || fpsm == PSMZ24) dst.a = 0x80;
-		} else {
-			dst = ivec4(int(dst_raw & 0x1fu) << 3, int((dst_raw >> 5) & 0x1fu) << 3,
-				int((dst_raw >> 10) & 0x1fu) << 3, (dst_raw & 0x8000u) != 0u ? 0x80 : 0);
+		uint cur = dst_raw;
+		for (uint k = 0u; k < SWAP_TRIES; k++) {
+			uint v = frame_bits(src, cur & fp.m, fl, fb32, fpsm, blend, fix, fbmsk, write_alpha);
+			uint got = swap_word(fp.i, cur, (cur & ~fp.m) | (v & fp.m));
+			if (got == cur) break;
+			cur = got;
 		}
-		if ((fl & F_ABE) != 0u && !((fl & F_PABE) != 0u && src.a < 0x80)) {
-			uint bl = blend;
-			ivec3 ca = blend_sel(bl & 3u, src, dst);
-			ivec3 cb = blend_sel((bl >> 2) & 3u, src, dst);
-			ivec3 cd = blend_sel((bl >> 6) & 3u, src, dst);
-			uint cs = (bl >> 4) & 3u;
-			int alpha = cs == 0u ? src.a : cs == 1u ? dst.a : int(fix);
-			src.rgb = (((ca - cb) * alpha) >> 7) + cd;
-		}
-		src.rgb = (fl & F_COLCLAMP) != 0u ? clamp(src.rgb, 0, 255) : (src.rgb & 0xff);
-		if ((fl & F_FBA) != 0u) src.a |= 0x80;
-		if (!write_alpha) src.a = dst.a;
-
-		uint o, msk = fbmsk;
-		if (fb32) {
-			o = uint(src.r) | uint(src.g) << 8 | uint(src.b) << 16 | uint(src.a & 0xff) << 24;
-		} else {
-			o = uint(src.r >> 3) | uint(src.g >> 3) << 5 | uint(src.b >> 3) << 10 | ((src.a & 0x80) != 0 ? 0x8000u : 0u);
-			dst_raw &= 0xffffu;
-			msk = (msk >> 3) & 0x1fu | (msk >> 6) & 0x3e0u | (msk >> 9) & 0x7c00u | (msk >> 16) & 0x8000u;
-		}
-		store_old(fp, zfb ? load(fp) : dst_raw, (o & ~msk) | (dst_raw & msk));
 	}
+#else
+	if (alive && write_fb) store_old(fp, zfb ? load(fp) : dst_raw, frame_bits(src, dst_raw, fl, fb32, fpsm, blend, fix, fbmsk, write_alpha));
 	endInvocationInterlockARB();
+#endif
 }

@@ -93,6 +93,15 @@
 // store lands on the bits the depth store just set. One draws sprites and
 // a triangle under each SCANMSK value, the rest of the context the same:
 // 2 and 3 leave the even and the odd rows as they stand.
+// Ten draw flat triangle strips over one another, each adding its colour
+// to the frame, which the GPU GS draws with no interlock when the order of
+// the adds cannot show: wrapping, the same strips last first (every
+// sample layer must match the first order's), clamped at 255, alpha
+// written alike by every strip or by two values in turn, and a depth test
+// of pages apart from the frame. Four must keep the interlock: alpha
+// written by Gouraud strips, a PSMCT16 frame, dither on, and a depth test
+// of the frame's own pages. A count of the primitives drawn without it
+// checks each.
 // Needs a Vulkan device: without one
 // it says so on stderr and exits 0, which is a skip, not a pass.
 package main
@@ -195,6 +204,16 @@ CASES := [?]Case {
 	{"blend stack", blend_stack},
 	{"blend stack 16", blend_stack16},
 	{"zfb same bits", zfb_same_bits},
+	{"add wrap", add_wrap},
+	{"add wrap reversed", add_wrap_rev},
+	{"add clamp", add_clamp},
+	{"add alpha", add_alpha},
+	{"add alpha mixed", add_alpha_mixed},
+	{"add z", add_z},
+	{"add gouraud", add_gouraud},
+	{"add 16", add_16},
+	{"add dither", add_dither},
+	{"add z on frame", add_z_frame},
 	{"scanmsk", scanmsk},
 	{"own pixel", own_pixel},
 	{"own pixel t4hh", own_t4hh},
@@ -634,6 +653,119 @@ zfb_same_bits :: proc() {
 		z := 0x1357 + k * 0x2468
 		gs.gs_write(0x05, (8 * k) << 4 | ((4 * k) << 4) << 16 | z << 32) // XYZ2 (8k, 4k)
 		gs.gs_write(0x05, W << 4 | (H << 4) << 16 | z << 32) // XYZ2 (W, H)
+	}
+}
+
+// The add cases draw ADD_STRIPS flat triangle strips over one another,
+// each adding its colour to the frame (Cs * FIX / 128 + Cd, FIX 0x80), which
+// the GPU GS draws with no interlock while the draw state passes
+// Ctx.add_free (gs/draw.odin). Strip k reaches rows 7k to 7k + 100.
+@(private = "file")
+ADD_STRIPS :: 24
+
+@(private = "file")
+ADD_COLS :: 9 // vertex pairs a strip, 32 pixels apart
+
+@(private = "file")
+ADD_PRIMS :: ADD_STRIPS * (2 * ADD_COLS - 2)
+
+// Strips in order, or last first (rev); alpha 0x80, or 0x40 on every
+// other strip (mixed); IIP on with every vertex the same colour (iip).
+@(private = "file")
+add_strips :: proc(frame, zbuf, test: u64, rev := false, mixed := false, iip := false) {
+	picture(0, 4, W, 256, salt = 501)
+	setup(frame, zbuf, test, 0, 0)
+	gs.gs_write(0x42, 2 << 2 | 2 << 4 | 1 << 6 | 0x80 << 32) // ALPHA_1: Cs * FIX / 128 + Cd
+	for i in u64(0) ..< ADD_STRIPS {
+		k := rev ? ADD_STRIPS - 1 - i : i
+		a: u64 = mixed && k % 2 == 1 ? 0x40 : 0x80
+		gs.gs_write(0x00, 4 | (iip ? 1 << 3 : 0) | 1 << 6) // PRIM: TRISTRIP, IIP, ABE
+		gs.gs_write(0x01, a << 24 | (k + 1) * 0x1d3b57 & 0xffffff)
+		top := 7 * k
+		for j in u64(0) ..< ADD_COLS {
+			x := 32 * j
+			gs.gs_write(0x05, x << 4 | (top << 4) << 16 | 0x8000_0000 << 32)
+			gs.gs_write(0x05, x << 4 | ((top + 100) << 4) << 16 | 0x8000_0000 << 32)
+		}
+	}
+	gs.gs_write(0x42, 0) // ALPHA_1 back to Cs for the cases after
+}
+
+// FBMSK keeps alpha: COLCLAMP off, each channel wraps.
+@(private = "file")
+ADD_KEEP_A :: 4 << 16 | 0xff00_0000 << 32
+
+@(private = "file")
+add_wrap :: proc() {add_strips(ADD_KEEP_A, ZMSK, 0)}
+
+@(private = "file")
+add_wrap_rev :: proc() {add_strips(ADD_KEEP_A, ZMSK, 0, rev = true)}
+
+// COLCLAMP on: the sums clamp at 255.
+@(private = "file")
+add_clamp :: proc() {
+	gs.gs_write(0x46, 1) // COLCLAMP
+	add_strips(ADD_KEEP_A, ZMSK, 0)
+	gs.gs_write(0x46, 0)
+}
+
+// Alpha written, the same for every strip (one run), or two values (a new
+// pass at each change).
+@(private = "file")
+add_alpha :: proc() {add_strips(4 << 16, ZMSK, 0)}
+
+@(private = "file")
+add_alpha_mixed :: proc() {add_strips(4 << 16, ZMSK, 0, mixed = true)}
+
+// A GEQUAL test of a depth buffer apart from the frame, about half of its
+// words below the strips' depth.
+@(private = "file")
+add_z :: proc() {
+	picture(0x100 * 32, 4, W, H, PSMZ32, salt = 502)
+	add_strips(ADD_KEEP_A, 0x100 | ZMSK, ZTE_GEQ)
+}
+
+// Fallbacks, drawn in order: alpha written by a Gouraud strip, a PSMCT16
+// frame, dither on, and a GEQUAL test of depth on the frame's own pages.
+@(private = "file")
+add_gouraud :: proc() {add_strips(4 << 16, ZMSK, 0, iip = true)}
+
+@(private = "file")
+add_16 :: proc() {add_strips(4 << 16 | PSMCT16 << 24, ZMSK, 0)}
+
+@(private = "file")
+add_dither :: proc() {
+	gs.gs_write(0x45, 1) // DTHE
+	add_strips(ADD_KEEP_A, ZMSK, 0)
+	gs.gs_write(0x45, 0)
+}
+
+@(private = "file")
+add_z_frame :: proc() {add_strips(ADD_KEEP_A, ZMSK, ZTE_GEQ)}
+
+// Every sample layer the GPU GS leaves after add_wrap and after
+// add_wrap_rev, the same strips in the other order, must be the same bytes
+// (layer 0 also matches software in the rounds; the others only each other).
+@(private = "file")
+add_orders :: proc(scale: u32) {
+	layers :: proc(scale: u32, draw: proc()) -> []u32 {
+		draw()
+		out := make([]u32, int(scale * scale) * gs.VRAM_WORDS, context.temp_allocator)
+		for i in 0 ..< int(scale * scale) {gs.probe_hw_layer(u32(i), out[i * gs.VRAM_WORDS:][:gs.VRAM_WORDS])}
+		return out
+	}
+	if !slice.equal(layers(scale, add_wrap), layers(scale, add_wrap_rev)) {
+		fail("FAIL gs_hw scale %d, add wrap: the GPU's layers differ in reverse order", scale)
+	}
+}
+
+// An add case draws want primitives with no interlock.
+@(private = "file")
+add_count :: proc(scale: u32, name: string, draw: proc(), want: u64) {
+	n0 := gs.probe_hw_add()
+	draw()
+	if n := gs.probe_hw_add() - n0; n != want {
+		fail("FAIL gs_hw scale %d, %s: %d primitives drawn with no interlock, want %d", scale, name, n, want)
 	}
 }
 
@@ -1927,6 +2059,15 @@ child :: proc(scale: u32, gst: bool) -> ! {
 		fmt.eprintfln("FAIL gs_hw scale %d, clut same tex0: software draws differ from clut same tex0 ref", scale)
 		os.exit(1)
 	}
+	fwd, rev := -1, -1
+	for c, i in CASES {
+		if c.draw == add_wrap {fwd = i}
+		if c.draw == add_wrap_rev {rev = i}
+	}
+	if !slice.equal(want[0][fwd], want[0][rev]) {
+		fmt.eprintfln("FAIL gs_hw scale %d, add wrap: software draws differ in reverse order", scale)
+		os.exit(1)
+	}
 
 	if !gs.hw_init(nil, scale) {
 		fmt.eprintln("gs_hw: skip, no Vulkan device")
@@ -1969,6 +2110,17 @@ child :: proc(scale: u32, gst: bool) -> ! {
 	zpre_count(scale, "zpre z32", zpre_z32, ZPRE_PAIRS)
 	zpre_count(scale, "zpre rising", zpre_rising, 2 * ZPRE_PAIRS)
 	zpre_count(scale, "zpre never", zpre_never, 3 * ZPRE_PAIRS)
+	add_orders(scale)
+	add_count(scale, "add wrap", add_wrap, ADD_PRIMS)
+	add_count(scale, "add wrap reversed", add_wrap_rev, ADD_PRIMS)
+	add_count(scale, "add clamp", add_clamp, ADD_PRIMS)
+	add_count(scale, "add alpha", add_alpha, ADD_PRIMS)
+	add_count(scale, "add alpha mixed", add_alpha_mixed, ADD_PRIMS)
+	add_count(scale, "add z", add_z, ADD_PRIMS)
+	add_count(scale, "add gouraud", add_gouraud, 0)
+	add_count(scale, "add 16", add_16, 0)
+	add_count(scale, "add dither", add_dither, 0)
+	add_count(scale, "add z on frame", add_z_frame, 0)
 	own_vs_snap(scale, "own pixel", own_pixel)
 	own_vs_snap(scale, "own pixel t4hh", own_t4hh)
 	own_vs_snap(scale, "own pixel t8h", own_t8h)

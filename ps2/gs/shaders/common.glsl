@@ -154,6 +154,15 @@ void store_old(Pixel p, uint old, uint v) {
 #endif
 }
 
+// Word i becomes v if it holds old; returns what it held.
+uint swap_word(uint i, uint old, uint v) {
+#ifdef VRAM_DESCRIPTOR
+	return atomicCompSwap(vram_w[LB + i], old, v);
+#else
+	return atomicCompSwap(VR.w[LB + i], old, v);
+#endif
+}
+
 uint read_raw(uint psm, uint bp, uint bw, uint x, uint y) { return load(pixel(psm, bp, bw, x, y)); }
 
 void write_raw(uint psm, uint bp, uint bw, uint x, uint y, uint v) { store(pixel(psm, bp, bw, x, y), v); }

@@ -279,6 +279,9 @@ hw: struct {
 	descriptor_vram:     bool,
 	comp_layout:         vk.PipelineLayout,
 	prim, upload, copy:  vk.Pipeline,
+	prim_add:            vk.Pipeline, // prim without the interlock, for add runs (hw_draw)
+	add_run:             bool, // the open pass, or the next one, draws with prim_add
+	add_a:               u32, // the alpha the open pass's add run writes, or ADD_A_NONE
 	scan, clut, decode, fsr: vk.Pipeline,
 	clut_list:           vk.Pipeline,
 	fsr_on:              bool,
@@ -376,6 +379,7 @@ hw: struct {
 	own_draws:           u64,
 	snap_draws:          u64,
 	zpre_draws:          u64, // primitives drawn with ZPRE (tests/gs_hw)
+	add_draws:           u64, // primitives drawn in add runs (tests/gs_hw)
 	// Writes to local memory in command order: seq counts them and page_seq
 	// holds the last to write each page. A decoded texture is valid while no
 	// page of its span has been written since it was decoded.
@@ -584,11 +588,15 @@ hw_init :: proc(win: ^sdl.Window, scale: u32) -> bool {
 // one pays nothing for it on the GPU.
 hw_prim_create :: proc(pack: bool) {
 	if hw.prim != 0 {vk.DestroyPipeline(core.vkc.device, hw.prim, nil)}
+	if hw.prim_add != 0 {vk.DestroyPipeline(core.vkc.device, hw.prim_add, nil)}
 	on := b32(pack)
 	entry := vk.SpecializationMapEntry{constantID = 0, offset = 0, size = size_of(b32)}
 	spec := vk.SpecializationInfo{mapEntryCount = 1, pMapEntries = &entry, dataSize = size_of(b32), pData = &on}
 	frag := hw.descriptor_vram ? #load("shaders/prim_nvidia.frag.spv") : #load("shaders/prim.frag.spv")
 	hw.prim = core.vk_draw_pipeline(#load("shaders/prim.vert.spv"), frag, hw.draw_layout, spec = &spec)
+	// prim.frag UNORDERED: no interlock, for add runs (hw_draw).
+	add := hw.descriptor_vram ? #load("shaders/prim_add_nvidia.frag.spv") : #load("shaders/prim_add.frag.spv")
+	hw.prim_add = core.vk_draw_pipeline(#load("shaders/prim.vert.spv"), add, hw.draw_layout, spec = &spec)
 }
 
 // ------------------------------------------------------------- commands
@@ -705,7 +713,7 @@ hw_flush_draws :: proc() {
 			layerCount = 1,
 		}
 		vk.CmdBeginRendering(s.cmd, &info)
-		vk.CmdBindPipeline(s.cmd, .GRAPHICS, hw.prim)
+		vk.CmdBindPipeline(s.cmd, .GRAPHICS, hw.add_run ? hw.prim_add : hw.prim)
 		if hw.descriptor_vram {
 			vk.CmdBindDescriptorSets(s.cmd, .GRAPHICS, hw.draw_layout, 0, 1, &hw.draw_set, 0, nil)
 		}
@@ -900,7 +908,12 @@ hw_split :: proc() {
 	hw.pw_live = false
 	hw.z_low, hw.z_w32 = {}, {}
 	hw.fb_marked, hw.tex_ok, hw.own_ok = false, false, false
+	hw.add_a = ADD_A_NONE
 }
+
+// No alpha written yet in the open pass (hw.add_a).
+@(private)
+ADD_A_NONE :: max(u32)
 
 // Record a dispatch after the open pass: an op behind a barrier only if it
 // must wait (hw_op_waits), anything else (op nil) always.
@@ -1324,6 +1337,11 @@ probe_hw_own :: proc() -> (own, snap: u64) {
 probe_hw_zpre :: proc() -> u64 {
 	gst_join(.Probe)
 	return hw.zpre_draws
+}
+// Test hook for tests/gs_hw: primitives drawn in add runs so far.
+probe_hw_add :: proc() -> u64 {
+	gst_join(.Probe)
+	return hw.add_draws
 }
 probe_hw_own_off :: proc(off: bool) {
 	gst_join(.Probe)
@@ -2534,6 +2552,40 @@ hw_draw :: proc(c: ^Ctx, kind: u64) {
 	if !hw.fb_marked && (pages_alias(hw.fb_pages, hw.fb_key) || pages_alias(hw.z_pages, hw.z_key) || pages_hit(&hw.tex_read, hw.fb_pages) || pages_hit(&hw.tex_read, hw.z_pages)) {
 		hw_split()
 	}
+	// An add run: primitives whose frame writes commute (Ctx.add_free) and
+	// that do not read their own pixel (OWN) draw with hw.prim_add, which
+	// has no interlock. A run changes at a split, so its passes hold only
+	// its primitives and a barrier stands on either side: every other
+	// primitive's writes reach memory before the run's first fragment and
+	// after its last.
+	//
+	// A Z test that reads Z reads words nothing in the run writes (add_free:
+	// no Z write), so it sees the same words in any order while the run's
+	// frame writes miss them: this state's frame pages miss its Z pages,
+	// and across states of one pass, frame pages marked so far (z_low)
+	// miss its Z pages and Z pages read so far (z_read) miss its frame
+	// pages; a hit ends the pass. Checked once per state (!fb_marked): the
+	// sets then gain only this state's own pages.
+	add := c.add_free && hw.state.flags & OWN_FLAG == 0 && !(c.z_read && spans_meet(hw.fb_pages, hw.zr_pages))
+	if add != hw.add_run {
+		hw_split()
+		hw.add_run = add
+	}
+	if add && !hw.fb_marked && (pages_hit(&hw.z_read, hw.fb_pages) || c.z_read && pages_hit(&hw.z_low, hw.zr_pages)) {hw_split()}
+	// Alpha written (Ctx.add_alpha) comes from one vertex: the last one of
+	// a flat primitive (a point's only one). The shader rounds the
+	// interpolated colour with a 1/256 bias, far above f32 error, so an
+	// equal vertex alpha gives an equal written alpha. A primitive whose
+	// alpha differs from the run's starts a new pass.
+	if add && c.add_alpha {
+		v := &queue[kind == 0 ? 0 : kind <= 2 || kind == 6 ? 1 : 2]
+		a := u32(v.c[3]) | (c.fba ? 0x80 : 0)
+		if a != hw.add_a {
+			if hw.add_a != ADD_A_NONE {hw_split()}
+			hw.add_a = a
+		}
+	}
+	if add {hw.add_draws += 1}
 	// Only a level read straight from local memory can miss a write queued in
 	// the open pass. A decoded texture reads hw.dec, which only the decode
 	// dispatch writes, after ending the pass; a snapped one reads hw.snap,

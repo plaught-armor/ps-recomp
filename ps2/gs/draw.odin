@@ -89,6 +89,12 @@ Ctx :: struct {
 	// that always fails (NEVER) with a fail mode keeping Z (KEEP, FB_ONLY,
 	// RGB_ONLY). Page and hazard bookkeeping read this, never ZMSK alone.
 	z_write:                 bool,
+	// Whether the primitive's frame writes commute, so its fragments may
+	// land in any order (gpu.odin hw_draw, add runs): see decode_ctx.
+	add_free:                bool,
+	// Whether an add_free primitive writes frame alpha: then every
+	// primitive of its run must write the same alpha (hw_draw).
+	add_alpha:               bool,
 	frow, zrow:              Row,
 	px:                      Pixel_Proc, // pixel or a fast proc (px_pick)
 	row:                     Tri_Row_Proc, // tri_row or a fast one (px_pick)
@@ -260,6 +266,30 @@ decode_ctx :: proc(prim: u64) -> (c: Ctx) #no_bounds_check {
 	c.dst_read = c.date || c.fbmsk != 0 || (c.abe && blend_dst) || (c.ate && c.afail == 3)
 	c.z_read = c.zte && c.ztst >= 2
 	c.z_write = c.zte && !c.zmsk && !(c.ate && c.atst == 0 && c.afail != 2)
+	// Each written colour channel becomes Cd + t, t = ((A - B) * C) >> 7
+	// read from no destination value (D = Cd; A, B not Cd; C not Ad; ABE
+	// without PABE, which would write Cs for some fragments). Without
+	// COLCLAMP, (Cd + t) & 0xff is addition mod 256, which commutes for any
+	// t. With it, min(min(Cd + t1, 255) + t2, 255) = min(Cd + t1 + t2, 255)
+	// holds for t >= 0: B zero (A and C are never negative), or B = A (t = 0).
+	// No colour bit may be masked: a part-masked channel keeps old bits
+	// under new ones, which does not commute. Alpha is not blended: it
+	// stays (a 24-bit frame, or FBMSK masking all of it), or each fragment
+	// writes As (| 0x80 under FBA) through any alpha mask. That alpha is
+	// one value for the whole primitive when it comes from one vertex: flat
+	// shading (IIP off: the last vertex's colour, hw_draw) and no texture
+	// alpha (TME off, or TCC off: As = Af for every TFX). Fog changes only
+	// RGB. Equal written alpha leaves the same word in any order; hw_draw
+	// ends a run at a primitive whose alpha differs from the run's. Nothing
+	// else reads or writes the pixel by order: no Z write (a Z test that
+	// reads Z sees words no run primitive writes: hw_draw keeps the run's
+	// frame pages off them), no DATE, no RGB_ONLY alpha fail, no dither
+	// (DTHE: not drawn by any path yet, so this keeps the rule exact once
+	// it is).
+	alpha_kept := c.fpsm == PSMCT24 || c.fbmsk >> 24 == 0xff
+	alpha_one := !c.iip && !(c.tme && r[0x06 + n] & (1 << 34) != 0)
+	c.add_free = c.abe && !c.pabe && c.d == 1 && c.a != 1 && c.b != 1 && c.c != 1 && (!c.colclamp || c.b >= 2 || c.a == c.b) && (c.fpsm == PSMCT24 || c.fpsm == PSMCT32) && c.fbmsk & 0xff_ffff == 0 && (alpha_kept || alpha_one) && !c.z_write && !c.date && !(c.ate && c.afail == 3) && r[0x45] & 1 == 0
+	c.add_alpha = !alpha_kept
 	c.frow, c.zrow = row_init(c.fpsm), row_init(c.zpsm)
 
 	if c.tme {
