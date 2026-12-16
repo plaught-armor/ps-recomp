@@ -89,6 +89,7 @@ random_state :: proc(init: ^vu.Vu, mem: []u32) {
 	init.status = rand.uint32() & 0xfcf
 	// As a microprogram starts: every older flag the newest.
 	init.old_mac, init.old_status, init.old_clip = init.mac, init.status, init.clip
+	init.mac_lazy = 0 // and none left to make (vu.vu_flags_seed settles them)
 	for &w in mem {w = rnd()}
 }
 
@@ -99,10 +100,18 @@ drain :: proc(v: ^vu.Vu, pc: u32) {
 	if pc & END_BIT != 0 {vu.vu_drain(v)}
 }
 
+// The compared runs that ended with flags left to make (vu.Vu.mac_lazy).
+@(private = "file")
+lazy_ends: int
+
 // Whether got and want hold the same registers, but for the pc.
 @(private = "file")
 same_regs :: proc(got, want: ^vu.Vu, status: u32) -> bool {
-	same := got.vi == want.vi && got.acc.u == want.acc.u
+	// A reader, as the runtime's: lazy flags (vu.vu_settle) settle first.
+	if got.mac_lazy != 0 {lazy_ends += 1}
+	vu.vu_settle(got)
+	vu.vu_settle(want)
+	same :=got.vi == want.vi && got.acc.u == want.acc.u
 	for r in 0 ..< 32 {same &&= got.vf[r].u == want.vf[r].u}
 	same &&= transmute(u32)got.q == transmute(u32)want.q && transmute(u32)got.p == transmute(u32)want.p
 	// A due cycle is state only while its value is pending, and counts
@@ -398,7 +407,7 @@ main :: proc() {
 	dispatch_fails += test_miss_capture(progs[:], arch)
 	dispatch_fails += test_park(arch)
 	dispatch_fails += test_xtop(arch)
-	fmt.printfln("vu_native %v: %d cases x %d trials, %d failing, %d failing dispatched, MAC changed in %d, VU0 I or D set in %d, VU1 in %d", arch, cases, TRIALS, fails, dispatch_fails, flagged, status_set, vu1_set)
+	fmt.printfln("vu_native %v: %d cases x %d trials, %d failing, %d failing dispatched, MAC changed in %d, VU0 I or D set in %d, VU1 in %d, %d ended with flags left to make", arch, cases, TRIALS, fails, dispatch_fails, flagged, status_set, vu1_set, lazy_ends)
 	// A VU0 case whose divisors never set I or D would not test the merge.
 	if status_set < TRIALS * 3 {fmt.eprintfln("FAIL vu_native: VU0 I or D set in only %d trials", status_set); os.exit(1)}
 	if vu1_set < TRIALS * 3 {fmt.eprintfln("FAIL vu_native: VU1 I or D set in only %d trials", vu1_set); os.exit(1)}
@@ -711,6 +720,7 @@ test_park :: proc(arch: native.Arch) -> (fails: int) {
 		v.vih = {}
 		v.mac, v.clip, v.status = 0xffff, 0, 0
 		v.old_mac, v.old_status, v.old_clip = v.mac, v.status, v.clip
+		v.mac_lazy = 0
 	}
 	load :: proc(v: ^vu.Vu, words: []u32) {
 		for &b in v.micro {b = 0}

@@ -85,6 +85,14 @@ Vu :: struct {
 	fbrst:  u32,
 	tpc:    u32,
 	cmsar:  u32,
+	// VU1's MAC as compiled code may leave it (recomp/vu Pair.lazy): an
+	// upper op whose flags only the end of the program sees stores its
+	// clamped result in mac_raw and puts its dest in bits 0-3 of
+	// mac_lazy, with VU_LAZY_ON, and VU_LAZY_STATUS when it sets status Z
+	// and S too. vu_settle makes mac (and those bits) from them before
+	// any read; mac_lazy 0: mac and status are as written.
+	mac_lazy: u32,
+	mac_raw:  Vf,
 	// Set at init to the vu*_mem and vu*_micro globals, saved apart.
 	mem:    []u8 `snap:"keep"`,
 	micro:  []u8 `snap:"keep"`,
@@ -566,6 +574,7 @@ VU0_WINDOW :: 0x400
 // The quadword of window slot n & 0x3f, loaded by the op at pc (vu_op's).
 vu0_window_load :: proc(n: u16, pc: u32) -> (q: [4]u32) {
 	s := n & 0x3f
+	if s == 48 || s == 49 {vu_settle(&vu1)}
 	switch s {
 	case 0 ..< 32: q = vu1.vf[s].u
 	case 32 ..< 48: q.x = u32(vu1.vi[s - 32])
@@ -806,6 +815,33 @@ vu_register_native :: proc(unit: int, ranges: []Vu_Range, native: Vu_Native, kep
 // (vu_status_kept).
 VU_STATUS_ALL :: 0xfff
 VU_STATUS_LOW :: 0x00f
+
+// The bits of Vu.mac_lazy past the dest: a MAC is left to make, and status
+// Z and S with it (recomp/vu LAZY_ON and LAZY_STATUS).
+VU_LAZY_STATUS :: 0x10
+VU_LAZY_ON :: 0x100
+
+// Makes the MAC compiled code left in v.mac_raw (Vu.mac_lazy), as
+// vu_put_flags makes it from a clamped result, and status Z and S from it
+// when VU_LAZY_STATUS is set, without the sticky copies: compiled code
+// sets them so only when it keeps no sticky bit (STATUS_LOW in
+// recomp/vu). Every reader of VU1's mac and status runs it first.
+vu_settle :: proc "contextless" (v: ^Vu) #no_bounds_check {
+	lazy := v.mac_lazy
+	if lazy == 0 {return}
+	v.mac_lazy = 0
+	dest := lazy & 15
+	mac: u32 = 0
+	for k in 0 ..< 4 {
+		u := v.mac_raw.u[k]
+		bit := u32(8) >> u32(k)
+		mac |= u32(u << 1 == 0) * bit | (u >> 31) * (bit << 4)
+	}
+	v.mac = mac & (dest | dest << 4)
+	if lazy & VU_LAZY_STATUS == 0 {return}
+	st := u32(v.mac & 0x0f != 0) | u32(v.mac & 0xf0 != 0) << 1
+	v.status = (v.status &~ 0xf) | st
+}
 
 // The status bits the program of ranges reads, not under an I bit: FSAND's
 // (lower 0x16) immediate, every bit for FSEQ and FSOR (0x14, 0x17), which
@@ -1185,6 +1221,7 @@ vu_interp :: #force_inline proc(v: ^Vu, pairs: []Vu_Pair_Info, pc: u32, stop: []
 // newest.
 @(private)
 vu_flags_seed :: proc "contextless" (v: ^Vu) {
+	vu_settle(v)
 	v.old_mac = v.mac
 	v.old_status = v.status
 	v.old_clip = v.clip
@@ -1429,6 +1466,7 @@ vu_compare :: proc(v: ^Vu, mem, mem0, mem1: []u8, programs: []^Vu_Program, entry
 	stale := stale_of^
 	stale_of^ = 0
 	exec(addr, true)
+	vu_settle(v)
 	status := VU_STATUS_ALL &~ stale_of^
 	stale_of^ = stale
 	vu1_kick_mute = false
@@ -1485,14 +1523,16 @@ vu0_pair :: proc(uw, lw, pc: u32) {
 vu0_wait :: proc(s: u32) {vu_wait(&vu0, s)}
 vu1_upper :: proc(uw: u32) {
 	when cpu.FALLBACK_COUNT {cpu.fallback_vu1_upper[cpu.cop2_key(uw)] += 1}
+	vu_settle(&vu1) // the interpreter's op reads and writes mac and status
 	vu_op(&vu1, uw)
 }
 vu1_lower :: proc(lw, pc: u32) {
 	when cpu.FALLBACK_COUNT {cpu.fallback_vu1_lower[lw >> 25 == 0x40 ? 128 + cpu.cop2_key(lw) : lw >> 25] += 1}
-	vu_lower(&vu1, lw, pc)
+	vu_lower(&vu1, lw, pc) // no settle: a lower op reads the older flags only, and writes no MAC or status Z or S
 }
 vu1_pair :: proc(uw, lw, pc: u32) {
 	when cpu.FALLBACK_COUNT {cpu.fallback_vu1_pair += 1}
+	vu_settle(&vu1)
 	vu_before(&vu1, uw, lw)
 	pre := [3]u32{vu1.mac, vu1.status, vu1.clip}
 	vu_resolve(&vu1)
@@ -1500,6 +1540,8 @@ vu1_pair :: proc(uw, lw, pc: u32) {
 	vu_flags_shift(&vu1, pre)
 }
 // s stall cycles before a pair, for compiled code: as vu_before stalls.
+// No settle: a MAC left to make is seen only at the end (Pair.lazy), so
+// the copies of it the shifts make are never read.
 vu1_wait :: proc(s: u32) {vu_wait(&vu1, s)}
 
 // The branch VI delay (PCSX2 microVU's analyzeBranchVI): when the pair

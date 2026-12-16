@@ -27,6 +27,8 @@ vu1_random :: proc(rnd: proc() -> u32) -> ps2_vu.Vu {
 
 // Whether a and b hold the VU1 registers a VU0 window store can write.
 vu1_same :: proc(a, b: ^ps2_vu.Vu) -> bool {
+	ps2_vu.vu_settle(a) // a reader, as the runtime's: lazy flags settle first
+	ps2_vu.vu_settle(b)
 	for k in 0 ..< 32 {if a.vf[k].u != b.vf[k].u {return false}}
 	return a.vi == b.vi && a.r == b.r && transmute(u32)a.i == transmute(u32)b.i && transmute(u32)a.q == transmute(u32)b.q &&
 		transmute(u32)a.p == transmute(u32)b.p && a.status == b.status && a.mac == b.mac && a.clip == b.clip && a.tpc == b.tpc

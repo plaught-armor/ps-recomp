@@ -62,10 +62,12 @@ import vu "vu"
 #assert(offset_of(vu.Vu, vih) - offset_of(vu.Vu, vf) == 648)
 #assert(offset_of(vu.Vu, cycle) - offset_of(vu.Vu, vf) == 664)
 #assert(offset_of(vu.Vu, kick) - offset_of(vu.Vu, vf) == 668)
+#assert(offset_of(vu.Vu, mac_lazy) - offset_of(vu.Vu, vf) == 684)
+#assert(offset_of(vu.Vu, mac_raw) - offset_of(vu.Vu, vf) == 688)
 // Only x86-64's code batches loops; on wasm32 the slices before it are
 // smaller.
 when ODIN_ARCH == .amd64 {
-	#assert(offset_of(vu.Vu, wide) - offset_of(vu.Vu, vf) == 720 && offset_of(vu.Vu, wide) % 16 == 0)
+	#assert(offset_of(vu.Vu, wide) - offset_of(vu.Vu, vf) == 736 && offset_of(vu.Vu, wide) % 16 == 0)
 }
 #assert(vu.VU_WIDE_SIZE >= 1792)
 

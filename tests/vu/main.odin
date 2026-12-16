@@ -2379,13 +2379,14 @@ wide_batch_loop :: proc(branch: u32, base: u16) {
 			vu.vu1.vf[2].f = {-1, -2, -3, -4}
 			vu.vu1.vi = {}
 			vu.vu1.vi[1], vu.vu1.vi[2], vu.vu1.vi[3], vu.vu1.vi[6] = s.count + base, s.load, s.store, base
-			vu.vu1.mac, vu.vu1.status = 0, 0
+			vu.vu1.mac, vu.vu1.status, vu.vu1.mac_lazy = 0, 0, 0
 			tally := (^[2]u32)(&vu.vu1.wide[vu.VU_WIDE_RUN])
 			tally^ = {}
 			vu.vu1_start(0)
 			// Eight laps or more, stored far from the loads: a batch commits.
 			if how == 2 && x64 && host >= .AVX2 && s.count >= 8 && s.store == 0x200 && tally[1] == 0 {fail("wide batch %x %v (native %v): batches tried and committed %v", branch, s, host, tally^)}
 			got[how].vf, got[how].vi = vu.vu1.vf, vu.vu1.vi
+			vu.vu_settle(&vu.vu1)
 			got[how].mac, got[how].status = vu.vu1.mac, vu.vu1.status
 			copy(got[how].mem[:], vu.vu1_mem[:])
 		}
@@ -2397,6 +2398,63 @@ wide_batch_loop :: proc(branch: u32, base: u16) {
 			for b, k in g.mem {if b != want.mem[k] {fail("wide batch %v (native %v): data byte %x %x, want %x", s, isas[how - 1], k, b, want.mem[k])}}
 		}
 	}
+}
+
+// A VU1 upper op whose flags only the E-bit end sees leaves them to
+// vu.vu_settle (recomp/vu Pair.lazy). Each reader of VU1's MAC and status
+// settles first: the window loads, the interpreter's upper op and pair
+// that compiled code calls, and the next program's seed of the older
+// flags. Each check fails without its reader's settle.
+@(private = "file")
+lazy_flags :: proc() {
+	add :: proc(dest, fd, fs, ft: u32) -> u32 {return dest << 21 | ft << 16 | fs << 11 | fd << 6 | 0x28}
+	// At 0: ADD.xyw vf2, vf1, vf1, then the E bit. At 0x100: FMAND vi5, vi6,
+	// which reads MAC from before the program: the end's, seeded.
+	prog := [?]u32{KICK_NOP, add(0xd, 2, 1, 1), KICK_NOP, KICK_E, KICK_NOP, KICK_UNOP}
+	code := make([]u32, 64 + 6, context.temp_allocator)
+	for k := 0; k < len(code); k += 2 {code[k], code[k + 1] = KICK_NOP, KICK_UNOP}
+	copy(code, prog[:])
+	code[64], code[67] = 0x1a << 25 | 5 << 16 | 6 << 11, KICK_E
+	start :: proc() {
+		vu.vu1.vf[1].f = {1, 0, 3, 0}
+		vu.vu1.vf[1].u.w = 0x80000000 // -0: zero and sign
+		vu.vu1.mac, vu.vu1.status, vu.vu1.vi[6] = 0, 0, 0xffff
+		vu.vu1_start(0)
+	}
+	// The interpreter's flags, before the native code is registered.
+	mpg(&vu.vifs[1], code)
+	start()
+	if vu.vu1.mac_lazy != 0 {fail("lazy flags: the interpreter left mac_lazy %x", vu.vu1.mac_lazy)}
+	mac, status := vu.vu1.mac, vu.vu1.status & vu.VU_STATUS_LOW
+	if mac != 0x15 || status != 3 {fail("lazy flags: interpreter MAC %02x status %x, want 15 3", mac, status)}
+	a := r5900.native_asm(native.Arch(core.NATIVE_ARCH))
+	when ODIN_ARCH == .amd64 {a.isa = isa.host()}
+	off := u32(rvu.native_program(&a, prog[:], nil, []u32{0}, .VU1, vu.VU_STATUS_LOW))
+	ranges := make([]native.Blob_Range, 1, context.temp_allocator)
+	ranges[0] = {0, prog[:]}
+	spans := []native.Blob_Span{{.Vu1, 0, off, ranges}}
+	blob, err := core.native_load(native.make_blob(&a, nil, {}, spans), ps2.native_imports())
+	if err != "" {fail("lazy flags: native_load: %s", err)}
+	vu.vu_register_native(1, {{0, prog[:]}}, cast(vu.Vu_Native)rawptr(blob.base + uintptr(blob.spans[0].off)), vu.VU_STATUS_LOW)
+	mpg(&vu.vifs[1], code)
+	lazy := proc(what: string) {
+		start()
+		if vu.vu1.mac_lazy == 0 {fail("lazy flags (%s): the compiled ADD set MAC %02x, want it left to make", what, vu.vu1.mac)}
+	}
+	lazy("window")
+	if q := vu.vu0_window_load(49, vu.VU_PC_MACRO); q.x != mac {fail("lazy flags: window MAC %02x, want %02x", q.x, mac)}
+	if q := vu.vu0_window_load(48, vu.VU_PC_MACRO); q.x & vu.VU_STATUS_LOW != status {fail("lazy flags: window status %x, want %x", q.x, status)}
+	// ADD.xyzw vf3, vf0, vf0 in the interpreter: MAC 0e, which a settle
+	// after it would overwrite.
+	lazy("upper")
+	vu.vu1_upper(add(0xf, 3, 0, 0))
+	if q := vu.vu0_window_load(49, vu.VU_PC_MACRO); q.x != 0x0e {fail("lazy flags: MAC %02x after the interpreter's upper op, want 0e", q.x)}
+	lazy("pair")
+	vu.vu1_pair(add(0xf, 3, 0, 0), KICK_NOP, 0)
+	if q := vu.vu0_window_load(49, vu.VU_PC_MACRO); q.x != 0x0e {fail("lazy flags: MAC %02x after the interpreter's pair, want 0e", q.x)}
+	lazy("seed")
+	vu.vu1_start(0x100)
+	if vu.vu1.vi[5] != u16(mac) {fail("lazy flags: FMAND in the next program read %02x, want %02x", vu.vu1.vi[5], mac)}
 }
 
 // VIF1's TOPS is 10 bits. An MSCAL copies TOPS to TOP, which XTOP reads,
@@ -2719,6 +2777,7 @@ main :: proc() {
 	window()
 	kick_latch()
 	wide_batch()
+	lazy_flags()
 	branch_delay()
 	park()
 	gif_bulk()

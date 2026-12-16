@@ -120,6 +120,13 @@ PEND_Q, PEND_FLAGS, PEND_P :: 1, 2, 4
 VU_VIH :: 648
 @(private = "file")
 VU_CYCLE, VU_KICK :: 664, 668
+// A lazy flag writer's (Pair.lazy) Vu.mac_lazy and Vu.mac_raw, and the bits
+// of mac_lazy past its dest, as the runtime's VU_LAZY_ON and VU_LAZY_STATUS:
+// vu.vu_settle makes MAC, and status when LAZY_STATUS, from them.
+@(private = "file")
+VU_MAC_LAZY, VU_MAC_RAW :: 684, 688
+@(private = "file")
+LAZY_ON, LAZY_STATUS :: 0x100, 0x10
 
 // A batch's area (wide_emit), vu.Vu wide, at VU_WIDE from vf as
 // ps2/native.odin asserts: the remapped fields at 32 n, both lanes' copies
@@ -130,7 +137,7 @@ VU_CYCLE, VU_KICK :: 664, 668
 // and W_FL + 4; the batches tried and committed, 32 bits each, at W_RUN
 // and W_RUN + 4, which live on between batches. W_END: the area's size.
 @(private = "file")
-VU_WIDE :: 720
+VU_WIDE :: 736
 @(private = "file")
 W_SH, W_I, W_Q, W_CK, W_FL, W_RUN, W_END :: 1120, 1184, 1200, 1712, 1776, 1784, 1792
 // The stores of an iteration a batch can queue, and its load bases.
@@ -516,6 +523,13 @@ delayed_branches, fixed_branches: int
 // left out as dead (Track.same).
 @(private = "file")
 shift_copies, shift_elided: int
+// The program native_program emits has a lazy flag writer (Pair.lazy):
+// each other flag writer clears Vu.mac_lazy, so that only an E-bit end
+// leaves it set. And the flag writers it has emitted, and those lazy.
+@(private = "file")
+lazy_flags: bool
+@(private = "file")
+flag_writers, lazy_writers: int
 
 // What compiled code knows of the VU state past the code emitted so far,
 // on the one path that reaches it: native_program starts it over at each
@@ -1052,7 +1066,7 @@ native_macro :: proc(a: ^native.Asm, w: u32) -> bool {
 // vu.odin's Known.lanes: an operand read only from those lanes skips its
 // clamp, and the lanes op writes are updated.
 @(private = "file")
-op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, pc: u32 = PC_MACRO, macro := false) -> bool {
+op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, pc: u32 = PC_MACRO, macro := false, lazy := false) -> bool {
 	Kind :: enum u8 {Add, Sub, Mul, Madd, Msub, Max, Mini, Opmul, Opmsub, Move, Mr32, Nop, Itof, Ftoi, Abs}
 	Src :: enum u8 {Vec, Bc, Q, I}
 	dest, ft, fs, fd, bc := (w >> 21) & 15, (w >> 16) & 31, (w >> 11) & 31, (w >> 6) & 31, w & 3
@@ -1377,7 +1391,14 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 		native.br_zero(a, .C, far, nonzero = true)
 		native.bind(a, done)
 	}
-	if flags != .None {
+	// Lazy (Pair.lazy), not in a batch, which commits MAC whole: the value
+	// MAC comes from, and what vu.vu_settle needs to make the flags.
+	lazy := lazy && flags != .None && !a.wm.vex
+	if lazy {
+		native.vec_store(a, VU_MAC_RAW, .V0, vf)
+		native.mov_imm(a, .C, dest | LAZY_ON | (flags == .Mac_Status_Low ? LAZY_STATUS : 0))
+		native.imp_store(a, vf, .C, VU_MAC_LAZY)
+	} else if flags != .None {
 		// MAC: zero lanes in bits 0-3, signs in 4-7, of the dest lanes
 		native.vec_load(a, .V1, VU_ABS, K)
 		native.vec_op(a, .And, .V1, .V0)
@@ -1402,7 +1423,7 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 		put(a, 16 * fd, vf, dest)
 		wrote(known, fd, dest, true)
 	}
-	if flags == .None {return true}
+	if flags == .None || lazy {return true}
 	if a.wm.ymm {
 		wide_flags(a, u, flags)
 		return true
@@ -1411,6 +1432,10 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 	native.alu_imm(a, .Shl, .C, 4)
 	native.alu(a, .Or, .C, .B)
 	native.imp_store(a, IMPORTS[u][.Vf], .C, VU_MAC)
+	if lazy_flags && !a.wm.vex {
+		native.mov_imm(a, .C, 0)
+		native.imp_store(a, vf, .C, VU_MAC_LAZY)
+	}
 	if flags == .Mac {return true}
 	// status: Z and S in bits 0-1, sticky in 6-7 (not with .Mac_Status_Low)
 	native.set_cond_imm(a, .Ne, .A, 0)
@@ -1958,7 +1983,7 @@ micro_upper :: proc(a: ^native.Asm, u: Unit, p: Pair, slow: ^map[string]int, t: 
 	fn := p.uw & 63
 	inline := fn < 0x30 || (fn >= 0x3c && ((p.uw >> 4) & 0x7c) | (p.uw & 3) < 0x30)
 	if upper_reads_q(p.uw) {land_pending(a, u, true)}
-	if inline && op(a, u, p.uw, flags, lanes(t)) {return}
+	if inline && op(a, u, p.uw, flags, lanes(t), lazy = p.lazy) {return}
 	forget(t)
 	if a.wm.vex {a.wide_fail = true} // a batch calls no interpreter
 	if fn & 0x3c != 0x3c {
@@ -2841,6 +2866,10 @@ wide_emit :: proc(a: ^native.Asm, u: Unit, pl: Wide_Plan, pairs: []Pair, head: n
 		native.imp_store(a, vf, .A, VU_STATUS)
 		native.imp_load(a, .A, vf, VU_WIDE + W_FL + 4)
 		native.imp_store(a, vf, .A, VU_MAC)
+		if lazy_flags {
+			native.mov_imm(a, .A, 0)
+			native.imp_store(a, vf, .A, VU_MAC_LAZY)
+		}
 	}
 	for lane in u32(0) ..< 2 {
 		for s, j in pl.stores {
@@ -2888,10 +2917,16 @@ native_program :: proc(a: ^native.Asm, words: []u32, ext: []bool, entries: []u32
 	cycle_pend = 0
 	pairs, target := analyze(words, ext, entries, u, status)
 	has_q, has_p = false, false
+	lazy_flags = false
+	defer lazy_flags = false
 	for p, i in pairs {
 		if ext != nil && !ext[i] {continue}
 		has_q ||= q_issue(p) != 0
 		has_p ||= p_issue(p) != 0
+		if p.flags == .None || .Mac not_in p.kills {continue}
+		flag_writers += 1
+		lazy_writers += int(p.lazy)
+		lazy_flags ||= p.lazy
 	}
 	counted = (u == .VU1 && kick_timed) || has_q || has_p
 	delayed, _ := delay_pairs(pairs, ext)
@@ -3161,6 +3196,7 @@ native_programs :: proc(a: ^native.Asm, img: mips.Image, capture: string, u: Uni
 	carry_stubs = 0
 	delayed_branches, fixed_branches = 0, 0
 	shift_copies, shift_elided = 0, 0
+	flag_writers, lazy_writers = 0, 0
 	wide_refused, wide_batched, wide_checks, wide_check_bytes = {}, 0, 0, 0
 	status := status_all ? STATUS_ALL : status_kept(reads_status(progs[:], u))
 	timed := 0
@@ -3188,5 +3224,6 @@ native_programs :: proc(a: ^native.Asm, img: mips.Image, capture: string, u: Uni
 	}
 	fmt.eprintfln("vu%d: %d delayed branches, %d of them fixed at compile time", int(u), delayed_branches, fixed_branches)
 	fmt.eprintfln("vu%d: %d flag shift copies, %d of them dead and left out", int(u), shift_copies, shift_elided)
+	if u == .VU1 {fmt.eprintfln("vu1: %d of %d flag writers lazy, status kept %x", lazy_writers, flag_writers, status)}
 	return true
 }

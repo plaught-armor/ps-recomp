@@ -49,8 +49,10 @@ Pair :: struct {
 	reads:      [Flag]u8, // the depths of each flag the pair reads (Depths)
 	kills:      bit_set[Flag], // the flags the pair sets whole
 	out:        [Flag]u8, // the depths of each flag after the pair that can be seen
+	out_read:   [Flag]u8, // the part of out a flag read or a leave sees, without the E-bit end's demand
 	flags:      Flags, // the flags its upper op computes (analyze)
-	waits:      Waits, // the Q and P waits the pair can start with, when not run as a delay slot (demand_waits)
+	lazy:       bool, // only an E-bit end sees its flags: it keeps the raw value and the runtime settles them (analyze)
+	waits:     Waits, // the Q and P waits the pair can start with, when not run as a delay slot (demand_waits)
 	stall:      bool, // the pair can stall before it runs (stall_waits)
 	lap:        Lap, // the branch's part in a loop that waits for the EE (wait_loops)
 	head:       u32, // that loop's first pair, as a pc
@@ -399,56 +401,82 @@ classify :: proc(lw, uw: u32) -> Pair {
 // (reads_status): unless only its low bits are kept (analyze), no upper op
 // sets it whole, as its sticky bits keep every earlier write, so a demand
 // on it reaches every upper op before.
+// The demand is kept as two parts that make it up: the E bits' (Pair.out
+// less Pair.out_read), which only the end of the program sees, and the
+// rest (out_read), from reads, leaves for the interpreter or the
+// dispatcher, and parks.
 @(private)
 demand_flags :: proc(pairs: []Pair, ext: []bool, target: []bool, mask: u32, status: bool) {
 	n := len(pairs)
-	din := make([][Flag]u8, n, context.temp_allocator)
+	din := make([][Flag]u8, n, context.temp_allocator) // read part
+	dend := make([][Flag]u8, n, context.temp_allocator) // E bits' part
 	ALL :: [Flag]u8{.Mac = DEPTH_ALL, .Status = DEPTH_ALL, .Clip = DEPTH_ALL}
-	at :: proc(din: [][Flag]u8, ext: []bool, pc: int) -> [Flag]u8 {
+	NONE :: [Flag]u8{}
+	at :: proc(din: [][Flag]u8, ext: []bool, pc: int, past: [Flag]u8) -> [Flag]u8 {
 		i := pc / 8
-		return i >= len(din) || (ext != nil && !ext[i]) ? ALL : din[i]
+		return i >= len(din) || (ext != nil && !ext[i]) ? past : din[i]
+	}
+	// The demand before pair p from the demand after it, out; reads: p's
+	// own reads count.
+	before :: proc(p: Pair, out: [Flag]u8, reads: bool) -> (inn: [Flag]u8) {
+		for f in Flag {
+			inn[f] = (reads ? p.reads[f] : 0) | out[f] >> 1 | (f in p.kills ? 0 : out[f] & DEPTH_NOW)
+			// A stall's cycles each shift as the pair does, with no flag
+			// set: up to three of them reach every depth.
+			if p.stall {
+				d := inn[f]
+				for _ in 0 ..< 3 {
+					d = d >> 1 | d & DEPTH_NOW
+					inn[f] |= d
+				}
+			}
+		}
+		return inn
 	}
 	for changed := true; changed; {
 		changed = false
 		for i := n - 1; i >= 0; i -= 1 {
 			p := &pairs[i]
-			out := at(din, ext, (i + 1) * 8)
+			out := at(din, ext, (i + 1) * 8, ALL)
+			end := at(dend, ext, (i + 1) * 8, NONE)
 			if i > 0 && !pairs[i - 1].ibit { // a delay slot also goes to the target
 				prev := pairs[i - 1]
 				switch prev.branch {
 				case .None:
 				case .Reg: out = ALL
 				case .Uncond, .Cond:
-					to := at(din, ext, int(branch_target(prev.lw, u32(i - 1) * 8, mask)))
+					to := int(branch_target(prev.lw, u32(i - 1) * 8, mask))
 					// After a B or BAL the slot falls through only when a
 					// run enters it at other than the branch (target), or
 					// the B or BAL is itself another branch's delay slot.
 					in_slot := i > 1 && !pairs[i - 2].ibit && pairs[i - 2].branch != .None
-					if prev.branch == .Uncond && !prev.ebit && !in_slot && !target[i] {out = to} else {out |= to}
-				}
-			}
-			if i > 0 && (pairs[i - 1].ebit || pairs[i - 1].lap == .Back) { // the E bit's delay slot, or a park's
-				for &o in out {o |= DEPTH_NOW}
-			}
-			if !status {out[.Status] = 0}
-			inn := ALL
-			if !leave_pair(pairs, i) {
-				for f in Flag {
-					inn[f] = p.reads[f] | out[f] >> 1 | (f in p.kills ? 0 : out[f] & DEPTH_NOW)
-					// A stall's cycles each shift as the pair does, with
-					// no flag set: up to three of them reach every depth.
-					if p.stall {
-						d := inn[f]
-						for _ in 0 ..< 3 {
-							d = d >> 1 | d & DEPTH_NOW
-							inn[f] |= d
-						}
+					if prev.branch == .Uncond && !prev.ebit && !in_slot && !target[i] {
+						out, end = at(din, ext, to, ALL), at(dend, ext, to, NONE)
+					} else {
+						out |= at(din, ext, to, ALL)
+						end |= at(dend, ext, to, NONE)
 					}
 				}
 			}
-			if !status {inn[.Status] = 0}
-			if out != p.out || inn != din[i] {changed = true}
-			p.out, din[i] = out, inn
+			if i > 0 && pairs[i - 1].ebit { // the E bit's delay slot
+				for &o in end {o |= DEPTH_NOW}
+				// The program ends after it: it falls through only when a run
+				// enters it at other than the E bit (target), or the E bit's
+				// pair branches or is another branch's delay slot.
+				in_slot := i > 1 && !pairs[i - 2].ibit && pairs[i - 2].branch != .None
+				if pairs[i - 1].branch == .None && !in_slot && !target[i] {out = NONE}
+			}
+			if i > 0 && pairs[i - 1].lap == .Back { // a park's
+				for &o in out {o |= DEPTH_NOW}
+			}
+			if !status {out[.Status], end[.Status] = 0, 0}
+			inn, inn_end := ALL, NONE
+			if !leave_pair(pairs, i) {
+				inn, inn_end = before(p^, out, true), before(p^, end, false)
+			}
+			if !status {inn[.Status], inn_end[.Status] = 0, 0}
+			if out | end != p.out || out != p.out_read || inn != din[i] || inn_end != dend[i] {changed = true}
+			p.out, p.out_read, din[i], dend[i] = out | end, out, inn, inn_end
 		}
 	}
 }
@@ -988,6 +1016,9 @@ analyze :: proc(words: []u32, ext: []bool, entries: []u32, unit: Unit, status: u
 	for &p in pairs {
 		p.flags = status == STATUS_LOW ? .Mac_Status_Low : .Mac_Status
 		if p.out[.Status] & DEPTH_NOW == 0 {p.flags = p.out[.Mac] & DEPTH_NOW != 0 ? .Mac : .None}
+		// Lazy: VU1 only (VU0 parks, and a park reads at once), and not
+		// with the sticky bits, which every later writer would need.
+		p.lazy = unit == .VU1 && status != STATUS_ALL && p.flags != .None && .Mac in p.kills && (p.out_read[.Mac] | p.out_read[.Status]) & DEPTH_NOW == 0
 	}
 	return pairs, target
 }
