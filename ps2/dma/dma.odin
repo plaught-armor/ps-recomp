@@ -521,6 +521,83 @@ timed: bool
 dma_timed_init :: proc() {
 	timed = core.env("DMA_TIMED") == "1"
 	if timed {mem.dma_next_hook, mem.dma_events_hook = dma_timed_next, dma_timed_events}
+	if timed && core.env("FINISH_AT") == "1" {mem.finish_defer_hook = finish_defer}
+	hold_vu1 = timed && core.env("HOLD_VU1") == "1"
+}
+
+// Card 193 probe (PS_HOLD_VU1=1, with PS_DMA_TIMED=1): the modelled cycle
+// is t0 + 1 per VU1 cycle run since the chain start (no quadword term), and
+// no CHCR or D_STAT poll cuts it: the guest sees the chain running until VU1
+// work alone would have ended it.
+@(private = "file")
+hold_vu1: bool
+
+@(private = "file")
+modelled_at :: proc(v: ^vu.Vif) -> u64 {
+	if hold_vu1 {return v.dma_t0 + u64(vu.vu1.cycle - v.dma_vu)}
+	return v.dma_t0 + 2 * (v.dma_fed / 16) + 2 * u64(vu.vu1.cycle - v.dma_vu)
+}
+
+// Card 184 probe (PS_FINISH_AT=1, with PS_DMA_TIMED=1): a GS FINISH the
+// VIF1 walk raises waits for the modelled EE cycle of its write inside the
+// chain, t0 + 2 per quadword fed before it + 2 per VU1 cycle run before it,
+// instead of the chain start. The fed count moves per span (vif_send), so
+// a FINISH inside a span takes the span's start.
+@(private = "file")
+fin_pend: [16]u64
+@(private = "file")
+fin_n: int
+@(private = "file")
+fin_cur: [16][2]u64 // this chain's FINISHes: cycles from t0, bytes fed before
+@(private = "file")
+fin_cur_n: int
+
+@(private = "file")
+finish_defer :: proc(mask: u32) -> bool {
+	if !vif_walking[mem.DMA_VIF1] {return false}
+	v := &vu.vifs[1]
+	at := modelled_at(v)
+	if fin_cur_n < len(fin_cur) {
+		fin_cur[fin_cur_n] = {at - v.dma_t0, v.dma_fed}
+		fin_cur_n += 1
+	}
+	if at <= cpu.state.cycles || fin_n == len(fin_pend) {
+		vu.fin_stat[fin_n == len(fin_pend) ? 2 : 1] += 1
+		return false
+	}
+	vu.fin_stat[0] += 1
+	fin_pend[fin_n] = at
+	fin_n += 1
+	if !cpu.in_interrupt {cpu.state.next_event = min(cpu.state.next_event, at)}
+	return true
+}
+
+// Raise the held FINISHes due by now (all of them with all set).
+@(private = "file")
+finish_fire :: proc(now: u64, all := false) {
+	j := 0
+	for i in 0 ..< fin_n {
+		if all || fin_pend[i] <= now {
+			gs.finish_raise()
+		} else {
+			fin_pend[j] = fin_pend[i]
+			j += 1
+		}
+	}
+	fin_n = j
+}
+
+// A VIF1 chain's walk ended: its FINISHes' share of the chain's cost and
+// of its bytes, in tenths.
+@(private = "file")
+finish_chain :: proc(due: u64) {
+	v := &vu.vifs[1]
+	cost := due > v.dma_t0 ? due - v.dma_t0 : 1
+	for i in 0 ..< fin_cur_n {
+		vu.fin_share[0][min(fin_cur[i][0] * 10 / cost, 10)] += 1
+		vu.fin_share[1][min(fin_cur[i][1] * 10 / max(v.dma_fed, 1), 10)] += 1
+	}
+	fin_cur_n = 0
 }
 
 // End a VIF chain whose walk has ended.
@@ -531,7 +608,8 @@ vif_end :: proc(ch: u32) {
 		return
 	}
 	v := &vu.vifs[1]
-	due := v.dma_t0 + 2 * (v.dma_fed / 16) + 2 * u64(vu.vu1.cycle - v.dma_vu)
+	due := modelled_at(v)
+	finish_chain(due)
 	if due <= cpu.state.cycles {
 		mem.dma_finish(ch)
 		return
@@ -544,7 +622,9 @@ vif_end :: proc(ch: u32) {
 // (mem.dma_next_hook).
 dma_timed_next :: proc() -> u64 {
 	d := vu.vifs[1].dma_due
-	return d != 0 ? d : max(u64)
+	n := d != 0 ? d : max(u64)
+	for i in 0 ..< fin_n {n = min(n, fin_pend[i])}
+	return n
 }
 
 // End the VIF1 chain whose walk has ended now, ahead of its modelled end
@@ -552,6 +632,7 @@ dma_timed_next :: proc() -> u64 {
 dma_timed_cut :: proc() {
 	vu.touch_close(cpu.state.cycles)
 	vu.vifs[1].dma_due = 0
+	finish_fire(cpu.state.cycles, true)
 	mem.dma_finish(mem.DMA_VIF1)
 }
 
@@ -564,9 +645,10 @@ dma_timed_cut :: proc() {
 // 0) does not end. True when a chain ended.
 dma_timed_poll :: proc() -> bool {
 	v := &vu.vifs[1]
-	if v.dma_due == 0 {return false}
+	if v.dma_due == 0 || hold_vu1 {return false}
 	vu.touch_close(cpu.state.cycles)
 	v.dma_due = 0
+	finish_fire(cpu.state.cycles, true)
 	if mem.dma_reg(mem.DMA_VIF1, 0)^ & 0x100 != 0 {mem.dma_finish(mem.DMA_VIF1)}
 	return true
 }
@@ -575,6 +657,7 @@ dma_timed_poll :: proc() -> bool {
 // the guest stopped (CHCR.STR written 0) does not end.
 dma_timed_events :: proc(now: u64) {
 	v := &vu.vifs[1]
+	if fin_n != 0 {finish_fire(now)}
 	if v.dma_due == 0 || v.dma_due > now {return}
 	vu.touch_close(v.dma_due)
 	v.dma_due = 0

@@ -93,6 +93,10 @@ dma_finish :: proc(ch: u32) {
 dma_next_hook: proc() -> u64
 dma_events_hook: proc(now: u64)
 
+// Card 184 probe (PS_FINISH_AT=1): true when a GS FINISH raised inside a
+// VIF1 walk is held for its modelled cycle instead of raised now.
+finish_defer_hook: proc(mask: u32) -> bool
+
 // T_MODE bits.
 T_ZRET :: 0x40 // the count goes back to 0 when it reaches T_COMP
 T_CUE :: 0x80

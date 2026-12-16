@@ -4,6 +4,7 @@ package ps2_gs
 
 import "core:fmt"
 import "core:math/bits"
+import "ps:core"
 
 DISP_W :: 640
 DISP_H :: 512
@@ -76,6 +77,7 @@ last_fbp := [2]u32{max(u32), max(u32)}
 since_flip: u32 = FLIP_WINDOW + 1
 @(private)
 FLIP_WINDOW :: 2
+fl_draw, fl_xfer, fl_all: int // FLIPLOG: draws into block 0, transfers into block 0, all draws, this vblank
 // A draw textured from, or a transfer read, a shown buffer: its content is
 // read, so skipping draws into it is no longer safe until the display resets.
 @(private)
@@ -167,6 +169,14 @@ track_display :: proc(pmode: u64) {
 		shown[n_shown] = b
 		n_shown += 1
 		ctx_gen += 1
+	}
+	{
+		@(static) fl_n: int
+		@(static) fl_on: int = -1
+		if fl_on < 0 {fl_on = core.env("FLIPLOG") == "1" ? 1 : 0}
+		fl_n += 1
+		if fl_on == 1 {fmt.eprintfln("fliplog %d %d %x %d %d %d", fl_n, int(flipped), last_fbp[pmode & 1 != 0 ? 0 : 1], fl_draw, fl_xfer, fl_all)}
+		fl_draw, fl_xfer, fl_all = 0, 0, 0
 	}
 	since_flip = flipped ? 0 : min(since_flip + 1, FLIP_WINDOW + 1)
 	on := skip_wanted && !replays && since_flip <= FLIP_WINDOW && !feedback

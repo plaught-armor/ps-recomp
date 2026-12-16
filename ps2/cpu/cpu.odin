@@ -574,3 +574,9 @@ cpu_snap :: proc() {
 		core.snap_add_native(&learned_tops)
 	}
 }
+
+// Card 184 step 0 probe (not for main): a VIF1 chain window is open
+// (ps2/vu touch), and the GS FINISH [0] and SIGNAL [1] raises inside one,
+// [.][0] masked in IMR, [.][1] raising the GS interrupt (ps2/gs gs_raise).
+touch_win: bool
+touch_raise: [2][2]u64

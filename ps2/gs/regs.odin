@@ -191,12 +191,19 @@ debug_raise :: #force_no_inline proc(bit: u32) {fmt.eprintfln("gs: raise %x imr 
 // Set a CSR event bit and interrupt the EE unless IMR masks it.
 @(private)
 gs_raise :: proc(bit: u32, imr_mask: u32) {
+	if bit == GS_CSR_FINISH && mem.finish_defer_hook != nil && mem.finish_defer_hook(imr_mask) {return}
 	mem.gs_csr |= bit
+	if cpu.touch_win && bit & (GS_CSR_FINISH | GS_CSR_SIGNAL) != 0 {
+		cpu.touch_raise[bit == GS_CSR_FINISH ? 0 : 1][mem.gs_imr & imr_mask == 0 ? 1 : 0] += 1
+	}
 	if cpu.debug == 2 {debug_raise(bit)}
 	if mem.gs_imr & imr_mask == 0 {
 		mem.intc_raise(mem.INTC_GS)
 	}
 }
+
+// A FINISH held by mem.finish_defer_hook comes due (card 184 probe).
+finish_raise :: proc() {gs_raise(GS_CSR_FINISH, 0x200)}
 
 // IMAGE-mode GIF data, bound for local memory through HWREG.
 gs_image :: proc(data: []u8) {

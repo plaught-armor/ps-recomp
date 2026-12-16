@@ -78,11 +78,25 @@ touch_init :: proc() {
 	}
 }
 
+// Card 184 FINISH probe (ps2/dma finish_defer): FINISHes held, raised at
+// once (modelled cycle already past), raised at once (hold list full); their
+// share of the chain's cost [0] and bytes [1] in tenths; sotc's frame
+// counter (0x1e1158) step per presented frame (7 = 7 or more).
+fin_stat: [3]u64
+fin_share: [2][11]u64
+fin_ctr_step: [8]u64
+
+finish_print :: proc(frame: int) {
+	fmt.eprintfln("fin: frame %d held %d now %d full %d cost %v bytes %v ctr_step %v", frame, fin_stat[0], fin_stat[1],
+		fin_stat[2], fin_share[0], fin_share[1], fin_ctr_step)
+}
+
 // A VIF1 chain starts (dma_t0 set).
 touch_start :: proc() {
 	if !touch_on {return}
 	starts += 1
 	win_open = true
+	cpu.touch_win = true
 	win_touched = false
 	win_join = {}
 	walk_win, res_win = 0, 0
@@ -92,6 +106,7 @@ touch_start :: proc() {
 touch :: proc(k: Touch, j := Join.Both) {
 	if !touch_on || !win_open {return}
 	count[k] += 1
+	hist_add(&kind_ra[k], cpu.reg(&cpu.state.r, 31).w[0])
 	win_touched = true
 	for s in 0 ..< 2 {
 		if j == .None || (j == .Strict && s == 0) || win_join[s] {continue}
@@ -108,6 +123,7 @@ touch_close :: proc(at: u64) {
 	v := &vifs[1]
 	if !touch_on || !win_open {return}
 	win_open = false
+	cpu.touch_win = false
 	windows += 1
 	win_cycles += at - v.dma_t0
 	if win_touched {touched += 1}
@@ -168,6 +184,8 @@ csr_ra_hist: Hist
 poll_ra_hist: Hist
 // Values written to the GS CSR inside a window (bus touch_hw).
 csr_w_hist: Hist
+// Return addresses (ra) of each touch kind inside a window (card 184 step 0).
+kind_ra: [Touch]Hist
 // The code round the last Not_Same site (site - 0x20 on), and GPR slot 2
 // (v0) at arm and at the failed compare.
 code_site, code_want: u32
@@ -201,4 +219,7 @@ touch_print :: proc(frame: int) {
 	fmt.eprintln()
 	for k in Touch {fmt.eprintf("  %v %d/%d/%d", k, count[k], first[0][k], first[1][k])}
 	fmt.eprintln()
+	r := cpu.touch_raise
+	fmt.eprintf("raise: finish masked %d irq %d | signal masked %d irq %d\n", r[0][0], r[0][1], r[1][0], r[1][1])
+	for k in Touch {if count[k] != 0 {hist_print(fmt.tprintf("ra_%v", k), &kind_ra[k])}}
 }

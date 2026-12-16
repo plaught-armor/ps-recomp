@@ -370,6 +370,7 @@ xfer_start :: #force_no_inline proc(dir: u32) {
 	blt := state.regs[0x50]
 	pos := state.regs[0x51]
 	reg := state.regs[0x52]
+	if dir & 3 != 1 && (blt >> 32) & 0x3fff == 0 {fl_xfer += 1}
 	switch dir & 3 {
 	case 0, 1:
 		// Host-to-local writes the destination, local-to-host reads the

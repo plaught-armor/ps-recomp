@@ -67,6 +67,7 @@ frame: int
 shots: [dynamic]int
 @(private)
 next_shot: int // index into shots
+fin_ctr_last: u64 // card 184 probe: sotc's frame counter at the last presented frame
 @(private)
 SHOT_WARMUP :: 10 // vblanks the GS draws everything before a picture is read
 // Every vblank, unlike frame (presented frames): netplay's frame count,
@@ -439,6 +440,12 @@ vblank_work :: proc() {
 		if stats && frame % STATS_FRAMES == 0 {print_stats()}
 		if frame % STATS_FRAMES == 0 {vu.vu_stats_window(frame)}
 		if frame % 50 == 0 {vu.touch_print(frame)}
+		{
+			c := (^u64)(&mem.ram[0x1e1158])^
+			vu.fin_ctr_step[min(c - fin_ctr_last, 7)] += 1
+			fin_ctr_last = c
+			if frame % 600 == 0 {vu.finish_print(frame)}
+		}
 		// DUMP=<dir>: the guest clock and EE and IOP memory per presented
 		// frame (with DUMP_HASH=1, their hashes in <dir>/hashes.tsv, so two
 		// runs can be diffed for the first frame they diverge).
@@ -459,6 +466,8 @@ vblank_work :: proc() {
 				px, stride, pw, ph := screen_picture(w, h)
 				write_ppm(name, px, stride, pw, ph)
 				fmt.eprintfln("shot: vblank %d", vblank)
+				fmt.eprintfln("fin: shot vblank %d frame %d ctr %d", vblank, frame, (^u64)(&mem.ram[0x1e1158])^)
+				vu.finish_print(frame)
 			}
 		}
 		next_shot += 1

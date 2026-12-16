@@ -333,6 +333,8 @@ draw :: proc(kind, prim: u64) {
 		band_ctx_new()
 	}
 	c := &ctx_cur
+	fl_all += 1
+	if c.fbp == 0 {fl_draw += 1}
 	if skip_on && c.on_display {return} // headless: a shown buffer, redrawn before it is read
 	if c.zte && c.ztst == 0 {return} // NEVER
 	if haz_on {haz_draw(c, kind)}
