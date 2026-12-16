@@ -85,6 +85,10 @@ Ctx :: struct {
 	// reading Cd or Ad, or an alpha fail keeping Ad) and the stored Z
 	// (GEQUAL or GREATER). Skipped reads are dead.
 	dst_read, z_read:        bool,
+	// Whether any pixel can write Z: ZTE without ZMSK, and not an alpha test
+	// that always fails (NEVER) with a fail mode keeping Z (KEEP, FB_ONLY,
+	// RGB_ONLY). Page and hazard bookkeeping read this, never ZMSK alone.
+	z_write:                 bool,
 	frow, zrow:              Row,
 	px:                      Pixel_Proc, // pixel or a fast proc (px_pick)
 	row:                     Tri_Row_Proc, // tri_row or a fast one (px_pick)
@@ -255,6 +259,7 @@ decode_ctx :: proc(prim: u64) -> (c: Ctx) #no_bounds_check {
 	blend_dst := c.a == 1 || c.b == 1 || c.c == 1 || c.d == 1
 	c.dst_read = c.date || c.fbmsk != 0 || (c.abe && blend_dst) || (c.ate && c.afail == 3)
 	c.z_read = c.zte && c.ztst >= 2
+	c.z_write = c.zte && !c.zmsk && !(c.ate && c.atst == 0 && c.afail != 2)
 	c.frow, c.zrow = row_init(c.fpsm), row_init(c.zpsm)
 
 	if c.tme {

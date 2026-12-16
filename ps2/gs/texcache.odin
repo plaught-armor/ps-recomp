@@ -197,7 +197,7 @@ tc_draw :: proc(tc: ^Tc, c: ^Ctx, kind: u64, queue: ^[3]Vertex) {
 	x0, y0, x1, y1, ok := prim_rect(c, kind, queue)
 	if !ok {return}
 	page_rect(c.fpsm, c.fbp, c.fbw, x0, y0, x1, y1, &tc.pending)
-	if c.zte && !c.zmsk {page_rect(c.zpsm, c.zbp, c.fbw, x0, y0, x1, y1, &tc.pending)}
+	if c.z_write {page_rect(c.zpsm, c.zbp, c.fbw, x0, y0, x1, y1, &tc.pending)}
 }
 
 // The pixels [x0, x1) x [y0, y1) primitive `kind` of queue may write: its
@@ -317,7 +317,7 @@ tc_resolve :: proc(t: ^Tex, n: u32) -> i32 #no_bounds_check {
 		sx0, sy0 := u32(max(c.sx0, 0)), u32(max(c.sy0, 0))
 		sx1, sy1 := u32(max(c.sx1, 0)) + 1, u32(max(c.sy1, 0)) + 1
 		page_rect(c.fpsm, c.fbp, c.fbw, sx0, sy0, sx1, sy1, &tc.wpages)
-		if c.zte && !c.zmsk {page_rect(c.zpsm, c.zbp, c.fbw, sx0, sy0, sx1, sy1, &tc.wpages)}
+		if c.z_write {page_rect(c.zpsm, c.zbp, c.fbw, sx0, sy0, sx1, sy1, &tc.wpages)}
 		tc.wready = true
 	}
 

@@ -160,6 +160,7 @@ CASES := [?]Case {
 	{"zpre z16", zpre_z16},
 	{"zpre z32", zpre_z32},
 	{"zpre rising", zpre_rising},
+	{"zpre never", zpre_never},
 	{"earlier draw", earlier_draw},
 	{"earlier draw repeat", earlier_repeat},
 	{"untouched", untouched},
@@ -1521,6 +1522,28 @@ zpre_rising :: proc() {
 	}
 }
 
+// Per AFAIL (KEEP, FB_ONLY, RGB_ONLY, then ZB_ONLY) a depth picture, then
+// ZPRE_PAIRS pairs: an ALWAYS sprite whose alpha test is NEVER, at a depth
+// above every later one, then a GEQUAL sprite with depths rising. An alpha
+// test of NEVER with a fail mode keeping depth writes none, so it lowers no
+// depth and the GEQUAL sprites test before the interlock; with ZB_ONLY it
+// writes the high depth, every GEQUAL sprite after it fails, and none tests
+// before the interlock (a test there would read the older, lower depth).
+@(private = "file")
+zpre_never :: proc() {
+	NEVER :: 1 // ATE, ATST NEVER
+	for afail in ([4]u64{0, 1, 3, 2}) {
+		picture(0, 4, W, H, PSMZ32, salt = 405 + u32(afail))
+		setup(64 | 4 << 16, 0, ZTE_GEQ, 0, 0)
+		for k in u64(0) ..< ZPRE_PAIRS {
+			gs.gs_write(0x47, ZTE_ALWAYS | NEVER | afail << 12) // TEST_1
+			zsprite(0xf0000000, 0x80102030 + k)
+			gs.gs_write(0x47, ZTE_GEQ)
+			zsprite(k << 24, 0x80302010 + k)
+		}
+	}
+}
+
 // A zpre case draws want primitives with ZPRE.
 @(private = "file")
 zpre_count :: proc(scale: u32, name: string, draw: proc(), want: u64) {
@@ -1945,6 +1968,7 @@ child :: proc(scale: u32, gst: bool) -> ! {
 	zpre_count(scale, "zpre z16", zpre_z16, 2 * ZPRE_PAIRS)
 	zpre_count(scale, "zpre z32", zpre_z32, ZPRE_PAIRS)
 	zpre_count(scale, "zpre rising", zpre_rising, 2 * ZPRE_PAIRS)
+	zpre_count(scale, "zpre never", zpre_never, 3 * ZPRE_PAIRS)
 	own_vs_snap(scale, "own pixel", own_pixel)
 	own_vs_snap(scale, "own pixel t4hh", own_t4hh)
 	own_vs_snap(scale, "own pixel t8h", own_t8h)

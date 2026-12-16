@@ -351,7 +351,7 @@ hw: struct {
 	// primitive's read: the write waits for the barrier.
 	tex_read:            Page_Set,
 	// The depth pages the draws since the last barrier test without writing
-	// them (ZTE with ZMSK): in no other set, which an upload ahead of the
+	// them (ZTE without z_write): in no other set, which an upload ahead of the
 	// open pass must miss as it misses tex_read.
 	z_read:              Page_Set,
 	// The pages a depth value may have gone down on since the last barrier:
@@ -368,7 +368,7 @@ hw: struct {
 	tex_nreads:          int,
 	tex_ok:              bool, // the current state's levels read from local memory miss dirty
 	fb_pages, z_pages:   [2]u32, // first page, count
-	zr_pages:            [2]u32, // the current state's depth pages tested and not written (ZTE, ZMSK)
+	zr_pages:            [2]u32, // the current state's depth pages tested and not written (ZTE, no z_write)
 	tex_meet:            bool, // a level of the current state's texture shares a page with its frame or depth buffer
 	snap_pages:          u64, // pages hw_snap has copied, one layer each (tests/gs_hw)
 	// Primitives whose texture shares a page with their frame or depth
@@ -2324,7 +2324,7 @@ hw_state :: proc(c: ^Ctx, kind: u64, own: bool) -> u32 {
 		}
 	}
 	fb := page_span(c.fpsm, c.fbp, c.fbw, st.sy0, st.sy1)
-	z := c.zte && !c.zmsk ? page_span(c.zpsm, c.zbp, c.fbw, st.sy0, st.sy1) : {}
+	z := c.z_write ? page_span(c.zpsm, c.zbp, c.fbw, st.sy0, st.sy1) : {}
 	if spans_meet(fb, z) {f += {.ZFB}}
 	st.flags = transmute(u32)f
 	// The texture's decoded copy (or pack replacement) stands until a page
@@ -2334,7 +2334,7 @@ hw_state :: proc(c: ^Ctx, kind: u64, own: bool) -> u32 {
 		st.flags |= hw.state.flags & PACK_MASK
 	}
 	if hw.state_ok && st == hw.state && (!c.tme || hw.dec_seq == hw.seq) {return hw.state_idx}
-	zr := c.zte && c.zmsk ? page_span(c.zpsm, c.zbp, c.fbw, st.sy0, st.sy1) : {}
+	zr := c.zte && !c.z_write ? page_span(c.zpsm, c.zbp, c.fbw, st.sy0, st.sy1) : {}
 	levels: [7][2]u32
 	nl := 0
 	if c.tme {levels, nl = tex_spans(t)}
@@ -2525,7 +2525,7 @@ hw_draw :: proc(c: ^Ctx, kind: u64) {
 	// A primitive that can write columns read in place earlier in the pass
 	// (snap_direct) comes after those reads: a new pass.
 	if hw.dread != (Page_Set{}) && direct_mut != 3 {
-		if b, ok := prim_box(c, kind); ok && prim_meets(c, b, c.zte && !c.zmsk, &hw.dread_blk, &hw.dread) {
+		if b, ok := prim_box(c, kind); ok && prim_meets(c, b, c.z_write, &hw.dread_blk, &hw.dread) {
 			hw_split()
 			hw.direct_splits += 1
 		}
@@ -2579,7 +2579,7 @@ hw_draw :: proc(c: ^Ctx, kind: u64) {
 		pages_mark(&hw.z_low, hw.fb_pages)
 		if c.ztst != 2 && c.ztst != 3 {pages_mark(&hw.z_low, hw.z_pages)}
 		if c.zpsm == PSMZ32 {pages_mark(&hw.z_w32, hw.z_pages)}
-		zs := c.zmsk ? hw.zr_pages : hw.z_pages
+		zs := c.z_write ? hw.z_pages : hw.zr_pages
 		hw.zpre = c.zte && (c.ztst == 2 || c.ztst == 3) && !pages_hit(&hw.z_low, zs) && !(c.zpsm == PSMZ24 && pages_hit(&hw.z_w32, zs))
 	}
 	if hw.zpre {

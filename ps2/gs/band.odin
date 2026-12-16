@@ -313,7 +313,7 @@ band_ctx_new :: proc() {
 	// Z pages count only when the context reads or writes Z: with ZTST
 	// ALWAYS and ZMSK set the Z buffer is never touched, and a Z buffer
 	// that shares pages with the frame or texture is no hazard.
-	if (c.z_read || (c.zte && !c.zmsk)) && !band_onto(c.zpsm, c.zbp, c.fbw, x0, y0, x1, y1, &zw) {ok = false}
+	if (c.z_read || c.z_write) && !band_onto(c.zpsm, c.zbp, c.fbw, x0, y0, x1, y1, &zw) {ok = false}
 	if c.tme {
 		t := &c.tex
 		for n in 0 ..= min(t.mxl, 6) {
@@ -441,7 +441,7 @@ band_onto :: proc(psm, bp, bw, x0, y0, x1, y1: u32, out: ^Page_Set) -> bool {
 band_draw :: proc(c: ^Ctx, kind: u64) #no_bounds_check {
 	fp, zp: Page_Set
 	// Z pages take part only when the context reads or writes Z.
-	zwrite := c.zte && !c.zmsk
+	zwrite := c.z_write
 	zuse := c.z_read || zwrite
 	x0, y0, x1, y1, any := prim_rect(c, kind, &queue)
 	if any {

@@ -233,7 +233,7 @@ haz_tex_pages :: proc(c: ^Ctx, out: ^Page_Set) {
 @(private)
 haz_writes :: proc(c: ^Ctx, cur: u32, x0, y0, x1, y1: i32, exact: bool, wp: ^Page_Set) #no_bounds_check {
 	fb := c.fbmsk != 0xffffffff
-	zb := c.zte && !c.zmsk
+	zb := c.z_write
 	if !fb && !zb {return}
 	wd := u32(x1 - x0 + 1)
 	for y in y0 ..= y1 {

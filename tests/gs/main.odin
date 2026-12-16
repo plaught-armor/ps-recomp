@@ -10,6 +10,7 @@
 // write that unmasks a CSR event still set interrupts then, once.
 // Feedback: a context sampling the page it draws into reads its own draws
 // across a same-value register write.
+// Alpha test NEVER: only AFAIL ZB_ONLY writes depth.
 package main
 
 import "base:runtime"
@@ -141,6 +142,7 @@ main :: proc() {
 	snap_cur_test()
 	strip_test()
 	feedback_test()
+	znever_test()
 
 	if failed > 0 {os.exit(1)}
 	fmt.println("ok gs")
@@ -186,6 +188,41 @@ feedback_test :: proc() {
 	got := [3]u32{gs.read_raw(0, F * 32, 1, 40, 8), gs.read_raw(0, F * 32, 1, 24, 8), gs.read_raw(0, F * 32, 1, 56, 8)}
 	if got[0] & 0xffffff != C1 || got[1] & 0xffffff != C0 {fail("feedback setup: tile 2 %x tile 1 %x", got[0], got[1])}
 	if got[2] & 0xffffff != C0 {fail("feedback after a same-value TEST: tile 3 %x, want %x (the draw rewrote tile 1)", got[2], C0)}
+}
+
+// An alpha test of NEVER fails every pixel, so its fail mode alone decides
+// the writes: KEEP, FB_ONLY and RGB_ONLY leave the depth buffer as it is,
+// ZB_ONLY writes it. Per AFAIL a sprite with ZTST ALWAYS sets depth 0x55
+// at page Z, then a sprite with ATE, ATST NEVER, ZTE on and ZMSK off draws
+// depth 0x1234 over it.
+@(private = "file")
+znever_test :: proc() {
+	FR :: 0xe0
+	gs.skip_wanted = false
+	defer gs.skip_wanted = true
+	gs.gs_write(0x4c, FR | 1 << 16) // FRAME_1: FBP, FBW 1, PSMCT32
+	gs.gs_write(0x4e, Z) // ZBUF_1: PSMZ32, ZMSK off
+	gs.gs_write(0x40, 63 << 16 | 63 << 48) // SCISSOR_1: 0..63
+	gs.gs_write(0x18, 0) // XYZOFFSET_1
+	gs.gs_write(0x1a, 1) // PRMODECONT: attributes from PRIM
+	spr :: proc(z: u64) {
+		gs.gs_write(0x00, 6) // PRIM: SPRITE
+		gs.gs_write(0x01, 0x80102030)
+		gs.gs_write(0x05, z << 32)
+		gs.gs_write(0x05, 16 << 4 | (16 << 4) << 16 | z << 32)
+	}
+	ZTE_ALWAYS :: 1 << 16 | 1 << 17
+	for afail in u64(0) ..< 4 {
+		gs.gs_write(0x47, ZTE_ALWAYS) // TEST_1
+		spr(0x55)
+		gs.gs_write(0x47, ZTE_ALWAYS | 1 | afail << 12) // TEST_1: ATE, ATST NEVER, AFAIL
+		spr(0x1234)
+		want := afail == 2 ? u32(0x1234) : u32(0x55)
+		if got := gs.read_raw(0x30, Z * 32, 1, 4, 4); got != want {
+			fail("ATST NEVER, AFAIL %d: depth %x, want %x", afail, got, want)
+		}
+	}
+	gs.gs_write(0x47, 0)
 }
 
 // The GS's snapshot regions, as a save state takes them.
