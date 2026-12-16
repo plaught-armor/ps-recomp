@@ -2521,9 +2521,31 @@ test_launcher :: proc() {
 		check(name, ok, fmt.tprint("phone layout at", c, p, play.launcher_value_chars(&l)))
 	}
 	check(name, play.launcher_scale(1008, 2244, 360) == 4 && play.launcher_scale(1008, 2244, 0) == 2, "phone scale")
-	// A narrow footer drops whole hints, never half of one.
-	hk := "Enter/A play  Tab/X settings  X/Y export"
-	check(name, play.hints_fit(hk, 40) == hk && play.hints_fit(hk, 30) == "Enter/A play  Tab/X settings" && play.hints_fit(hk, 13) == "Enter/A play" && play.hints_fit(hk, 5) == hk, "footer hints fit")
+	// A narrow footer drops whole hints, never half of one, buttons counted:
+	// keyboard play 11 cells (Enter keycap 6), settings 13, export 9, page
+	// 15; a pad's 7, 11, 9, 11.
+	{
+		hb, sb: [8]play.Hint
+		all := play.list_hints({}, 1, hb[:])
+		kb := play.hints_for(all, .Keyboard, sb[:])
+		n1, c1 := play.hints_fit(kb, .Keyboard, 26)
+		n2, _ := play.hints_fit(kb, .Keyboard, 25)
+		n3, c3 := play.hints_fit(kb, .Keyboard, 5)
+		n4, c4 := play.hints_fit(kb, .Keyboard, 100)
+		check(name, len(kb) == 4 && n1 == 2 && c1 == 26 && n2 == 1 && n3 == 1 && c3 == 11 && n4 == 4 && c4 == 54, fmt.tprint("footer hints fit", len(kb), n1, c1, n2, n3, c3, n4, c4))
+		pb := play.hints_for(all, .PlayStation, sb[:])
+		np, cp := play.hints_fit(pb, .PlayStation, 100)
+		check(name, np == 4 && cp == 44, fmt.tprint("footer pad hints fit", np, cp))
+		// A missing disc: remove alone (Del, and Y on a pad), and page.
+		gone := play.list_hints({missing = true}, 2, hb[:])
+		check(name, len(gone) == 3 && gone[0].label == "disc" && gone[1].label == "remove" && gone[1].pad[0] == .Pad_Y, fmt.tprint("missing disc hints", gone))
+		// A present document disc: Delete removes it, Y exports, so the pad
+		// shows no remove.
+		doc: play.Library_Disc
+		doc.info[.Path] = play.DOCUMENT_SCHEME + "x"
+		dh := play.list_hints(doc, 1, hb[:])
+		check(name, len(play.hints_for(dh, .Keyboard, sb[:])) == 5 && len(play.hints_for(dh, .Xbox, sb[:])) == 4, "document disc hints")
+	}
 	play.launcher_resize(&l, W, H)
 
 	step :: proc(l: ^play.Launcher, a: play.Action) -> play.Command {return play.launcher_step(l, a)}

@@ -521,6 +521,32 @@ gamepad_removed :: proc(id: sdl.JoystickID) {
 			fmt.eprintfln("gamepad: player %d unplugged", input.shared ? 1 : k + 1)
 		}
 	}
+	device_unplugged()
+}
+
+// After an unplug, prompts follow the devices left: a family still open
+// stays; else the family of the pad in the lowest slot; else the keyboard.
+// A keyboard in use stays, and pad_device keeps the last pad's family, so
+// a game still names its buttons. DEVICE pins both.
+@(private = "file")
+device_unplugged :: proc() {
+	if input.device_fixed || input.device == .Keyboard {
+		return
+	}
+	next := Input_Device.Keyboard
+	for p in input.pads {
+		if p == nil {
+			continue
+		}
+		d := device_of_pad(p)
+		if d == input.device {
+			return
+		}
+		if next == .Keyboard {
+			next = d
+		}
+	}
+	input.device = next
 }
 
 // The taps' state, which advances with the game's frames: a game with save
