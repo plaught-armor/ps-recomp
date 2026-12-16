@@ -133,12 +133,13 @@ def mem_available_mib():
 
 def build(tree, out_bin, logpath, sha, local):
     slot_wait(local)
+    # COMMIT is the full hash: a short one of digits only would parse as an integer.
     t = time.monotonic()
     argv = ["systemd-run", "--user", "--wait", "--collect", "--pipe", "--quiet", f"--working-directory={tree}",
             "-E", f"PATH={os.environ['PATH']}", "-E", f"HOME={os.environ['HOME']}",
             "-p", "MemoryMax=12G", "-p", "MemorySwapMax=0", "-p", f"AllowedCPUs={SLOT}",
             shutil.which("odin") or "odin", "build", "play", "-collection:ps=.", "-o:speed", "-thread-count:8",
-            f"-define:COMMIT={sha[:7]}", f"-out:{out_bin}"]
+            f"-define:COMMIT={sha}", f"-out:{out_bin}"]
     with open(logpath, "w") as f:
         rc = subprocess.run(argv, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
     ok = rc == 0 and os.path.exists(out_bin)

@@ -190,7 +190,7 @@ spin_peek :: proc(a: u32, size: int) -> (v: u64, ok: bool) {
 }
 
 @(private)
-store ::#force_inline proc(a: u32, v: $T) #no_bounds_check {
+store :: #force_inline proc(a: u32, v: $T) #no_bounds_check {
 	if (a & 0x0fffffff) - watch_lo < watch_len {trace_store(a, u128(v))}
 	if spin_armed {spin_store(a, u128(v), size_of(T))}
 	if a < RAM_SIZE {
