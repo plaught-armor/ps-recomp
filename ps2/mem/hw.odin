@@ -32,6 +32,7 @@ hwregs: [0x10000]u8 // 0x10000000..0x1000ffff
 gsregs: [0x2000]u8 // 0x12000000..0x12001fff
 
 INTC_STAT :: u32(0x1000f000)
+D_STAT :: u32(0x1000e010)
 intc_stat, intc_mask: u32
 // Raised but not yet delivered to kernel handlers. Kept apart from
 // INTC_STAT, which only software clears: libraries poll it for VBLANK
@@ -85,6 +86,13 @@ dma_finish :: proc(ch: u32) {
 	dmac_stat |= 1 << ch
 	if !cpu.in_interrupt {cpu.state.next_event = cpu.state.cycles}
 }
+
+// The VU1-time hold (set by dma.dma_hold_init, nil when off): the EE
+// cycle the next held end falls at, max(u64) for none; the ends due by
+// now; and true when a GS FINISH raised now is held for a later cycle.
+dma_next_hook: proc() -> u64
+dma_events_hook: proc(now: u64)
+finish_hold_hook: proc() -> bool
 
 // T_MODE bits.
 T_ZRET :: 0x40 // the count goes back to 0 when it reaches T_COMP

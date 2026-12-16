@@ -68,6 +68,7 @@ odin run tests/iop_thread_grow -collection:ps=.
 odin run tests/iop_thread_grow -collection:ps=. -define:PS_FLAT=true
 odin run tests/rollback -collection:ps=. -define:PS_FLAT=true
 odin run tests/state_flat -collection:ps=. -define:PS_FLAT=true
+odin run tests/dma_hold -collection:ps=. -define:PS_FLAT=true
 odin run tests/ps2_interp -collection:ps=.
 odin run tests/ps2_interp -collection:ps=. -define:FALLBACK_COUNT=true
 odin run tests/ee_syscall_handler -collection:ps=.
@@ -199,6 +200,7 @@ from the jobs beside it.
 | `ee_flush` | The call table as RAM has it (wasm32's FlushCache check), on a synthetic table: a changed first word of any of a function's entries clears all of that function's entries and no other's, the word back brings them back, the result depends on RAM alone, and the held table is written while dispatch is off |
 | `blob_arch` | A native code header is valid only with this build's arch: arch 0 and wasm32's (4) are refused on a native build, every machine-code arch on a wasm build, and native_load refuses another arch before it maps anything |
 | `ps2_iop` | The IOP CPU and the IOP modules run on it, and the raw memory card image behind the HLE card driver |
+| `dma_hold` | Under FLAT (the test saves inline): a VIF1 chain end and a GS FINISH the VU1-time hold keeps pending survive a save and load and come due at their saved EE cycles; `PS_HOLD_VU1=0` unhooks the hold |
 | `rollback` | Under FLAT (the build only runs that way): a rewind to a commit gives the save state taken at it, byte for byte, after the emulated heap's top block is freed and its bytes written over, and with a block made in heap pages no scan had read, over a freed one's bytes |
 | `iop_thread_grow` | An IOP start that grows the thread array while it runs is removed once it returns, in the coroutine model and under FLAT: the same thread count |
 | `ps2_interp` | Whole EE functions in the interpreter |

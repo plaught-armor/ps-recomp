@@ -490,7 +490,127 @@ dma_vif :: proc(ch: u32) {
 	// first, and ends there when CHCR.TAG, the last tag read, ended it.
 	chcr := mem.dma_reg(ch, 0x00)^
 	vif_last[ch] = (chcr >> 2) & 3 != 1 || (mem.dma_reg(ch, 0x20)^ & 0xffff != 0 && src_tag_ends(chcr))
-	if vif_walk(ch) {mem.dma_finish(ch)}
+	// A start comes only with STR clear: an end still due was of a chain
+	// the guest stopped, and the FINISHes it held were sent to the GS.
+	if ch == mem.DMA_VIF1 && hold_on {
+		hold_fire(cpu.state.cycles, true)
+		hold.t0, hold.vu, hold.due = cpu.state.cycles, vu.vu1.cycle, 0
+	}
+	if vif_walk(ch) {vif_end(ch)}
+}
+
+// The VU1-time hold (on unless PS_HOLD_VU1=0). On a PS2 a VIF1 chain ends
+// no sooner than VU1 has run the programs it kicked, and VU1 runs at the EE
+// clock: the end comes at t0 + 1 EE cycle per VU1 cycle run since the
+// chain started. Here the chain still runs whole when it starts (and VU1
+// with it); its end (CHCR.STR clear, D_STAT.CIS, the DMAC interrupt) and any
+// GS FINISH raised inside the walk wait for that cycle, at the VU1 cycle
+// count each had reached. It is a lower bound on the console's GPU time: no
+// term per quadword, none for GS fill. VU1 code that cannot XGKICK counts no
+// cycles (recomp/vu kick_timed), so a chain of only such programs ends at
+// once. A CHCR or D_STAT poll does not end the chain: the guest waits as on
+// the console, and the spin skip (mem.spin_clean_read) takes a polling loop
+// to the due cycle. A start the guest writes before that end ends the chain
+// there (ps2/bus.odin dma_hold_cut): the model ran long. Both cycle counts
+// are guest work, so the ends land at the same EE cycle on every run.
+Hold :: struct {
+	t0:    u64, // the EE cycle the chain started at
+	due:   u64, // the EE cycle its end is due at once its walk has ended; 0 none
+	fin:   [16]u64, // the FINISHes held: the EE cycle each is due at
+	fin_n: int,
+	vu:    u32, // vu1.cycle at the chain start
+}
+
+// Saved by snapshots (dma_snap).
+hold: Hold
+
+@(private)
+hold_on: bool
+
+// Read PS_HOLD_VU1, and with the hold on hand the kernel the pending ends
+// and the GS its FINISH hold.
+dma_hold_init :: proc() {
+	hold_on = core.env("HOLD_VU1") != "0"
+	if hold_on {
+		mem.dma_next_hook, mem.dma_events_hook, mem.finish_hold_hook = dma_hold_next, dma_hold_events, finish_hold
+	} else {
+		mem.dma_next_hook, mem.dma_events_hook, mem.finish_hold_hook = nil, nil, nil
+	}
+}
+
+// The EE cycle the running VIF1 chain has reached by VU1 time.
+@(private = "file")
+hold_at :: proc() -> u64 {return hold.t0 + u64(vu.vu1.cycle - hold.vu)}
+
+// End a VIF chain whose walk has ended.
+@(private)
+vif_end :: proc(ch: u32) {
+	if ch != mem.DMA_VIF1 || !hold_on {
+		mem.dma_finish(ch)
+		return
+	}
+	due := hold_at()
+	if due <= cpu.state.cycles {
+		mem.dma_finish(ch)
+		return
+	}
+	hold.due = due
+	if !cpu.in_interrupt {cpu.state.next_event = min(cpu.state.next_event, due)}
+}
+
+// A GS FINISH raised inside a VIF1 walk waits for the VU1 time reached
+// (mem.finish_hold_hook). True when held. With the hold list full it is
+// raised now.
+@(private = "file")
+finish_hold :: proc() -> bool {
+	if !vif_walking[mem.DMA_VIF1] {return false}
+	at := hold_at()
+	if at <= cpu.state.cycles || hold.fin_n == len(hold.fin) {return false}
+	hold.fin[hold.fin_n] = at
+	hold.fin_n += 1
+	if !cpu.in_interrupt {cpu.state.next_event = min(cpu.state.next_event, at)}
+	return true
+}
+
+// Raise the held FINISHes due by now, or all of them.
+@(private = "file")
+hold_fire :: proc(now: u64, all: bool) {
+	j := 0
+	for i in 0 ..< hold.fin_n {
+		if all || hold.fin[i] <= now {
+			gs.finish_raise()
+		} else {
+			hold.fin[j] = hold.fin[i]
+			j += 1
+		}
+	}
+	hold.fin_n = j
+}
+
+// The EE cycle the next held end or FINISH falls at, max(u64) for none
+// (mem.dma_next_hook).
+dma_hold_next :: proc() -> u64 {
+	n := hold.due != 0 ? hold.due : max(u64)
+	for i in 0 ..< hold.fin_n {n = min(n, hold.fin[i])}
+	return n
+}
+
+// End the VIF1 chain whose walk has ended now, ahead of its held end (a
+// new start written over it), with the FINISHes it held.
+dma_hold_cut :: proc() {
+	hold.due = 0
+	hold_fire(cpu.state.cycles, true)
+	mem.dma_finish(mem.DMA_VIF1)
+}
+
+// Raise the FINISHes and end the VIF1 chain due by now
+// (mem.dma_events_hook). A chain the guest stopped (CHCR.STR written 0)
+// does not end.
+dma_hold_events :: proc(now: u64) {
+	if hold.fin_n != 0 {hold_fire(now, false)}
+	if hold.due == 0 || hold.due > now {return}
+	hold.due = 0
+	if mem.dma_reg(mem.DMA_VIF1, 0)^ & 0x100 != 0 {mem.dma_finish(mem.DMA_VIF1)}
 }
 
 // VIF0/VIF1 DMA runs from guest memory in place: each span (a tag's data,
@@ -571,11 +691,16 @@ vif_dma :: proc(id: int, reset: bool) {
 	chcr := mem.dma_reg(ch, 0x00)^
 	if chcr & 0x100 == 0 || mfifo_owns(ch) || (ch == mem.DMA_VIF1 && chcr & 1 == 0) {return}
 	if reset {
+		if id == 1 && hold_on {
+			hold.due = 0
+			hold_fire(cpu.state.cycles, true)
+		}
 		mem.dma_finish(ch)
 		return
 	}
-	if vif_walking[ch] {return}
-	if vif_walk(ch) {mem.dma_finish(ch)}
+	// A walk that has ended, its end still held, has nothing to walk on.
+	if vif_walking[ch] || (id == 1 && hold.due != 0) {return}
+	if vif_walk(ch) {vif_end(ch)}
 }
 
 dma_gif :: proc() {
@@ -590,4 +715,5 @@ dma_snap :: proc() {
 	core.snap_add(&vif_last)
 	core.snap_add(&mfifo_last)
 	core.snap_add(&mfifo_stalled)
+	core.snap_add(&hold)
 }

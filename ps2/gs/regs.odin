@@ -188,9 +188,19 @@ debug_write :: #force_no_inline proc(reg: u8, v: u64) {fmt.eprintfln("gs: %02x =
 @(private = "file")
 debug_raise :: #force_no_inline proc(bit: u32) {fmt.eprintfln("gs: raise %x imr %x", bit, mem.gs_imr)}
 
-// Set a CSR event bit and interrupt the EE unless IMR masks it.
+// Set a CSR event bit and interrupt the EE unless IMR masks it. A FINISH
+// may be held for a later EE cycle (mem.finish_hold_hook).
 @(private)
 gs_raise :: proc(bit: u32, imr_mask: u32) {
+	if bit == GS_CSR_FINISH && mem.finish_hold_hook != nil && mem.finish_hold_hook() {return}
+	gs_set(bit, imr_mask)
+}
+
+// A FINISH held by mem.finish_hold_hook comes due.
+finish_raise :: proc() {gs_set(GS_CSR_FINISH, 0x200)}
+
+@(private = "file")
+gs_set :: proc(bit: u32, imr_mask: u32) {
 	mem.gs_csr |= bit
 	if cpu.debug == 2 {debug_raise(bit)}
 	if mem.gs_imr & imr_mask == 0 {

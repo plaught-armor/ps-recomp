@@ -28,6 +28,7 @@ variable always wins over both.
 |---|---|---|
 | `PS_NATIVE` **L** | Both | `0` runs the game through the interpreter instead of as native code. Slower; for checking a bug. |
 | `PS_IRX` **L** | PS2 | A game's own sound and I/O modules run on an emulated copy of the console's I/O processor. `0` turns that off: each module is answered as loaded, without running. |
+| `PS_HOLD_VU1` | PS2 | A VIF1 transfer to the vector unit ends, and a GS FINISH it sends raises, only once the vector unit has run that long, as on the console. Games that wait on that pace their frames by it. `0` ends them at once. |
 | `PS_LEARN` | Both | See [Learned code](#learned-code). |
 | `PS_COVERS` **L** | Both | Launcher only. `0` stops downloading [cover art](launcher.md#cover-art), which sends game titles to GitHub. Covers already downloaded still show. |
 | `PS_VU_CAPTURE` | PS2 | See [Learned code](#learned-code). |
