@@ -652,6 +652,14 @@ wasm_br_cmp_imm :: proc(a: ^Asm, c: Cond, r: Reg, v: u32, l: Label) {
 	wa_br_if(a, l)
 }
 
+wasm_br_cmp :: proc(a: ^Asm, c: Cond, r1, r2: Reg, l: Label) {
+	wa_flush(a)
+	wa_get(a, wa_reg(r1))
+	wa_get(a, wa_reg(r2))
+	emit8(a, COND_OP[c])
+	wa_br_if(a, l)
+}
+
 wasm_br_state64_below :: proc(a: ^Asm, off: u32, limit: int, l: Label) {
 	wa_flush(a)
 	if off == a.cached64 {

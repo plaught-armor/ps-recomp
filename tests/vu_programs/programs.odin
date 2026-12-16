@@ -671,6 +671,41 @@ DELAY := []u32 {
 // Entries at each part, and inside the first two windows.
 DELAY_PCS := []u32{0, 0x38, 0x48, 0x58, 0x60, 0x88, 0xb0, 0xd0, 0xf8}
 
+// Branches whose delay slot writes a VI (recomp/vu on_flags). Each part's
+// branch skips the pair after its slot when taken; vi3 counts the slots.
+//   0x30: IBNE vi1, vi2 (5, 6), slot IADDIU vi3: no source, so compiled
+//         code compares after the slot on the flags; taken, vi4 stays.
+//   0x48: IBGEZ vi1 (5), the same slot: taken, vi8 stays.
+//   0x60: IBNE vi5, vi6 (5, 5), slot IADDIU vi5 += 1: the branch reads
+//         the 5 from before its slot, so not taken (the 6 after would
+//         take it); vi9 = 1.
+//   0x78: IBGEZ vi7 (0), slot ISUBIU vi7 -= 1: taken on the 0 (not on
+//         the -1 after); vi10 stays.
+SLOT_VI := []u32 {
+	lower_op(IADDIU, 0, 1, 0, 5), NOP_U,
+	lower_op(IADDIU, 0, 2, 0, 6), NOP_U,
+	lower_op(IADDIU, 0, 5, 0, 5), NOP_U,
+	lower_op(IADDIU, 0, 6, 0, 5), NOP_U,
+	lower_op(IADDIU, 0, 7, 0, 0), NOP_U,
+	NOP_L, NOP_U,
+	lower_op(IBNE, 0, 1, 2, 2), NOP_U, // 0x30
+	lower_op(IADDIU, 0, 3, 3, 1), NOP_U,
+	lower_op(IADDIU, 0, 4, 0, 1), NOP_U,
+	lower_op(IBGEZ, 0, 0, 1, 2), NOP_U, // 0x48
+	lower_op(IADDIU, 0, 3, 3, 1), NOP_U,
+	lower_op(IADDIU, 0, 8, 0, 1), NOP_U,
+	lower_op(IBNE, 0, 5, 6, 2), NOP_U, // 0x60
+	lower_op(IADDIU, 0, 5, 5, 1), NOP_U,
+	lower_op(IADDIU, 0, 9, 0, 1), NOP_U,
+	lower_op(IBGEZ, 0, 0, 7, 2), NOP_U, // 0x78
+	lower_op(ISUBIU, 0, 7, 7, 1), NOP_U,
+	lower_op(IADDIU, 0, 10, 0, 1), NOP_U,
+	NOP_L, NOP_U | E_BIT, // 0x90
+	NOP_L, NOP_U,
+}
+// Entries at each part, which then reads the VIs it is entered with.
+SLOT_VI_PCS := []u32{0, 0x30, 0x48, 0x60, 0x78}
+
 // The branch VI delay worked out at compile time (recomp/vu
 // fix_branches), entered at 0 only: the four pairs before each of the
 // first four branches run in a line, the last's hold a jump target. Each
@@ -974,7 +1009,7 @@ programs :: proc() -> (progs: [dynamic]Prog) {
 	// entered at each pc.
 	late := [?]struct {
 		words, pcs: []u32,
-	}{{LATE_MAC, LATE_MAC_PCS}, {LATE_CLIP, LATE_CLIP_PCS}, {LATE_BRANCH, LATE_BRANCH_PCS}, {LATE_BRANCH_FALL, LATE_BRANCH_FALL_PCS}, {Q_LAT, Q_LAT_PCS}, {Q_BRANCH, Q_BRANCH_PCS}, {Q_LOOP, AT_0}, {Q_STALL, Q_STALL_PCS}, {P_STALL, P_STALL_PCS}, {FS_READ, FS_READ_PCS}, {FS_STICKY, AT_0}, {FS_LOW, FS_LOW_PCS}, {FSSET_PAIR, FSSET_PAIR_PCS}, {FS_DEPTH, FS_DEPTH_PCS}, {FCSET_PAIR, FCSET_PAIR_PCS}, {DELAY, DELAY_PCS}, {FIX, AT_0}, {FIX_CHAIN, AT_0}, {FIX_INTO, AT_0}}
+	}{{LATE_MAC, LATE_MAC_PCS}, {LATE_CLIP, LATE_CLIP_PCS}, {LATE_BRANCH, LATE_BRANCH_PCS}, {LATE_BRANCH_FALL, LATE_BRANCH_FALL_PCS}, {Q_LAT, Q_LAT_PCS}, {Q_BRANCH, Q_BRANCH_PCS}, {Q_LOOP, AT_0}, {Q_STALL, Q_STALL_PCS}, {P_STALL, P_STALL_PCS}, {FS_READ, FS_READ_PCS}, {FS_STICKY, AT_0}, {FS_LOW, FS_LOW_PCS}, {FSSET_PAIR, FSSET_PAIR_PCS}, {FS_DEPTH, FS_DEPTH_PCS}, {FCSET_PAIR, FCSET_PAIR_PCS}, {DELAY, DELAY_PCS}, {SLOT_VI, SLOT_VI_PCS}, {FIX, AT_0}, {FIX_CHAIN, AT_0}, {FIX_INTO, AT_0}}
 	for l in late {
 		for u in vu.Unit {append(&progs, Prog{l.words, u, nil, l.pcs, nil}, Prog{l.words, u, l.pcs, l.pcs, nil})}
 	}

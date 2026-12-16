@@ -2513,6 +2513,18 @@ br_cmp_imm :: proc(a: ^Asm, c: Cond, r: Reg, v: u32, l: Label) {
 	}
 }
 
+// Go to l when r1 c r2 (32 bits).
+br_cmp :: proc(a: ^Asm, c: Cond, r1, r2: Reg, l: Label) {
+	switch a.arch {
+	case .X64_SysV, .X64_Win:
+		x64_br_cmp(a, c, r1, r2, l)
+	case .Arm64:
+		a64_br_cmp(a, c, r1, r2, l)
+	case .Wasm32:
+		wasm_br_cmp(a, c, r1, r2, l)
+	}
+}
+
 // Go to l when the 64-bit state field at off is below the u64 at the
 // address in import `limit`.
 br_state64_below :: proc(a: ^Asm, off: u32, limit: string, l: Label) {

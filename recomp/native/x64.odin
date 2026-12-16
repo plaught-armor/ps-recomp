@@ -1654,6 +1654,11 @@ x64_br_cmp_imm :: proc(a: ^Asm, c: Cond, r: Reg, v: u32, l: Label) {
 	jump(a, int(CC[c]), l)
 }
 
+x64_br_cmp :: proc(a: ^Asm, c: Cond, r1, r2: Reg, l: Label) {
+	op_rr(a, false, 0x39, X64_REG[r2], X64_REG[r1]) // cmp r1, r2
+	jump(a, int(CC[c]), l)
+}
+
 x64_br_state64_below :: proc(a: ^Asm, off: u32, limit: int, l: Label) {
 	op_imp(a, true, 0x8b, RCX, limit) // mov rcx, [slot]
 	emit8(a, 0x48, 0x8b, 0x09) // mov rcx, [rcx]

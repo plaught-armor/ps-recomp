@@ -57,6 +57,7 @@ Kind :: enum u8 {
 	Call3, // f3 of registers d, s, r
 	Br_Zero, // flag: nonzero
 	Br_Cmp, // r c imm
+	Br_Cmp_Reg, // d c s
 	Br_Below,
 	Br_Byte, // imm: mask bit, or 8 for the whole byte
 	Loop,
@@ -232,13 +233,15 @@ expect :: proc(c: Case, x, y: u32) -> u32 {
 		return x % v if c.imm == 1 else x / v
 	case .Call3:
 		return f3(vals(c.d, x, y), vals(c.s, x, y), vals(c.r, x, y))
-	case .Br_Zero, .Br_Cmp, .Br_Below, .Br_Byte:
+	case .Br_Zero, .Br_Cmp, .Br_Cmp_Reg, .Br_Below, .Br_Byte:
 		taken: bool
 		#partial switch c.kind {
 		case .Br_Zero:
 			taken = (x == 0) != c.flag
 		case .Br_Cmp:
 			taken = cond(c.c, x, c.imm) == 1
+		case .Br_Cmp_Reg:
+			taken = cond(c.c, x, y) == 1
 		case .Br_Below:
 			taken = cycles_of(x, y) < next_of(x, y)
 		case .Br_Byte:
@@ -805,6 +808,15 @@ other :: proc(r: native.Reg) -> native.Reg {
 
 IMMS := [?]u32{0, 1, 5, 31, 0x7f, 0x80, 0xfff, 0x1000, 0xffff, 0x10000, 0x12340000, 0xffff0000, 0x12345678, 0x7fffffff, 0x80000000, 0xffffff80, 0xffffffff}
 
+// The register a branch case sets to say whether it was taken: one it does
+// not compare.
+flag_reg :: proc(c: Case) -> native.Reg {
+	for f in ([?]native.Reg{.LD, .T, .A}) {
+		if f != c.d && (c.kind != .Br_Cmp_Reg || f != c.s) {return f}
+	}
+	unreachable()
+}
+
 // A branch to l that a case of kind k (on register d) describes.
 branch :: proc(c: Case, l: native.Label) {
 	#partial switch c.kind {
@@ -812,6 +824,8 @@ branch :: proc(c: Case, l: native.Label) {
 		native.br_zero(&a, c.d, l, c.flag)
 	case .Br_Cmp:
 		native.br_cmp_imm(&a, c.c, c.d, c.imm, l)
+	case .Br_Cmp_Reg:
+		native.br_cmp(&a, c.c, c.d, c.s, l)
 	case .Br_Below:
 		native.br_state64_below(&a, CYCLES, "next", l)
 	case .Br_Byte:
@@ -934,11 +948,18 @@ build_main :: proc() {
 			}
 		}
 	}
+	for d in native.Reg {
+		for s in native.Reg {
+			if s == d {continue}
+			for cc in native.Cond {append(&brs, Case{kind = .Br_Cmp_Reg, c = cc, d = d, s = s})}
+		}
+	}
 	append(&brs, Case{kind = .Br_Below})
 	for m in 0 ..= 8 {append(&brs, Case{kind = .Br_Byte, imm = u32(m)})}
 	for c in brs {
-		f: native.Reg = .LD if c.d != .LD else .T
+		f := flag_reg(c)
 		load_vals()
+		if c.kind == .Br_Cmp_Reg {native.state_load(&a, c.s, IN1)}
 		native.state_load(&a, c.d, IN0)
 		skip := native.new_label(&a)
 		native.mov_imm(&a, f, 0)
@@ -951,8 +972,9 @@ build_main :: proc() {
 	// makes one inverted jump to L2, and then a jmp to its own end, which it
 	// drops.
 	for c in brs {
-		f: native.Reg = .LD if c.d != .LD else .T
+		f := flag_reg(c)
 		load_vals()
+		if c.kind == .Br_Cmp_Reg {native.state_load(&a, c.s, IN1)}
 		native.state_load(&a, c.d, IN0)
 		taken, past, next := native.new_label(&a), native.new_label(&a), native.new_label(&a)
 		native.mov_imm(&a, f, 1)

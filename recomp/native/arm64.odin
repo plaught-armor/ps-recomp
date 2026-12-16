@@ -578,6 +578,11 @@ a64_br_cmp_imm :: proc(a: ^Asm, c: Cond, r: Reg, v: u32, l: Label) {
 	branch(a, 0x54000000 | CC[c], .A64_B19, l)
 }
 
+a64_br_cmp :: proc(a: ^Asm, c: Cond, r1, r2: Reg, l: Label) {
+	rrr(a, 0x6b00001f, 0, A64_REG[r1], A64_REG[r2]) // cmp w1, w2
+	branch(a, 0x54000000 | CC[c], .A64_B19, l)
+}
+
 a64_br_state64_below :: proc(a: ^Asm, off: u32, limit: int, l: Label) {
 	load_imp(a, T0, limit)
 	emit32(a, 0xf9400000 | T0 << 5 | T0) // ldr x12, [x12]

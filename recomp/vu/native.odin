@@ -519,6 +519,11 @@ carry_stubs: int
 // fixed (fix_branches).
 @(private = "file")
 delayed_branches, fixed_branches: int
+// The conditional branches native_program has emitted, and those of them
+// that compare after the delay slot and jump on the host flags
+// (branch_on_flags).
+@(private = "file")
+cond_branches, flag_branches: int
 // The flag shift copies native_program's pairs demand, and those of them
 // left out as dead (Track.same).
 @(private = "file")
@@ -2228,6 +2233,65 @@ micro_branch :: proc(a: ^native.Asm, u: Unit, lw, pc, mask: u32, delayed: bool, 
 	}
 }
 
+// Whether the lower op of pair p can write vi[it] or vi[is] (as the
+// interpreter indexes, by the low 4 bits, vi[0] too): vih_entry's writers,
+// the link of BAL and JALR, and XTOP and XITOP.
+@(private = "file")
+pair_writes_vi :: proc(p: Pair, it, is: u32) -> bool {
+	if p.uw & (1 << 31) != 0 {return false} // I bit: the lower word is a float
+	lw := p.lw
+	hit :: proc(n, it, is: u32) -> bool {return n & 15 == it || n & 15 == is}
+	if e := vih_entry(p.uw, lw); e & VIH_WRITE != 0 && hit(e >> 16, it, is) {return true}
+	switch lw >> 25 {
+	case 0x21, 0x25: return hit(lw >> 16, it, is) // BAL, JALR
+	case 0x40:
+		if lw & 0x3c == 0x3c {
+			k := ((lw >> 4) & 0x7c) | (lw & 3)
+			if k == 0x68 || k == 0x69 {return hit(lw >> 16, it, is)} // XTOP, XITOP
+		}
+	}
+	return false
+}
+
+// Whether conditional branch i compares its VIs after its delay slot and
+// jumps on the host flags (branch_on_flags) instead of holding the
+// condition in T across the slot: when it reads them as they are (not
+// through vu.vi_branch, nor fixed from SCR_VI) and the slot, compiled
+// here, writes neither. On console a branch reads its VIs as they are at
+// its own pair, so a slot that writes one keeps the T path.
+@(private = "file")
+on_flags :: proc(pairs: []Pair, ext: []bool, i: int, delayed: bool, saved: [2]bool) -> bool {
+	p := pairs[i]
+	switch p.lw >> 25 {
+	case 0x28, 0x29, 0x2c ..= 0x2f:
+	case: return false
+	}
+	if delayed || saved[0] || saved[1] {return false}
+	if i + 1 >= len(pairs) || (ext != nil && !ext[i + 1]) {return false}
+	it, is := (p.lw >> 16) & 15, (p.lw >> 11) & 15
+	if p.lw >> 25 >= 0x2c {it = is} // IBLTZ and on read only is
+	return !pair_writes_vi(pairs[i + 1], it, is)
+}
+
+// Go to not_taken unless branch lw (on_flags) is taken: a compare of its
+// VIs and a jump on the flags, no setcc. Uses A and B.
+@(private = "file")
+branch_on_flags :: proc(a: ^native.Asm, u: Unit, lw: u32, not_taken: native.Label) {
+	it, is := (lw >> 16) & 15, (lw >> 11) & 15
+	switch op := lw >> 25; op {
+	case 0x28, 0x29: // IBEQ, IBNE
+		vi_get(a, u, .A, it)
+		vi_get(a, u, .B, is)
+		native.br_cmp(a, native.Cond.Ne if op == 0x28 else native.Cond.Eq, .A, .B, not_taken)
+	case 0x2c ..= 0x2f: // IBLTZ, IBGTZ, IBLEZ, IBGEZ
+		NOT_TAKEN := [4]native.Cond{.Ge, .Le, .Gt, .Lt}
+		vi_get(a, u, .A, is, signed = true)
+		native.br_cmp_imm(a, NOT_TAKEN[op - 0x2c], .A, 0, not_taken)
+	case:
+		panic("vu: branch_on_flags of a branch with no VI condition")
+	}
+}
+
 // The constants a span reads most, held in registers where the target has
 // them to spare (native.func_begin's consts): clamp's, in Jak's hottest VU
 // spans about 2 in 3 of their 16-byte loads from the state, and those spans
@@ -3051,17 +3115,25 @@ native_program :: proc(a: ^native.Asm, words: []u32, ext: []bool, entries: []u32
 				delayed_branches += 1
 				fixed_branches += int(fix[i].fixed)
 			}
-			micro_branch(a, u, p.lw, pc, mask, delayed[i] && !fix[i].fixed, fix[i].saved)
+			cond := op >= 0x28
+			// A branch on the flags compares after its slot, so reads no T.
+			flags := cond && on_flags(pairs, ext, i, delayed[i] && !fix[i].fixed, fix[i].saved)
+			cond_branches += int(cond)
+			flag_branches += int(flags)
+			if !flags {micro_branch(a, u, p.lw, pc, mask, delayed[i] && !fix[i].fixed, fix[i].saved)}
 			micro_wait_pair(a, u, next, pc + 8, slow, k, waits_after(p, p.waits))
 			not_taken, go := native.new_label(a), native.new_label(a)
-			cond := op >= 0x28
 			reg := op == 0x24 || op == 0x25
 			// Each path adds the pairs pending less the carry of the label
 			// it jumps to (none: the dispatch, a leave, a forward label).
 			pend := i64(cycle_pend)
 			cycle_pend = 0
 			carry_go := reg ? 0 : carry_at(carry, branch_target(p.lw, pc, mask))
-			if cond {native.br_zero(a, .T, not_taken)}
+			if flags {
+				branch_on_flags(a, u, p.lw, not_taken)
+			} else if cond {
+				native.br_zero(a, .T, not_taken)
+			}
 			cycle_add(a, u, pend - carry_go)
 			// As emit_program: the interpreter's jumps clear Vu.vih.
 			t := int(branch_target(p.lw, pc, mask) / 8)
@@ -3195,6 +3267,7 @@ native_programs :: proc(a: ^native.Asm, img: mips.Image, capture: string, u: Uni
 	progs := load_programs(img, capture, u) or_return
 	carry_stubs = 0
 	delayed_branches, fixed_branches = 0, 0
+	cond_branches, flag_branches = 0, 0
 	shift_copies, shift_elided = 0, 0
 	flag_writers, lazy_writers = 0, 0
 	wide_refused, wide_batched, wide_checks, wide_check_bytes = {}, 0, 0, 0
@@ -3223,6 +3296,7 @@ native_programs :: proc(a: ^native.Asm, img: mips.Image, capture: string, u: Uni
 		fmt.eprintfln("vu1: wide: %d loops batched; refused:%s; %d checks, %d bytes of checks", wide_batched, strings.to_string(sb), wide_checks, wide_check_bytes)
 	}
 	fmt.eprintfln("vu%d: %d delayed branches, %d of them fixed at compile time", int(u), delayed_branches, fixed_branches)
+	fmt.eprintfln("vu%d: %d of %d conditional branches compare after the delay slot, on the flags", int(u), flag_branches, cond_branches)
 	fmt.eprintfln("vu%d: %d flag shift copies, %d of them dead and left out", int(u), shift_copies, shift_elided)
 	if u == .VU1 {fmt.eprintfln("vu1: %d of %d flag writers lazy, status kept %x", lazy_writers, flag_writers, status)}
 	return true
