@@ -95,6 +95,13 @@ Ctx :: struct {
 	// Whether an add_free primitive writes frame alpha: then every
 	// primitive of its run must write the same alpha (hw_draw).
 	add_alpha:               bool,
+	// Whether a sprite writes one word to every pixel it covers, whatever
+	// the pixel held: no texture, fog, blend, dither or SCANMSK row skip, a
+	// PSMCT32 frame under no FBMSK or DATE, no Z write and no Z test that
+	// can fail, and an alpha test that passes or always fails writing the
+	// frame (FB_ONLY). Fills of whole pages store that word in place of a
+	// draw (gpu.odin hw_fill).
+	fill_ok:                 bool,
 	frow, zrow:              Row,
 	px:                      Pixel_Proc, // pixel or a fast proc (px_pick)
 	row:                     Tri_Row_Proc, // tri_row or a fast one (px_pick)
@@ -290,6 +297,7 @@ decode_ctx :: proc(prim: u64) -> (c: Ctx) #no_bounds_check {
 	alpha_one := !c.iip && !(c.tme && r[0x06 + n] & (1 << 34) != 0)
 	c.add_free = c.abe && !c.pabe && c.d == 1 && c.a != 1 && c.b != 1 && c.c != 1 && (!c.colclamp || c.b >= 2 || c.a == c.b) && (c.fpsm == PSMCT24 || c.fpsm == PSMCT32) && c.fbmsk & 0xff_ffff == 0 && (alpha_kept || alpha_one) && !c.z_write && !c.date && !(c.ate && c.afail == 3) && r[0x45] & 1 == 0
 	c.add_alpha = !alpha_kept
+	c.fill_ok = !c.tme && !c.fge && !c.abe && c.fpsm == PSMCT32 && c.fbmsk == 0 && !c.date && !c.z_write && (!c.zte || c.ztst == 1) && (!c.ate || c.atst == 1 || c.atst == 0 && c.afail == 1) && c.scan < 2 && r[0x45] & 1 == 0
 	c.frow, c.zrow = row_init(c.fpsm), row_init(c.zpsm)
 
 	if c.tme {

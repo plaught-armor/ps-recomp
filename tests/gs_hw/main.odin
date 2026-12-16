@@ -263,6 +263,8 @@ CASES := [?]Case {
 	{"clut run prior", clut_run_prior},
 	{"clut run cap", clut_run_cap},
 	{"clut run list", clut_run_list},
+	{"fill strips", fill_strips},
+	{"fill fallbacks", fill_fallbacks},
 	{"mid stream", mid_stream},
 }
 
@@ -901,6 +903,157 @@ fill_rows :: proc(y, h, rgba, z: u64) {
 	gs.gs_write(0x01, rgba)
 	gs.gs_write(0x05, (y << 4) << 16 | z << 32)
 	gs.gs_write(0x05, W << 4 | ((y + h) << 4) << 16 | z << 32)
+}
+
+// An untextured sprite from (x0, y0) to (x1, y1), whole pixels, at z 1.
+@(private = "file")
+fill_box :: proc(x0, y0, x1, y1, rgba: u64) {
+	gs.gs_write(0x00, 6) // PRIM: SPRITE
+	gs.gs_write(0x01, rgba)
+	gs.gs_write(0x05, x0 << 4 | (y0 << 4) << 16 | 1 << 32)
+	gs.gs_write(0x05, x1 << 4 | (y1 << 4) << 16 | 1 << 32)
+}
+
+@(private = "file")
+scissor :: proc(x0, x1, y0, y1: u64) {gs.gs_write(0x40, x0 | x1 << 16 | y0 << 32 | y1 << 48)}
+
+// TEST: alpha test NEVER writing the frame only (FB_ONLY), Z test ALWAYS.
+@(private = "file")
+FILL_TEST :: 1 | 1 << 12 | 1 << 16 | 1 << 17
+
+// Constant sprites over whole pages (gs hw_fill), as sotc clears its
+// buffers: a full-frame sprite drawn once per 64-pixel scissor strip, then
+// a Gouraud one (a sprite's colour is its second vertex's) under FBA, then
+// fills around pending draws: one meeting none of them, which runs ahead
+// of the pass, with a draw after it reading its pages; one over pages a
+// pending draw writes and one over pages a pending draw reads, which end
+// the pass first. Then ATE off, ATST ALWAYS, and two pages of one row.
+// FILL_STRIPS of them store their word; the draws compare to software.
+@(private = "file")
+FILL_STRIPS :: 10
+
+@(private = "file")
+fill_strips :: proc() {
+	TBP :: 160 * 32
+	picture(0, 4, W, 256)
+	picture(64 * 32, 4, W, 256, 0, 3)
+	picture(TBP, 4, W, 64, 0, 2)
+	setup(4 << 16, 0x100 | ZMSK, FILL_TEST, 0, tex0(TBP, 4, 8, 6))
+	for k in u64(0) ..< 4 {
+		scissor(64 * k, 64 * k + 63, 0, 255)
+		fill_box(0, 0, W, 256, box_rgba(k, 3))
+	}
+	scissor(0, W - 1, 0, 255)
+	gs.gs_write(0x4a, 1) // FBA_1
+	gs.gs_write(0x00, 6 | 1 << 3) // PRIM: SPRITE, IIP
+	gs.gs_write(0x01, 0x10203040)
+	gs.gs_write(0x05, (32 << 4) << 16 | 1 << 32)
+	gs.gs_write(0x01, 0x01020304)
+	gs.gs_write(0x05, W << 4 | (96 << 4) << 16 | 1 << 32)
+	gs.gs_write(0x4a, 0)
+	gs.gs_write(0x4c, 64 | 4 << 16) // FRAME_1: page 64
+	tex_rows(0, 64, 8, 8, W << 4 + 8, 64 << 4 + 8, 1)
+	gs.gs_write(0x4c, 4 << 16)
+	fill_box(0, 128, W, 192, box_rgba(5, 3))
+	gs.gs_write(0x4c, 64 | 4 << 16)
+	gs.gs_write(0x06, tex0(0, 4, 8, 8)) // TEX0_1: the frame at page 0
+	tex_rows(64, 64, 8, 128 << 4 + 8, W << 4 + 8, 192 << 4 + 8, 1)
+	fill_box(0, 0, W, 64, box_rgba(6, 3))
+	gs.gs_write(0x4c, 4 << 16)
+	fill_box(0, 128, W, 192, box_rgba(7, 3))
+	gs.gs_write(0x47, 1 << 16 | 1 << 17) // TEST_1: Z test ALWAYS
+	fill_box(0, 192, W, 256, box_rgba(8, 3))
+	gs.gs_write(0x47, 1 | 1 << 1 | 1 << 16 | 1 << 17) // TEST_1: ATST ALWAYS
+	fill_box(0, 0, 128, 32, box_rgba(9, 3))
+	gs.gs_write(0x47, 0)
+	scissor(0, W - 1, 0, H - 1)
+}
+
+// Sprites over whole pages that must draw: each misses one rule of
+// Ctx.fill_ok or of hw_fill (pages in part, scissor off a page, corners
+// off whole pixels, a texture, blend, DATE, a Z write, a Z test that can
+// fail, an alpha test that can pass or keeps RGB only, dither, SCANMSK,
+// FBMSK, fog, PSMCT16). None stores a word.
+@(private = "file")
+fill_fallbacks :: proc() {
+	TBP :: 160 * 32
+	picture(0, 4, W, 256)
+	setup(4 << 16, 0x100 | ZMSK, FILL_TEST, 0, tex0(TBP, 4, 8, 6))
+	scissor(0, W - 1, 0, 255)
+	fill_box(0, 0, W, 48, box_rgba(0, 4))
+	scissor(0, 62, 0, 255)
+	fill_box(0, 0, W, 256, box_rgba(1, 4))
+	scissor(0, W - 1, 0, 255)
+	gs.gs_write(0x00, 6) // PRIM: SPRITE, x from 1/2
+	gs.gs_write(0x01, box_rgba(2, 4))
+	gs.gs_write(0x05, 8 | 1 << 32)
+	gs.gs_write(0x05, W << 4 | (64 << 4) << 16 | 1 << 32)
+	tex_rows(64, 64, 8, 8, W << 4 + 8, 64 << 4 + 8, 1)
+	gs.gs_write(0x42, 1 << 2 | 1 << 6) // ALPHA_1: (Cs - Cd) * As + Cd
+	gs.gs_write(0x00, 6 | 1 << 6) // PRIM: SPRITE, ABE
+	gs.gs_write(0x01, box_rgba(3, 4) & 0xffffff | 0x40 << 24)
+	gs.gs_write(0x05, (128 << 4) << 16 | 1 << 32)
+	gs.gs_write(0x05, W << 4 | (192 << 4) << 16 | 1 << 32)
+	gs.gs_write(0x42, 0)
+	gs.gs_write(0x47, FILL_TEST | 1 << 14) // TEST_1: DATE
+	fill_box(0, 192, W, 256, box_rgba(4, 4))
+	gs.gs_write(0x4e, 0x100) // ZBUF_1: Z written
+	gs.gs_write(0x47, 1 << 16 | 1 << 17) // TEST_1: Z test ALWAYS
+	fill_box(0, 0, W, 64, box_rgba(5, 4))
+	gs.gs_write(0x4e, 0x100 | ZMSK)
+	gs.gs_write(0x47, 1 | 1 << 12 | 1 << 16 | 2 << 17) // TEST_1: ATST NEVER, Z GEQUAL
+	fill_box(0, 64, W, 128, box_rgba(6, 4))
+	gs.gs_write(0x47, 1 | 2 << 1 | 0x40 << 4 | 1 << 16 | 1 << 17) // TEST_1: ATST LESS 0x40, KEEP
+	fill_box(0, 128, W, 192, box_rgba(7, 4))
+	gs.gs_write(0x47, 1 | 3 << 12 | 1 << 16 | 1 << 17) // TEST_1: ATST NEVER, RGB_ONLY
+	fill_box(0, 192, W, 256, box_rgba(8, 4))
+	gs.gs_write(0x47, FILL_TEST)
+	gs.gs_write(0x44, 0x7654_3210_fedc_ba98) // DIMX
+	gs.gs_write(0x45, 1) // DTHE
+	fill_box(0, 0, W, 64, box_rgba(9, 4))
+	gs.gs_write(0x45, 0)
+	gs.gs_write(0x22, 2) // SCANMSK: even rows
+	fill_box(0, 64, W, 128, box_rgba(10, 4))
+	gs.gs_write(0x22, 0)
+	gs.gs_write(0x4c, 4 << 16 | 0xff << 32) // FRAME_1: FBMSK red
+	fill_box(0, 128, W, 192, box_rgba(11, 4))
+	gs.gs_write(0x4c, 4 << 16)
+	gs.gs_write(0x3d, 0x204060) // FOGCOL
+	gs.gs_write(0x00, 6 | 1 << 5) // PRIM: SPRITE, FGE
+	gs.gs_write(0x01, box_rgba(12, 4))
+	gs.gs_write(0x04, (192 << 4) << 16 | 1 << 32 | 0x80 << 56) // XYZF2
+	gs.gs_write(0x04, W << 4 | (256 << 4) << 16 | 1 << 32 | 0x80 << 56)
+	gs.gs_write(0x4c, 32 | 4 << 16 | PSMCT16 << 24) // FRAME_1: page 32, PSMCT16
+	fill_box(0, 0, W, 128, box_rgba(13, 4))
+	gs.gs_write(0x4c, 4 << 16)
+	gs.gs_write(0x47, 0)
+	scissor(0, W - 1, 0, H - 1)
+}
+
+// A case stores want sprites as fills (gs hw_fill).
+@(private = "file")
+fill_count :: proc(scale: u32, name: string, draw: proc(), want: u64) {
+	n0 := gs.probe_hw_fill()
+	draw()
+	if n := gs.probe_hw_fill() - n0; n != want {
+		fail("FAIL gs_hw scale %d, %s: %d sprites stored as fills, want %d", scale, name, n, want)
+	}
+}
+
+// Fills leave every layer as drawing the same sprites does.
+@(private = "file")
+fill_vs_draw :: proc(scale: u32) {
+	layers :: proc(scale: u32, off: bool) -> []u32 {
+		gs.probe_hw_fill_off(off)
+		fill_strips()
+		gs.probe_hw_fill_off(false)
+		out := make([]u32, int(scale * scale) * gs.VRAM_WORDS, context.temp_allocator)
+		for i in 0 ..< int(scale * scale) {gs.probe_hw_layer(u32(i), out[i * gs.VRAM_WORDS:][:gs.VRAM_WORDS])}
+		return out
+	}
+	if !slice.equal(layers(scale, false), layers(scale, true)) {
+		fail("FAIL gs_hw scale %d, fill strips: the GPU's layers differ from drawing the sprites", scale)
+	}
 }
 
 // A textured sprite over frame rows y..y + h - 1, the full width, UV
@@ -2121,6 +2274,9 @@ child :: proc(scale: u32, gst: bool) -> ! {
 	add_count(scale, "add 16", add_16, 0)
 	add_count(scale, "add dither", add_dither, 0)
 	add_count(scale, "add z on frame", add_z_frame, 0)
+	fill_vs_draw(scale)
+	fill_count(scale, "fill strips", fill_strips, FILL_STRIPS)
+	fill_count(scale, "fill fallbacks", fill_fallbacks, 0)
 	own_vs_snap(scale, "own pixel", own_pixel)
 	own_vs_snap(scale, "own pixel t4hh", own_t4hh)
 	own_vs_snap(scale, "own pixel t8h", own_t8h)

@@ -136,6 +136,9 @@ own_off: bool
 // hw.snap (tests/gs_hw counts the pages copied).
 @(private)
 direct_mut: int
+// Every fill (hw_fill) drawn as a primitive (tests/gs_hw compares the two).
+@(private)
+fill_off: bool
 // Mutants of hw_snap's hoist for tests/gs_hw, which must fail under each:
 // 1 hoists past blocks of the open pass, 2 past pages its draws read from
 // hw.snap, 3 without marking the copied pages as read by an op. -1 never
@@ -177,6 +180,12 @@ Upload_PC :: struct {
 Copy_PC :: struct {
 	vram:                                                       vk.DeviceAddress,
 	sbp, sbw, spsm, dbp, dbw, dpsm, sx, sy, dx, dy, w, h, layers: u32,
+}
+// shaders/fill.comp: word over rows of cols pages from page, per_row apart.
+@(private)
+Fill_PC :: struct {
+	vram:                     vk.DeviceAddress,
+	page, per_row, cols, word: u32,
 }
 @(private)
 Clut_PC :: struct {
@@ -283,6 +292,7 @@ hw: struct {
 	add_run:             bool, // the open pass, or the next one, draws with prim_add
 	add_a:               u32, // the alpha the open pass's add run writes, or ADD_A_NONE
 	scan, clut, decode, fsr: vk.Pipeline,
+	fill:                vk.Pipeline, // shaders/fill.comp (hw_fill)
 	clut_list:           vk.Pipeline,
 	fsr_on:              bool,
 	// Window only, for interlaced frame mode (frame_fields): the last
@@ -380,6 +390,7 @@ hw: struct {
 	snap_draws:          u64,
 	zpre_draws:          u64, // primitives drawn with ZPRE (tests/gs_hw)
 	add_draws:           u64, // primitives drawn in add runs (tests/gs_hw)
+	fills:               u64, // sprites stored by hw_fill (tests/gs_hw)
 	// Writes to local memory in command order: seq counts them and page_seq
 	// holds the last to write each page. A decoded texture is valid while no
 	// page of its span has been written since it was decoded.
@@ -565,6 +576,7 @@ hw_init :: proc(win: ^sdl.Window, scale: u32) -> bool {
 	hw.clut_list = core.vk_compute_pipeline(#load("shaders/clut_list.comp.spv"), hw.comp_layout)
 	hw.decode = core.vk_compute_pipeline(#load("shaders/decode.comp.spv"), hw.comp_layout)
 	hw.fsr = core.vk_compute_pipeline(#load("shaders/fsr.comp.spv"), hw.comp_layout)
+	hw.fill = core.vk_compute_pipeline(#load("shaders/fill.comp.spv"), hw.comp_layout)
 	hw.fsr_on = core.env("UPSCALER") == "fsr1"
 	census_on = core.env("GS_CENSUS") == "1"
 	gts_init()
@@ -1337,6 +1349,16 @@ probe_hw_own :: proc() -> (own, snap: u64) {
 probe_hw_zpre :: proc() -> u64 {
 	gst_join(.Probe)
 	return hw.zpre_draws
+}
+// Test hooks for tests/gs_hw: sprites stored by hw_fill so far; off draws
+// every one.
+probe_hw_fill :: proc() -> u64 {
+	gst_join(.Probe)
+	return hw.fills
+}
+probe_hw_fill_off :: proc(off: bool) {
+	gst_join(.Probe)
+	fill_off = off
 }
 // Test hook for tests/gs_hw: primitives drawn in add runs so far.
 probe_hw_add :: proc() -> u64 {
@@ -2531,6 +2553,57 @@ sprite_snap :: proc(vs: []Hw_Vert, point: bool, fst: bool, tw, th: u32) {
 	}
 }
 
+// A sprite under Ctx.fill_ok covering whole PSMCT32 pages of its frame
+// stores its word there as an op (shaders/fill.comp) in place of a draw:
+// false leaves it to the draw. Every pixel it covers takes the same word
+// whatever it held: blend off, so frame_bits gives the colour's bytes
+// (COLCLAMP and the byte mask leave a byte), FBA's top bit, no FBMSK.
+// The colour is the second vertex's (flat or not, a sprite's colour is
+// b.c, hw_lanes). Corners on whole pixels cover pixels lo to hi - 1 and
+// every sample of each at any scale (clip_cover, sprite_snap leaves them),
+// so every layer takes the word. A sprite with fractional corners, or
+// pages it covers in part, draws.
+//
+// It orders as an upload does (hw_flush_upload_run): with no pending
+// draw or load touching its pages it runs ahead of the open pass, which
+// goes on; else it ends the pass. pages_write marks the pages written, as
+// an upload does, for the snaps and lookups that follow.
+@(private)
+hw_fill :: proc(c: ^Ctx) -> bool {
+	a, b := &queue[0], &queue[1]
+	lo, hi := [2]f32{min(a.x, b.x), min(a.y, b.y)}, [2]f32{max(a.x, b.x), max(a.y, b.y)}
+	// NaN fails floor(v) == v too.
+	if floor_f32(lo.x) != lo.x || floor_f32(lo.y) != lo.y || floor_f32(hi.x) != hi.x || floor_f32(hi.y) != hi.y {return false}
+	r, ok := clip_cover(c, lo, hi)
+	if !ok || c.fbp % 32 != 0 || r[2] >= c.fbw * 64 {return false}
+	if r[0] % 64 != 0 || (r[2] + 1) % 64 != 0 || r[1] % 32 != 0 || (r[3] + 1) % 32 != 0 {return false}
+	first := c.fbp / 32 + (r[1] / 32) * c.fbw + r[0] / 64
+	cols, rows := (r[2] + 1 - r[0]) / 64, (r[3] + 1 - r[1]) / 32
+	if hw.dpend != (Page_Set{}) {direct_commit()}
+	op: Op
+	hit := false
+	for row in 0 ..< rows {
+		span := [2]u32{(first + row * c.fbw) % PAGES, cols}
+		pages_mark(&op.dst, span)
+		pages_write(span)
+		hit ||= pages_hit(&hw.dirty, span) || pages_hit(&hw.tex_read, span) || pages_hit(&hw.z_read, span) || pages_hit(&hw.clut_src, span) || pages_hit(&hw.dread, span)
+	}
+	pc := Fill_PC{hw.vram.addr, first % PAGES, c.fbw, cols, rgba8(b.c) | (c.fba ? 0x8000_0000 : 0)}
+	hw.fills += 1
+	if hit || hw.rendering {
+		hw_dispatch(hw.fill, &pc, rows * cols * 32, hw.scale * hw.scale, &op)
+		return true
+	}
+	cmd := hw.slots[hw.cur].cmd
+	if hw_op_waits(&op) {hw_op_barrier(cmd)}
+	vk.CmdBindPipeline(cmd, .COMPUTE, hw.fill)
+	if gts.on {gts.open.kinds += {.Other}}
+	vk.CmdPushConstants(cmd, hw.comp_layout, {.COMPUTE}, 0, size_of(pc), &pc)
+	vk.CmdDispatch(cmd, rows * cols * 32, hw.scale * hw.scale, 1)
+	hw_op_done(&op)
+	return true
+}
+
 // Queue a primitive of `kind` from the vertex queue.
 @(private)
 hw_draw :: proc(c: ^Ctx, kind: u64) {
@@ -2540,6 +2613,7 @@ hw_draw :: proc(c: ^Ctx, kind: u64) {
 		s = &hw.slots[hw.cur]
 	}
 	hw_flush_upload()
+	if kind == 6 && c.fill_ok && !fill_off && !census_on && hw_fill(c) {return}
 	// A primitive that can write columns read in place earlier in the pass
 	// (snap_direct) comes after those reads: a new pass.
 	if hw.dread != (Page_Set{}) && direct_mut != 3 {

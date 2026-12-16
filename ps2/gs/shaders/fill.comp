@@ -1,0 +1,20 @@
+#version 460
+// One word over whole pages of local memory, in every layer (../gpu.odin
+// hw_fill): rows of cols pages, the first at page, each row per_row pages
+// past the last. A PSMCT32 page is 2048 words in a run.
+#include "common.glsl"
+
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform PC {
+	Words vram;
+	uint page, per_row, cols, word;
+} pc;
+
+void main() {
+	uint i = gl_GlobalInvocationID.x;
+	uint p = i >> 11u;
+	uint row = p / pc.cols, col = p - row * pc.cols;
+	uint at = (((pc.page + row * pc.per_row + col) & 511u) << 11u) | (i & 2047u);
+	pc.vram.w[gl_GlobalInvocationID.y * VRAM_WORDS + at] = pc.word;
+}
