@@ -12,6 +12,7 @@ odin run tests/wasm_sigs -collection:ps=.
 odin run tests/wasm_ctx_only -collection:ps=.
 odin run tests/vu_capture_delta -collection:ps=.
 odin run tests/ee_spin -collection:ps=.
+odin run tests/ee_spin_call -collection:ps=.
 odin run tests/ee_spin_flat -collection:ps=. -define:PS_FLAT=true
 odin run tests/fpu -collection:ps=.
 odin run tests/ee_mmi -collection:ps=.
@@ -175,6 +176,7 @@ from the jobs beside it.
 | `wasm_native` | `web/native.js` placing and releasing a wasm32 blob's functions in the function table (`node tests/wasm_native/run.mjs`, Node 24 or newer) |
 | `vu_capture_delta` | A mid-run VU conversion's capture delta (ps2/vu `capture_delta`) gives the converter the programs of the whole capture less those already converted; a delta from inside a record or past a bad record is refused |
 | `ee_spin` | The EE spin skip on synthetic loops: on and off end the same, cycles included; a pure spin, a same-value store, an INTC_STAT poll and two threads at one priority handing the EE back and forth with RotateThreadReadyQueue are skipped, and end the same when the other thread rotates at two sites in turn; a counter, a GIF_STAT poll and a timer poll are not |
+| `ee_spin_call` | The spin skip on native loops calling a leaf through `cpu.call` each pass: a learned leaf with a plain return and a registered one are skipped; an interpreted leaf, a learned one whose `jr $ra` goes to another address, and one called through `cpu.host_call` are not. Each runs with the skip on and off and both must end the same |
 | `ee_spin_flat` | The spin skip under FLAT (build with `-define:PS_FLAT=true`), where a call is no side effect and the probe compares the shadow stacks: a loop calling a function that only returns is skipped; one whose function counts in memory is not, nor one whose passes match in cpu.state but leave the innermost return address on the shadow stack other each pass (more than cpu.UNWIND_MAX calls open). Each runs with the skip on and off and both must end the same |
 | `ee_spin_wasm` | The spin skip under FLAT on `wasi_wasm32`: a wait loop interpreted, as a learned function, and as one calling another (`run.mjs` gives the build command; Node 24 or newer) |
 | `fpu` | EE FPU vectors |

@@ -39,9 +39,16 @@
 // code's direct calls, and FLAT's calls (the runner's and wasm32 native
 // code's in-line ones). What the call leaves behind that cpu.state does not
 // show is compared instead: FLAT's shadow stacks (kernel spin_flat_same),
-// and the in-line calls on the host stack (cpu.wasm_depth). cpu.call stays
-// a side effect: host code calling guest code (a handler, a hook), and x64
-// native code's calls that are not direct (a jalr, a target with no code).
+// and the in-line calls on the host stack (cpu.wasm_depth). x64 native code's
+// calls that are not direct (cpu.call: a jalr, a target with no code) are
+// code calling code too when they run native or learned code that returns
+// plainly: that code's own effects mark spin_dirty as they happen. What such
+// a call runs that is not native code marks SPIN_SIDE where it runs: the
+// interpreter (interp_start, interp_cross), learned code going on outside
+// its function (learned_goto) or a `jr $ra` that is no plain return
+// (interp_unwind_find), and a mod's chain (mod_enter, mod_hook,
+// mod_call_original). Host code calling guest code (a handler, a thread's
+// entry) is a side effect: cpu.host_call and cpu.thread_call mark it.
 //
 // SPIN=0 turns it off. STATS counts the cycles it skipped (cpu.spin_cycles);
 // they are not idle cycles.

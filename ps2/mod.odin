@@ -308,6 +308,7 @@ mod_jump_hook :: proc(pc: u32) {
 @(private = "file")
 mod_hook :: #force_inline proc(addr: u32, jumped: bool) {
 	if fn := mem.mod_native(addr); fn != nil {
+		cpu.spin_dirty |= cpu.SPIN_SIDE // a mod function (spin.odin)
 		fn()
 		return
 	}
@@ -331,6 +332,10 @@ mod_hook :: #force_inline proc(addr: u32, jumped: bool) {
 // else the function as with no mods.
 @(private)
 mod_enter :: proc(site: int) {
+	// A hooked site's call, through its table thunk or mod_hook: the
+	// chain's hooks and replacement are a side effect to the spin probe
+	// (spin.odin), as is the check of a site that is not live.
+	cpu.spin_dirty |= cpu.SPIN_SIDE
 	s := &mod_sites[site]
 	if !mod_live(site) {
 		if s.original != nil && !kernel.k.exec.text_off {
@@ -389,6 +394,7 @@ mod_original :: proc(site: int) {
 // (ps2.mod_call_original in native_imports).
 @(private)
 mod_call_original :: proc() {
+	cpu.spin_dirty |= cpu.SPIN_SIDE // a mod's call (spin.odin)
 	i := cpu.mod_inner
 	if i == nil || i.site < 0 || i.depth != cpu.mod_depth {mod_original_fatal()}
 	mod_original_resident(i.site)

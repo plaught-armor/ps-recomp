@@ -209,7 +209,7 @@ syscall :: proc(pc: u32) {
 	// A RotateThreadReadyQueue outside a handler does nothing but the
 	// scheduler's work, which the spin probe compares itself (spin.odin);
 	// what any other syscall does is a side effect to it. A program's own
-	// handler for it (SetSyscall) sets SPIN_SIDE in cpu.call.
+	// handler for it (SetSyscall) sets SPIN_SIDE in cpu.host_call.
 	if n == 0x2b && !cpu.in_interrupt {
 		spin_rotate()
 	} else {

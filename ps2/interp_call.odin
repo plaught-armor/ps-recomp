@@ -140,6 +140,9 @@ interp_start :: #force_inline proc(entry: u32, jumped: bool) {
 		cpu.learned_top = lr.prev
 		return
 	}
+	// The interpreter, LEARN and interp_enter's notes are not in the state
+	// the spin probe compares (spin.odin); learned code is native code.
+	cpu.spin_dirty |= cpu.SPIN_SIDE
 	interp_enter(entry)
 	if cpu.state.cycles >= cpu.state.next_event {kernel.run_events()}
 	run := interp_run(entry)
@@ -233,6 +236,7 @@ learned_return :: #force_inline proc(pc, t: u32) {
 // notes it under LEARN as a run from t, for the next blob. From code no
 // interp_call entered, a call, as before.
 learned_goto :: proc(pc, t: u32) {
+	cpu.spin_dirty |= cpu.SPIN_SIDE // goes on outside the function's code (spin.odin)
 	lr := cpu.learned_top
 	if lr == nil {
 		cpu.call(t)
@@ -373,6 +377,7 @@ interp_body :: proc(entry: u32, lf_in: ^core.Learn_Frame, run: cpu.Interp_Run, s
 // shadow stack's, as flat_unwind matches them.
 when !core.FLAT {
 	interp_cross :: proc(r: ^kernel.Cross_Run) {
+		cpu.spin_dirty |= cpu.SPIN_SIDE // the interpreter (spin.odin)
 		interp_cross_level(r, 0)
 	}
 
@@ -475,6 +480,10 @@ interp_calls :: #force_inline proc(ret, t: u32, direct: bool, gaps: u32) -> bool
 // address is the inner.
 @(private = "file")
 interp_unwind_find :: proc(t: u32, run: cpu.Interp_Run) -> bool {
+	// Every outcome is a side effect to the spin probe (spin.odin): an
+	// unwind, a jump, or a return the guest's `jr` did not make. A learned
+	// function's plain return never gets here (learned_return).
+	cpu.spin_dirty |= cpu.SPIN_SIDE
 	direct, gaps := run.direct, run.gaps
 	sp := u32(cpu.reg(&cpu.state.r, 29).d[0])
 	lm: ^cpu.Learned_Run

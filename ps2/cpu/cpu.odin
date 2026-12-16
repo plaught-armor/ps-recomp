@@ -272,10 +272,18 @@ lookup :: proc(addr: u32) -> Func_Proc #no_bounds_check {
 // makes such a call fatal.
 interp_hook: proc(addr: u32)
 
+// A guest call to addr. To the spin skip (ps2/spin.odin) it is code calling
+// code, no side effect of its own outside FLAT: a registered function is
+// native code, whose effects mark spin_dirty where they happen, and
+// interp_hook marks what it runs that is not (the interpreter, an unwind, a
+// mod's chain). Host code's calls are host_call and thread_call, which mark.
+// Under FLAT every call is the runner's nested one (flat_call), still a side
+// effect.
 call :: proc(addr: u32) {
-	spin_dirty |= SPIN_SIDE
 	// FLAT runs no recompiled code: every call goes to the interpreter.
-	when !core.FLAT {
+	when core.FLAT {
+		spin_dirty |= SPIN_SIDE
+	} else {
 		if fn := lookup(addr); fn != nil {
 			fn()
 			return
@@ -293,6 +301,7 @@ call :: proc(addr: u32) {
 // marks it on the chain, so an unwind never goes past it (ps2
 // interp_unwind_find) and a run it enters is not direct.
 host_call :: proc(addr: u32) {
+	spin_dirty |= SPIN_SIDE // host code calling guest code (ps2/spin.odin)
 	when core.FLAT {
 		call(addr)
 	} else {
@@ -312,6 +321,7 @@ host_call :: proc(addr: u32) {
 
 // cpu.call for a thread's entry (the kernel's thread start, ExecPS2, the boot).
 thread_call :: proc(addr: u32) {
+	spin_dirty |= SPIN_SIDE // host code calling guest code (ps2/spin.odin)
 	interp_base = addr
 	call(addr)
 }
