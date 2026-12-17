@@ -62,3 +62,16 @@ Snap_Add :: proc(b: []u8, name: string, elem: ^runtime.Type_Info)
 snap_one :: proc(add: Snap_Add, p: ^$T, name: string) {
 	add(mem.ptr_to_bytes(p), name, type_info_of(T))
 }
+
+// GPU_TS=-1 (gpu_ts.odin), read by STATS=2's per-frame lines: the GPU time
+// of each slot whose fence the host waited on, and the host's waits, on a
+// slot's fence (the next slot's start, a readback, the screen's copy) and
+// on the GS thread (gst_join). Totals since the start: a reader takes
+// differences. gpu_max is the longest slot since the reader cleared it.
+Gpu_Census :: struct {
+	on:                                  bool,
+	gpu_ms, gpu_max:                     f64,
+	slots:                               int,
+	fence_ns, read_ns, screen_ns, gst_ns: u64,
+}
+gpu_census: Gpu_Census

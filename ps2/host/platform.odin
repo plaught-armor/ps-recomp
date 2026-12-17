@@ -146,7 +146,7 @@ platform_init :: proc(title: cstring) -> bool {
 	core.learn_open()
 	core.learn_cpu(.Ee, &cpu.state.cycles, cpu.CYCLES_PER_INSN, proc(a: u32) -> u32 {return mem.rd32(a)}, mem.RAM_SIZE, false, mem.ram)
 	st := core.env("STATS")
-	stats, stats_each = st == "1" || st == "2", st == "2"
+	stats, stats_each, stats_every = st == "1" || st == "2" || st == "3", st == "2" || st == "3", st == "3"
 	cpu.prof_on = stats
 	// PACE=<hz> paces a headless run too (netplay tests; a different
 	// rate on each peer stands in for clock drift).
@@ -519,7 +519,7 @@ vblank_work :: proc() {
 // STATS=2 adds a line for each presented frame whose work is over 16.7 ms:
 // its number, its work and the same split for that frame alone.
 @(private)
-stats, stats_each: bool
+stats, stats_each, stats_every: bool
 @(private)
 STATS_FRAMES :: 300
 @(private)
@@ -542,7 +542,11 @@ stats_frame :: proc() {
 	t0, pace0 = now, stats_pace
 }
 
-// STATS=2: the split of one frame over 16.7 ms, as print_stats splits 300.
+// STATS=2: the split of one frame over 16.7 ms, as print_stats splits 300;
+// STATS=3, of every frame. Under GPU_TS=-1 (gs.gpu_census) the line adds
+// the GPU time of the slots the frame waited on, the longest of them, and
+// the frame's waits: on the GPU at a slot's start, a readback and the
+// screen's copy, and on the GS thread.
 @(private)
 stats_frame_line :: proc(work: f64, wall, pace: time.Duration) {
 	@(static) tsc0, top0: u64
@@ -550,15 +554,24 @@ stats_frame_line :: proc(work: f64, wall, pace: time.Duration) {
 	@(static) rb0: time.Duration
 	tsc := cpu.prof_now()
 	rb := core.rb_stats().total
-	defer {tsc0, top0, prof0, rb0 = tsc, cpu.prof_top, cpu.prof, rb}
-	if tsc0 == 0 || work <= 1000.0 / 60 {return}
+	@(static) gc0: gs.Gpu_Census
+	gc := gs.gpu_census
+	defer {tsc0, top0, prof0, rb0, gc0, gs.gpu_census.gpu_max = tsc, cpu.prof_top, cpu.prof, rb, gc, 0}
+	if tsc0 == 0 || (work <= 1000.0 / 60 && !stats_every) {return}
 	wall_ms := time.duration_milliseconds(wall)
 	share := wall_ms / f64(max(tsc - tsc0, 1))
 	pace_ms, rb_ms := time.duration_milliseconds(pace), time.duration_milliseconds(rb - rb0)
 	fmt.eprintf("stats: f %d  work %.2f  EE+rest %.2f  RB %.2f", frame, work,
 		wall_ms - pace_ms - rb_ms - f64(cpu.prof_top - top0) * share, rb_ms)
 	for p in cpu.Prof {fmt.eprintf("  %v %.2f", p, f64(cpu.prof[p] - prof0[p]) * share)}
-	fmt.eprintfln("  pace %.2f", pace_ms)
+	fmt.eprintf("  pace %.2f", pace_ms)
+	if gc.on {
+		ms :: proc(a, b: u64) -> f64 {return f64(a - b) / 1e6}
+		fmt.eprintf("  gpu %.2f slots %d max %.2f wait fence %.2f read %.2f screen %.2f gst %.2f", gc.gpu_ms - gc0.gpu_ms,
+			gc.slots - gc0.slots, gc.gpu_max, ms(gc.fence_ns, gc0.fence_ns), ms(gc.read_ns, gc0.read_ns),
+			ms(gc.screen_ns, gc0.screen_ns), ms(gc.gst_ns, gc0.gst_ns))
+	}
+	fmt.eprintln()
 }
 
 @(private)

@@ -1,6 +1,7 @@
 #+build !wasi
 // GPU time per pass of a slot's submits, for ranking GPU work: with
-// PS_GPU_TS=<n> set, hw_frame calls n to n+2 print it to stderr.
+// PS_GPU_TS=<n> set, hw_frame calls n to n+2 print it to stderr; with -1,
+// every slot's total goes to gpu_census instead (common.odin).
 // A timestamp closes each group of commands that share a barrier, each
 // render pass, and each submit; a group's time is the gap since the timestamp
 // before it, so ops that overlap on the GPU count against the last one to end.
@@ -10,6 +11,7 @@ package ps2_gs
 import "core:fmt"
 import "core:slice"
 import "core:strconv"
+import "core:time"
 import vk "vendor:vulkan"
 import "ps:core"
 
@@ -46,6 +48,7 @@ gts_init :: proc() {
 	props: vk.PhysicalDeviceProperties
 	vk.GetPhysicalDeviceProperties(core.vkc.phys, &props)
 	gts.on, gts.want, gts.period = true, v, f64(props.limits.timestampPeriod)
+	gpu_census.on = v == -1
 	info := vk.QueryPoolCreateInfo {
 		sType      = .QUERY_POOL_CREATE_INFO,
 		queryType  = .TIMESTAMP,
@@ -89,6 +92,10 @@ gts_kind :: proc(p: vk.Pipeline) -> Gts_Kind {
 
 @(private)
 gts_report :: proc(slot: int) {
+	if gpu_census.on {
+		gts_census(slot)
+		return
+	}
 	f := gts.frames[slot]
 	if f[1] < gts.want || f[0] >= gts.want + 3 {return}
 	n := gts.n[slot]
@@ -115,4 +122,24 @@ gts_report :: proc(slot: int) {
 		s := gts.seg[slot][i]
 		fmt.eprintfln("gpu_ts   group %d ms %.3f %v verts %d", i, ms(gts.ticks[:], i), s.kinds, s.verts)
 	}
+}
+
+// GPU_TS=-1: add the slot's time from its first timestamp to its last.
+@(private)
+gts_census :: proc(slot: int) {
+	n := gts.n[slot]
+	r := vk.GetQueryPoolResults(core.vkc.device, gts.pool[slot], 0, n, int(n) * 8, &gts.ticks[0], 8, {._64, .WAIT})
+	if r != .SUCCESS {return}
+	t := f64(gts.ticks[n - 1] - gts.ticks[0]) * gts.period / 1e6
+	gpu_census.gpu_ms += t
+	gpu_census.gpu_max = max(gpu_census.gpu_max, t)
+	gpu_census.slots += 1
+}
+
+// The host's wait on a slot's fence, timed into *ns under GPU_TS=-1.
+@(private)
+gts_wait :: proc(fence: ^vk.Fence, ns: ^u64) {
+	t := gpu_census.on ? time.tick_now() : {}
+	vk.WaitForFences(core.vkc.device, 1, fence, true, max(u64))
+	if gpu_census.on {ns^ += u64(time.tick_since(t))}
 }

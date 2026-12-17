@@ -683,6 +683,7 @@ hw_op_done :: proc(op: ^Op) {
 @(private)
 hw_begin_slot :: proc() {
 	s := &hw.slots[hw.cur]
+	if gpu_census.on {gts_wait(&s.fence, &gpu_census.fence_ns)} // vk_begin's wait, timed
 	core.vk_begin(s.cmd, s.fence)
 	if gts.on {gts_begin(s.cmd, hw.cur)}
 	s.nverts, s.nstates, s.ncluts, s.nup, s.njobs, s.nlists = 0, 0, 0, 0, 0, 0
@@ -1049,7 +1050,7 @@ hw_download_layer :: proc(layer: u32, out: []u8) {
 	r := vk.BufferCopy{vk.DeviceSize(layer) * size, 0, size}
 	vk.CmdCopyBuffer(s.cmd, hw.vram.buf, hw.down.buf, 1, &r)
 	hw_submit(0, 0)
-	vk.WaitForFences(core.vkc.device, 1, &s.fence, true, max(u64))
+	gts_wait(&s.fence, &gpu_census.read_ns)
 	copy(out, hw.down.ptr[:size])
 	hw_begin_slot()
 }
@@ -2948,7 +2949,7 @@ hw_screen :: proc() -> (px: []u32, w, h: int) {
 	// slot, whose fence then waits on work not yet submitted.
 	if hw.shown == hw.cur {hw_overflow()}
 	s := &hw.slots[hw.shown]
-	vk.WaitForFences(core.vkc.device, 1, &s.fence, true, max(u64))
+	gts_wait(&s.fence, &gpu_census.screen_ns)
 	if hw.read.buf == 0 {
 		hw.read = core.vk_buf_create(s.scan.size, {.TRANSFER_DST}, {.HOST_VISIBLE, .HOST_COHERENT, .HOST_CACHED})
 		hw.read_cmd, hw.read_fence = core.vk_cmd_create()

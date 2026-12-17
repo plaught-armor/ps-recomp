@@ -249,6 +249,7 @@ gst_wait :: proc(t: u64, why: Gst_Join) {
 	}
 	gst.ptail = intrinsics.atomic_load_explicit(&gst.tail, .Acquire)
 	gst_stats.wait_ns[why] += u64(time.tick_since(t0))
+	if gpu_census.on {gpu_census.gst_ns += u64(time.tick_since(t0))}
 }
 
 @(private)
