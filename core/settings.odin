@@ -22,6 +22,7 @@ Setting :: enum {
 	Irx, // PS2: 0 to HLE the IOP modules instead of running them
 	Native, // 0 runs the game interpreted
 	Covers, // launcher: 0 stops downloading cover art
+	Debug_Play, // PS2: 1 records each run as a debug session (play/debug_play.odin)
 }
 
 SETTING_NAMES :: [Setting]string {
@@ -31,6 +32,7 @@ SETTING_NAMES :: [Setting]string {
 	.Irx    = "IRX",
 	.Native = "NATIVE",
 	.Covers = "COVERS",
+	.Debug_Play = "DEBUG_PLAY",
 }
 
 // The longest value a row keeps, in bytes; a longer row is skipped.
@@ -126,11 +128,12 @@ settings_global_path :: proc(allocator := context.allocator) -> (path: string, o
 
 // Put the saved settings of the disc whose directory is dir into this
 // process's environment, each one the environment does not already set, so
-// the runtime reads them as it reads any setting. False, after a message,
-// when one cannot be set.
-settings_apply :: proc(dir: string) -> bool {
+// the runtime reads them as it reads any setting; with_global false, only
+// dir's own (a debug session's, which holds all a run had). False, after a
+// message, when one cannot be set.
+settings_apply :: proc(dir: string, with_global := true) -> bool {
 	global: Settings
-	if path, ok := settings_global_path(context.temp_allocator); ok {
+	if path, ok := settings_global_path(context.temp_allocator); ok && with_global {
 		global = settings_load(path, context.temp_allocator)
 	}
 	disc := settings_load(disc_path(dir, .Settings, context.temp_allocator), context.temp_allocator)

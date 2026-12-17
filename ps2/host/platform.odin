@@ -271,6 +271,10 @@ platform_init :: proc(title: cstring) -> bool {
 		for i in 0 ..< forced_players {iop.pads[i].connected = true}
 	}
 	if !net_init() {return false}
+	// A debug session's record and replay (record.odin); its frames.log
+	// times every frame as STATS=3 does.
+	if !record_init() {return false}
+	if debug.frames_log != nil {cpu.prof_on = true}
 	// Snapshot and rollback runs draw every frame (gs.replays).
 	gs.replays = snaptest != {} || statetest != {} || len(key_presses) > 0 || rbtest[1] > 0 || net_on
 	gs.state.write = gs.write
@@ -326,6 +330,7 @@ quit_hook: proc()
 @(private)
 quit :: proc(code: int, reason := "") -> ! {
 	iop.mcraw_flush_all() // the card's last changes, before anything else can fail
+	record_close()
 	when ODIN_ARCH != .wasm32 {
 		gs.gst_join(.Quit)
 		if core.env("GST_STATS") == "1" {gs.gst_print()}
@@ -430,7 +435,7 @@ vblank_work :: proc() {
 	if vblog[1] > 0 && frame >= vblog[0] && frame <= vblog[1] {vblog_line(w, h)}
 	if w > 0 && h > 0 {
 		frame += 1
-		if stats || core.gamedata.on {stats_frame()}
+		if stats || core.gamedata.on || debug.frames_log != nil {stats_frame()}
 		core.input_script_frame(u64(frame), mem.ram)
 		snaptest_frame()
 		if statetest != {} {statetest_frame()}
@@ -507,7 +512,7 @@ vblank_work :: proc() {
 		if late > length {last = now}
 	}
 	if d := time.tick_diff(now, last); d > 0 {time.sleep(d)}
-	if stats || core.gamedata.on {stats_pace += time.tick_since(now)}
+	if stats || core.gamedata.on || debug.frames_log != nil {stats_pace += time.tick_since(now)}
 }
 
 // STATS=1: every STATS_FRAMES presented frames, host frame rate and the
@@ -537,7 +542,7 @@ stats_frame :: proc() {
 		w := time.duration_milliseconds(time.tick_diff(t0, now) - (stats_pace - pace0))
 		stats_work[frame % STATS_FRAMES] = w
 		core.gamedata_frame(u64(frame), w)
-		if stats_each {stats_frame_line(w, time.tick_diff(t0, now), stats_pace - pace0)}
+		if stats_each || debug.frames_log != nil {stats_frame_line(w, time.tick_diff(t0, now), stats_pace - pace0)}
 	}
 	t0, pace0 = now, stats_pace
 }
@@ -546,7 +551,8 @@ stats_frame :: proc() {
 // STATS=3, of every frame. Under GPU_TS=-1 (gs.gpu_census) the line adds
 // the GPU time of the slots the frame waited on, the longest of them, and
 // the frame's waits: on the GPU at a slot's start, a readback and the
-// screen's copy, and on the GS thread.
+// screen's copy, and on the GS thread. A debug session's frames.log gets
+// every frame's line, with its vblank last ("vb").
 @(private)
 stats_frame_line :: proc(work: f64, wall, pace: time.Duration) {
 	@(static) tsc0, top0: u64
@@ -557,21 +563,31 @@ stats_frame_line :: proc(work: f64, wall, pace: time.Duration) {
 	@(static) gc0: gs.Gpu_Census
 	gc := gs.gpu_census
 	defer {tsc0, top0, prof0, rb0, gc0, gs.gpu_census.gpu_max = tsc, cpu.prof_top, cpu.prof, rb, gc, 0}
-	if tsc0 == 0 || (work <= 1000.0 / 60 && !stats_every) {return}
+	show := stats_each && (work > 1000.0 / 60 || stats_every)
+	if tsc0 == 0 || !show && debug.frames_log == nil {return}
 	wall_ms := time.duration_milliseconds(wall)
 	share := wall_ms / f64(max(tsc - tsc0, 1))
 	pace_ms, rb_ms := time.duration_milliseconds(pace), time.duration_milliseconds(rb - rb0)
-	fmt.eprintf("stats: f %d  work %.2f  EE+rest %.2f  RB %.2f", frame, work,
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, "stats: f %d  work %.2f  EE+rest %.2f  RB %.2f", frame, work,
 		wall_ms - pace_ms - rb_ms - f64(cpu.prof_top - top0) * share, rb_ms)
-	for p in cpu.Prof {fmt.eprintf("  %v %.2f", p, f64(cpu.prof[p] - prof0[p]) * share)}
-	fmt.eprintf("  pace %.2f", pace_ms)
+	for p in cpu.Prof {fmt.sbprintf(&b, "  %v %.2f", p, f64(cpu.prof[p] - prof0[p]) * share)}
+	fmt.sbprintf(&b, "  pace %.2f", pace_ms)
 	if gc.on {
 		ms :: proc(a, b: u64) -> f64 {return f64(a - b) / 1e6}
-		fmt.eprintf("  gpu %.2f slots %d max %.2f wait fence %.2f read %.2f screen %.2f gst %.2f", gc.gpu_ms - gc0.gpu_ms,
+		fmt.sbprintf(&b, "  gpu %.2f slots %d max %.2f wait fence %.2f read %.2f screen %.2f gst %.2f", gc.gpu_ms - gc0.gpu_ms,
 			gc.slots - gc0.slots, gc.gpu_max, ms(gc.fence_ns, gc0.fence_ns), ms(gc.read_ns, gc0.read_ns),
 			ms(gc.screen_ns, gc0.screen_ns), ms(gc.gst_ns, gc0.gst_ns))
 	}
-	fmt.eprintln()
+	if show {fmt.eprintln(strings.to_string(b))}
+	if debug.frames_log != nil {
+		fmt.sbprintf(&b, "  vb %d\n", vblank)
+		if _, err := os.write_string(debug.frames_log, strings.to_string(b)); err != nil {
+			fmt.eprintln("debug: frames.log write failed, stopped:", err)
+			os.close(debug.frames_log)
+			debug.frames_log = nil
+		}
+	}
 }
 
 @(private)

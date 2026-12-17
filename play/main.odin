@@ -386,7 +386,7 @@ learn_records :: proc(dir, name: string) -> string {
 
 // Whether the environment says how to capture the VUs: VU_CAPTURE,
 // VU0_CAPTURE or VU1_CAPTURE set, even empty.
-@(private = "file")
+@(private)
 capture_asked :: proc() -> bool {
 	for name in ([3]string{"VU_CAPTURE", "VU0_CAPTURE", "VU1_CAPTURE"}) {
 		if _, set := core.env_lookup(name); set {return true}
@@ -431,8 +431,13 @@ play :: proc(image: string) -> int {
 		return 1
 	}
 	// The player's saved settings for this disc, then for every disc; not
-	// for a COMPAT run, whose result comes from the environment alone.
-	if core.env("COMPAT") != "1" && !core.settings_apply(dir) {
+	// for a COMPAT run, whose result comes from the environment alone. A
+	// replayed debug session's own instead (debug_play.odin).
+	replay_dir := debug_replay_dir(cnf.ps2)
+	if core.env("COMPAT") != "1" && !(core.settings_apply(replay_dir, false) if replay_dir != "" else core.settings_apply(dir)) {
+		return 1
+	}
+	if cnf.ps2 && !debug_begin(dir, replay_dir) {
 		return 1
 	}
 	// A PS2 game's VU microcode is recorded in its directory, where the next
@@ -536,9 +541,10 @@ play :: proc(image: string) -> int {
 	// recompiler never saw: a PS1 game's (overlays, loaded at run time), a
 	// PS2 game's IOP, whose modules no recompiled code covers, and its EE
 	// (loaded at run time, or missed). A default that cannot open its
-	// records runs without them.
+	// records runs without them. A debug session records none unless
+	// LEARN=1 (debug_play.odin).
 	learning := false // the runs are recorded
-	if learn_env == "1" || learn_env == "" {
+	if learn_env == "1" || learn_env == "" && !debug_on() {
 		cpus := ~core.Learn_Cpus{} if learn_env == "1" else {.Iop, .Ee} if cnf.ps2 else {.Psx}
 		when core.NATIVE_ARCH == core.NATIVE_ARCH_WASM32 {if cnf.ps2 && learn_env == "" {cpus = {.Ee}}}
 		learn := core.disc_path(dir, .Learn)
@@ -571,6 +577,11 @@ play :: proc(image: string) -> int {
 	if err := core.make_dir_all(cards); err != nil && !(err == .Exist && os.is_dir(cards)) {
 		fmt.eprintln("play: cannot make", cards, err)
 		return 1
+	}
+	if cnf.ps2 {
+		has_cards: bool
+		if cards, has_cards = debug_cards(cards); !has_cards {return 1}
+		if !debug_save_start(dir, cards, {native, learned, learned_ee, mods_native}) {return 1}
 	}
 	title := strings.clone_to_cstring(cnf.serial if cnf.serial != "" else id)
 	core.back_ready()

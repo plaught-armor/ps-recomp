@@ -131,6 +131,7 @@ PS2_CHOICES := [?]Setting_Choice {
 	{.Scale, "Scale (Vulkan)", {"", "1", "2", "3", "4", "5", "6", "7", "8"}, {"default", "1x", "2x", "3x", "4x", "5x", "6x", "7x", "8x"}},
 	{.Irx, "IOP modules", {"", "0"}, {"default (run)", "HLE"}},
 	{.Native, "Code", {"", "0"}, {"default (native)", "interpreted"}},
+	{.Debug_Play, "Debug play", {"", "1"}, {"default (off)", "record"}},
 }
 
 // The settings of every disc: each system's, each named for its system.
@@ -142,6 +143,7 @@ GLOBAL_CHOICES := [?]Setting_Choice {
 	{.Irx, "PS2 IOP modules", {"", "0"}, {"default (run)", "HLE"}},
 	{.Native, "Code", {"", "0"}, {"default (native)", "interpreted"}},
 	{.Covers, "Download covers", {"", "0"}, {"default (on)", "off"}},
+	{.Debug_Play, "PS2 debug play", {"", "1"}, {"default (off)", "record"}},
 }
 
 // Where things go on a w x h picture: every size a multiple of the integer

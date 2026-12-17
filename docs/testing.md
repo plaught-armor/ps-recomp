@@ -96,6 +96,7 @@ odin run tests/psx_bios -collection:ps=.
 odin run tests/psx_bios_libc -collection:ps=.
 odin run tests/disc -collection:ps=.
 odin run tests/host_frames -collection:ps=.
+odin run tests/ps2_record -collection:ps=.
 odin run tests/data -collection:ps=.
 odin run tests/mod -collection:ps=.
 odin run tests/psx_mod -collection:ps=.
@@ -239,6 +240,7 @@ from the jobs beside it.
 | `psx_flat_switch` | Guest-code PS1 thread switches (ChangeTh, syscall 3, epc restart, slot reuse, preempt, a preempt in a jr's delay slot, a preempt in native code), in the coroutine model and under FLAT; both take that last one before the native code goes on, also from the thread it went to, to a third; FLAT puts off one back to a thread held so to when the native code returns with interrupts on, drops an owed switch the PCB took back, makes an owed one before a ChangeTh or syscall 3 made meanwhile, lets a thread held below others go on after they return, takes eight nested guest calls above each hold, is fatal for a held thread closed or started over and for an entry's return with a thread held, and names the native code a fatal switch in a nested run lay under |
 | `disc` | Disc images, cue sheets and ISO9660, malformed ones included; disc ids; the IOP's file lookups on an image |
 | `host_frames` | Each host, headless, exits at FRAMES |
+| `ps2_record` | A PS2 debug session replays to the pads it recorded; one lost entry does not |
 | `data` | The user data directory and its cached native code |
 | `mod` | Mod manifests (mod.tsv), the order mods load in, and hook chains: before hooks in load order, after hooks in reverse, at most one replace; the hooked set's hash, the same in the runtime and the recompiler, pinned; settings: `settings.tsv` values (range-checked, unknown lines skipped), the run's hash (the set's while every value is its default), `run_settings`, `mod_setting_save` and `mod_values_write` |
 | `psx_mod` | Mod hook chains installed in the PS1 dispatch tables: executable and overlay functions, recompiled and interpreted, nested hooks, frozen time, install errors; `mod_call_original` runs the innermost replacement's original without hooks, each thread's own across a BIOS thread switch, and is fatal from a hook or with no replacement; under FLAT, a stop inside the original, the replacement, or an original the replacement called resumes into the after hooks |

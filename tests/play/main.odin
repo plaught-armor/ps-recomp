@@ -2566,7 +2566,7 @@ test_launcher :: proc() {
 	// PS2 settings: SCALE steps back from unset to 8.
 	_ = step(&l, .Down)
 	_ = step(&l, .Menu)
-	check(name, len(play.launcher_choices(&l)) == 4, "ps2 settings screen")
+	check(name, len(play.launcher_choices(&l)) == 5, "ps2 settings screen")
 	_ = step(&l, .Down)
 	_ = step(&l, .Left)
 	b_dir, _ := core.disc_dir(l.discs[1].id, context.temp_allocator)
@@ -2864,9 +2864,9 @@ test_launcher :: proc() {
 	for _ in 0 ..< 4 {
 		_ = step(&l, .Up)
 	}
-	check(name, l.row == 5 && l.row_top == 4, fmt.tprintf("settings up past the top: row %d top %d", l.row, l.row_top))
+	check(name, l.row == 6 && l.row_top == 5, fmt.tprintf("settings up past the top: row %d top %d", l.row, l.row_top))
 	_ = step(&l, .Page_Up)
-	check(name, l.row == 3 && l.row_top == 3, fmt.tprintf("settings page up: row %d top %d", l.row, l.row_top))
+	check(name, l.row == 4 && l.row_top == 4, fmt.tprintf("settings page up: row %d top %d", l.row, l.row_top))
 	_ = step(&l, .Back)
 	play.launcher_resize(&l, W, H)
 

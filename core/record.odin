@@ -53,6 +53,16 @@ record: struct {
 	sticks:  [MAX_PLAYERS][2][2]f32,
 }
 
+// The code a run is made of besides the build (its native and learned
+// blobs), by name and content hash, so a port's record header can name it
+// and a replay can say when it runs other code: the player fills it in
+// before the run starts.
+Record_Code :: struct {
+	name: string,
+	hash: u64,
+}
+record_code: [dynamic]Record_Code
+
 replay: struct {
 	// Per player, in frame order; each state holds until the next.
 	buttons: [MAX_PLAYERS][dynamic]Replay_Buttons,

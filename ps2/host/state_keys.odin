@@ -9,7 +9,8 @@ package ps2_host
 // (-define:PS_FLAT=true) saves: a native build's state would hold host
 // stacks only its own process can load, so its F5 says so and does
 // nothing. Its F9 loads a FLAT build's file (ps2/cross.odin), and refuses
-// one it cannot go on from. Netplay keeps them off, as a load would leave the peers apart.
+// one it cannot go on from. Netplay keeps them off, as a load would leave the peers apart, and so
+// does a debug session (record.odin), whose record holds no load.
 //
 // KEYS=F5@2600,F9@3500 (a test hook, like SNAPTEST): press each key at
 // that presented frame, as an SDL key event the next vblank reads, so a
@@ -62,6 +63,10 @@ state_key :: proc(k: sdl.KeyboardEvent) -> bool {
 	if sc == .F6 {
 		state_slot = state_slot % SLOTS + 1
 		fmt.eprintfln("state: slot %d", state_slot)
+		return true
+	}
+	if core.record.out != nil || debug.replaying {
+		fmt.eprintln("state: no state files while a session is recorded or replayed")
 		return true
 	}
 	if core.snap_op != .None {return true} // another operation is due this frame

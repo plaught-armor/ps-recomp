@@ -27,6 +27,8 @@ input_poll :: proc() {
 		ps[0].left = core.stronger(ps[0].left, left)
 		ps[0].right = core.stronger(ps[0].right, right)
 	}
+	// A debug session's replay and record (record.odin).
+	record_input(&ps)
 	inputs: [iop.MAX_PLAYERS]core.Net_Input
 	for &in_, i in inputs {
 		p := ps[i]

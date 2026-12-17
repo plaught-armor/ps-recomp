@@ -50,6 +50,35 @@ and compiles it to native code for later runs.
   record. `1` records all of it, with the vector units run through the
   interpreter, so the game is slower. `0` records nothing.
 
+## Debug play (PS2)
+
+A debug session records a run so it can be played again exactly: the same
+frames, the same picture, the same slow spots. Turn on **Debug play** in the
+launcher (for one disc or for all), or set `PS_DEBUG_PLAY=1`. Each run then
+records to `discs/<disc id>/rec/<date-time>/`, which `play` names when it
+quits.
+
+| Setting | What it does |
+|---|---|
+| `PS_DEBUG_PLAY` **L** | `1` records every run as a debug session. |
+| `PS_DEBUG_DIR` | Records the run to this folder. |
+| `PS_REPLAY` | `<folder>/input.rec` plays that session back, from its own settings and memory cards. Your pad takes over at its end. Saves made during it stay in memory. |
+
+A session folder holds:
+
+| File | What it is |
+|---|---|
+| `input.rec` | Every pad change, by vblank, with the build and the converted and learned code the run used. |
+| `frames.log` | The time each frame took, split by part of the console, as `PS_STATS=3` prints it. |
+| `settings.tsv`, `disc.tsv` | The settings the run had, and the disc's info. |
+| `cards/` | The memory cards as they were when the run started. |
+
+So that a session plays back the same, a recorded run loads no new code
+while it runs and records no learned code (`PS_MIDLOAD=0`,
+`PS_VU_CAPTURE=0`, and no `PS_LEARN` records unless `PS_LEARN=1`), and save
+states (F5, F9) and netplay are off. `tools/rec_replay.py` plays a session
+back under another build and prints its slow frames.
+
 ## Play over the network (PS2)
 
 Two players can play a PS2 game together over the network, with rollback
@@ -97,6 +126,7 @@ Set `PS_DATA` to use a different folder.
 | `covers/<disc id>.512.ppm` | A game's [cover art](launcher.md#cover-art); `.miss` when there is none. |
 | `icons/<disc id>/` | A game's [downloaded icon, or icon from its disc or from its memory](launcher.md#cover-art); `covers/<disc id>.icon.miss` or `.disc.miss` when there is none. |
 | `discs/<disc id>/play.log` | What the disc's last launcher run printed. |
+| `discs/<disc id>/rec/<date-time>/` | A [debug session](#debug-play-ps2). |
 
 ## Other settings
 
