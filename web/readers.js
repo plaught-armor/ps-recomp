@@ -133,12 +133,8 @@ export async function dataLoad() {
 // leaves no key beside a blob it does not match. Workers only; throws on a
 // full quota.
 export async function dataSave(files, before) {
-	const root = await (await navigator.storage.getDirectory()).getDirectoryHandle(DATA, { create: true });
-	const parent = async (path, create) => {
-		let dir = root;
-		for (const name of path.split("/").slice(0, -1)) dir = await dir.getDirectoryHandle(name, { create });
-		return dir;
-	};
+	const root = await dataRoot();
+	const parent = (path, create) => dataParent(root, path, create);
 	const old = new Map(before);
 	for (const path of old.keys()) {
 		if (files.has(path)) continue;
@@ -174,16 +170,40 @@ export async function dataSave(files, before) {
 	const writing = new Set(changed.map(([path]) => path));
 	changed.push(...keys.filter(([path]) => !writing.has(path)));
 	changed.sort(([a], [b]) => a.endsWith(".key") - b.endsWith(".key"));
-	for (const [path, bytes] of changed) {
-		const dir = await parent(path, true);
-		const h = await (await dir.getFileHandle(path.split("/").at(-1), { create: true })).createSyncAccessHandle();
-		try {
-			if (h.write(bytes, { at: 0 }) !== bytes.length) throw new DOMException(`${path}: short write`, "QuotaExceededError");
-			h.truncate(bytes.length);
-			h.flush();
-		} finally {
-			h.close();
-		}
+	for (const [path, bytes] of changed) await dataWrite(await parent(path, true), path, bytes);
+}
+
+// One path of the store made what the run has, for the files a run stores
+// as it writes them (web/store-worker.js): bytes written at byte `at` of a
+// file then cut to `size` bytes, or with bytes null the entry (a whole
+// directory) removed. Workers only; throws on a full quota.
+export async function dataPut(path, bytes, at, size) {
+	const root = await dataRoot();
+	if (bytes !== null) {
+		await dataWrite(await dataParent(root, path, true), path, bytes, at, size);
+		return;
+	}
+	const dir = await dataParent(root, path, false).catch(notFound);
+	await dir?.removeEntry(path.split("/").at(-1), { recursive: true }).catch(notFound);
+}
+
+const dataRoot = async () => (await navigator.storage.getDirectory()).getDirectoryHandle(DATA, { create: true });
+
+// The directory holding `path` ("a/b") under the store's root.
+async function dataParent(root, path, create) {
+	let dir = root;
+	for (const name of path.split("/").slice(0, -1)) dir = await dir.getDirectoryHandle(name, { create });
+	return dir;
+}
+
+async function dataWrite(dir, path, bytes, at = 0, size = bytes.length) {
+	const h = await (await dir.getFileHandle(path.split("/").at(-1), { create: true })).createSyncAccessHandle();
+	try {
+		if (h.write(bytes, { at }) !== bytes.length) throw new DOMException(`${path}: short write`, "QuotaExceededError");
+		h.truncate(size);
+		h.flush();
+	} finally {
+		h.close();
 	}
 }
 
