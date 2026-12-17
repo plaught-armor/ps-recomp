@@ -367,6 +367,9 @@ hw: struct {
 	// them (ZTE without z_write): in no other set, which an upload ahead of the
 	// open pass must miss as it misses tex_read.
 	z_read:              Page_Set,
+	// The layout key each z_read page is tested under, ZR_MIXED where two
+	// differ (pages_mark_zread). Valid only where z_read holds the page.
+	zr_owner:            [PAGES]u32,
 	// The pages a depth value may have gone down on since the last barrier:
 	// written as a frame, or as depth under a test other than GEQUAL or
 	// GREATER. A GEQUAL or GREATER primitive whose depth pages miss it tests
@@ -1942,17 +1945,34 @@ pages_mark_owner :: proc(span: [2]u32, key: u32) {
 	for i in 0 ..< span[1] {hw.owner[(span[0] + i) % PAGES] = key}
 }
 
-// A page of span is dirty from a buffer laid out other than key.
+// A page of span is in set under a layout key other than key, as owner
+// gives it: dirty and owner for writes, z_read and zr_owner for depth tests.
 @(private)
-pages_alias :: proc(span: [2]u32, key: u32) -> bool {
+pages_alias :: proc(set: ^Page_Set, owner: ^[PAGES]u32, span: [2]u32, key: u32) -> bool {
 	s := Span_Walk{span[0] % PAGES, span[1]}
 	for s.n > 0 {
 		w, m := span_next(&s)
-		for d := hw.dirty[w] & m; d != 0; d &= d - 1 {
-			if hw.owner[w * 64 + u32(intrinsics.count_trailing_zeros(d))] != key {return true}
+		for d := set[w] & m; d != 0; d &= d - 1 {
+			if owner[w * 64 + u32(intrinsics.count_trailing_zeros(d))] != key {return true}
 		}
 	}
 	return false
+}
+
+// No layout key: layout_key leaves the top bits clear.
+ZR_MIXED :: ~u32(0)
+
+// Mark span in z_read as tested under layout key. A page tested under two
+// layouts takes ZR_MIXED, which differs from every write's key.
+@(private)
+pages_mark_zread :: proc(span: [2]u32, key: u32) {
+	for i in 0 ..< span[1] {
+		p := (span[0] + i) % PAGES
+		bit := u64(1) << (p % 64)
+		had := hw.z_read[p / 64] & bit != 0
+		hw.zr_owner[p] = had && hw.zr_owner[p] != key ? ZR_MIXED : key
+		hw.z_read[p / 64] |= bit
+	}
 }
 
 // The layout of a frame or depth buffer: which pixel each address holds.
@@ -2624,7 +2644,16 @@ hw_draw :: proc(c: ^Ctx, kind: u64) {
 		}
 	}
 	st := hw_state(c, kind, c.tme && !own_off && own_pixel(c, kind))
-	if !hw.fb_marked && (pages_alias(hw.fb_pages, hw.fb_key) || pages_alias(hw.z_pages, hw.z_key) || pages_hit(&hw.tex_read, hw.fb_pages) || pages_hit(&hw.tex_read, hw.z_pages)) {
+	// The interlock orders a pixel's fragments only. A word written under
+	// one layout and read or written under another belongs to different
+	// pixels there, so the two accesses run in no fixed order within a
+	// pass: frame or depth pages dirty from another layout, depth pages
+	// tested here dirty from another layout, and frame or depth pages
+	// written here that an earlier primitive tested as depth under another
+	// layout each end the pass. Texture reads end it on any write.
+	if !hw.fb_marked && (pages_alias(&hw.dirty, &hw.owner, hw.fb_pages, hw.fb_key) || pages_alias(&hw.dirty, &hw.owner, hw.z_pages, hw.z_key) ||
+		   pages_alias(&hw.dirty, &hw.owner, hw.zr_pages, hw.z_key) || pages_alias(&hw.z_read, &hw.zr_owner, hw.fb_pages, hw.fb_key) ||
+		   pages_alias(&hw.z_read, &hw.zr_owner, hw.z_pages, hw.z_key) || pages_hit(&hw.tex_read, hw.fb_pages) || pages_hit(&hw.tex_read, hw.z_pages)) {
 		hw_split()
 	}
 	// An add run: primitives whose frame writes commute (Ctx.add_free) and
@@ -2682,7 +2711,7 @@ hw_draw :: proc(c: ^Ctx, kind: u64) {
 			hw.own_fb, hw.own_fbk, hw.own_z, hw.own_zk, hw.own_ok = hw.fb_pages, hw.fb_key, hw.z_pages, hw.z_key, true
 		}
 		for l in hw.tex_reads[:hw.tex_nreads] {pages_mark(&hw.tex_read, l)}
-		pages_mark(&hw.z_read, hw.zr_pages)
+		pages_mark_zread(hw.zr_pages, hw.z_key)
 		hw.fb_marked, hw.tex_ok = true, false
 		// The depth test may also run before the interlock, ahead of the
 		// texel fetch, only while a depth word can have gone nowhere but up

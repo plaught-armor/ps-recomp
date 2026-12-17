@@ -166,6 +166,7 @@ CASES := [?]Case {
 	{"upload z read", upload_z_read},
 	{"zpre always", zpre_always},
 	{"zpre frame", zpre_frame},
+	{"zpre frame read", zpre_frame_read},
 	{"zpre z16", zpre_z16},
 	{"zpre z32", zpre_z32},
 	{"zpre rising", zpre_rising},
@@ -1761,6 +1762,26 @@ zpre_frame :: proc() {
 	}
 }
 
+// As zpre_frame, the GEQUAL sprites writing no depth: a test that only
+// reads the depth pages a PSMCT32 frame wrote must split the pass too, and
+// the frame sprite after it again, or the interlock orders neither. FBMSK
+// keeps the frame sprites off hw_fill, whose dispatch ends the pass itself.
+@(private = "file")
+zpre_frame_read :: proc() {
+	picture(0, 4, W, H, PSMZ32, salt = 406)
+	setup(64 | 4 << 16, 0, ZTE_GEQ, 0, 0)
+	for k in u64(0) ..< ZPRE_PAIRS {
+		gs.gs_write(0x4c, 0 | 4 << 16 | 0xff00_0000 << 32) // FRAME_1: the depth pages, alpha kept (no fill)
+		gs.gs_write(0x4e, ZMSK) // ZBUF_1
+		gs.gs_write(0x47, ZTE_ALWAYS)
+		zsprite(0, 0x8000 - k * 0x100)
+		gs.gs_write(0x4c, 64 | 4 << 16)
+		gs.gs_write(0x4e, 1 << 24 | ZMSK) // PSMZ24, no depth write
+		gs.gs_write(0x47, ZTE_GEQ)
+		zsprite(0x8000 - k * 0x100 + 0x80 * (k & 1), 0x80302010 + k)
+	}
+}
+
 // Per pair a PSMZ24 GEQUAL sprite, then a PSMZ16 one on the same pages,
 // reading halves of words the first wrote: the layouts differ, so each
 // change splits the pass and both test before the interlock.
@@ -2259,6 +2280,7 @@ child :: proc(scale: u32, gst: bool) -> ! {
 	snap_hoists(scale)
 	zpre_count(scale, "zpre always", zpre_always, 0)
 	zpre_count(scale, "zpre frame", zpre_frame, ZPRE_PAIRS)
+	zpre_count(scale, "zpre frame read", zpre_frame_read, ZPRE_PAIRS)
 	zpre_count(scale, "zpre z16", zpre_z16, 2 * ZPRE_PAIRS)
 	zpre_count(scale, "zpre z32", zpre_z32, ZPRE_PAIRS)
 	zpre_count(scale, "zpre rising", zpre_rising, 2 * ZPRE_PAIRS)
