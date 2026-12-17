@@ -36,7 +36,8 @@ Learned_Fn :: struct {
 	fn:    cpu.Func_Proc,
 	// mem.code_writes when its words were last found in RAM, its
 	// pages armed then (mem.code_arm); while it is current no armed page
-	// was written, so RAM holds them still. 0: not since loaded.
+	// was written, so RAM holds them still, and while mem.code_kept holds
+	// for it no page of its words was. 0: not since loaded.
 	clean: u32,
 }
 
@@ -115,9 +116,12 @@ learned_pick :: proc(fns: []Learned_Fn) -> (cpu.Func_Proc, bool) #no_bounds_chec
 			return l.fn, true
 		}
 		n := len(l.words)
-		cpu.learned_words += u64(n)
-		if string(mem.ram[l.lo:][:4 * n]) == string(([^]u8)(raw_data(l.words))[:4 * n]) {
-			mem.code_arm(l.lo, 4 * u32(n))
+		// No write to its pages since its words last compared equal: RAM
+		// holds them, and the pages are armed still.
+		kept := mem.code_kept(l.lo, 4 * u32(n), l.clean)
+		if kept {cpu.learned_kept += 1} else {cpu.learned_words += u64(n)}
+		if kept || string(mem.ram[l.lo:][:4 * n]) == string(([^]u8)(raw_data(l.words))[:4 * n]) {
+			if !kept {mem.code_arm(l.lo, 4 * u32(n))}
 			l.clean = mem.code_writes
 			cpu.learned_calls += 1
 			fn := l.fn
@@ -208,7 +212,8 @@ Learned_Step :: struct {
 	entry:    u32,
 	epoch:    u32, // cpu.learned_epoch when RAM last held its words; 0 never
 	// mem.code_writes when its words last compared unequal, its pages
-	// armed: while the count stays, RAM still does not hold them. 0 never.
+	// armed: while the count stays, or mem.code_kept holds for it, RAM
+	// still does not hold them. 0 never.
 	miss:     u32,
 	// The pcs of its blocks, sorted: where the runner can enter its code
 	// (r5900.learned_blob). nil from a blob without them: any pc in its
@@ -454,7 +459,13 @@ learned_search :: proc(pc: u32) -> cpu.Func_Proc #no_bounds_check {
 		}
 		if c.k < 0 {c.k = i32(k)}
 		if pc != l.entry && l.epoch == cpu.learned_epoch {return l.fn}
-		if l.miss == mem.code_writes {continue}
+		// Its words differed at miss, or held at clean, and no write to
+		// their pages since (mem.code_kept): RAM is as it was then.
+		if l.miss == mem.code_writes || mem.code_kept(l.lo, 4 * u32(n), l.miss) {continue}
+		if l.clean != mem.code_writes && mem.code_kept(l.lo, 4 * u32(n), l.clean) {
+			cpu.learned_kept += 1
+			l.clean = mem.code_writes
+		}
 		if l.clean != mem.code_writes {
 			cpu.learned_words += u64(n)
 			mem.code_arm(l.lo, 4 * u32(n))
@@ -558,7 +569,7 @@ learned_holds :: proc(pc: u32) -> bool #no_bounds_check {
 		if pc - l.lo >= 4 * learned_most {break}
 		n := len(l.words)
 		if pc - l.lo >= 4 * u32(n) {continue}
-		if l.clean == mem.code_writes || string(mem.ram[l.lo:][:4 * n]) == string(([^]u8)(raw_data(l.words))[:4 * n]) {return true}
+		if l.clean == mem.code_writes || mem.code_kept(l.lo, 4 * u32(n), l.clean) || string(mem.ram[l.lo:][:4 * n]) == string(([^]u8)(raw_data(l.words))[:4 * n]) {return true}
 	}
 	return false
 }

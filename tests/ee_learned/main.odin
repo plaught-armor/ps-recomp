@@ -9,6 +9,9 @@
 //   - A snapshot load that puts other words back interprets it; the words
 //     written back run it native again.
 //   - Two versions at one entry: each runs native while RAM holds its words.
+//   - A data store to another function's armed page compares none of the
+//     loop's words (mem.code_kept); one to the loop's own page, past its
+//     words, compares them again; one over its words interprets it.
 //   - Entries in one set of the find cache, more than its ways: each runs
 //     its own function, and one written over is interpreted.
 //   - A record stored into (.Smc, .Smc_Unknown) or too large (.Large) is not
@@ -369,6 +372,27 @@ game :: proc(_: rawptr) {
 		v0, native_ran = run_at(at)
 		check(v0 == 15 + 16 * u32(k + 1) && native_ran, fmt.tprintf("loop %x beside the written one gave v0 %d native %v", at, v0, native_ran))
 	}
+
+	// A data store to another function's armed page moves code_writes but
+	// compares none of LOOP's words; one to LOOP's own page, past its
+	// words, compares them again; one over its words interprets it.
+	put(LOOP, CODE_LOOP[0])
+	v0, native_ran = run()
+	check(v0 == 15 && native_ran, "loop before the data stores not run native")
+	words, kept, bumps := cpu.learned_words, cpu.learned_kept, mem.code_writes
+	put(SAME_SET[0] + 0x100, 0x12345678)
+	check(mem.code_writes != bumps, "store to another function's armed page left code_writes")
+	v0, native_ran = run()
+	check(v0 == 15 && native_ran && cpu.learned_words == words && cpu.learned_kept == kept + 1, fmt.tprintf("loop after a store to another page: v0 %d native %v, %d words compared, %d kept; want 15, native, 0, 1", v0, native_ran, cpu.learned_words - words, cpu.learned_kept - kept))
+	put(LOOP + 0x100, 0x12345678)
+	v0, native_ran = run()
+	check(v0 == 15 && native_ran && cpu.learned_words == words + len(CODE_LOOP), fmt.tprintf("loop after a store to its own page: v0 %d native %v, %d words compared; want 15, native, %d", v0, native_ran, cpu.learned_words - words, len(CODE_LOOP)))
+	put(LOOP, 0x24020002) // addiu v0, zero, 2: neither version
+	v0, native_ran = run()
+	check(v0 == 17 && !native_ran, "loop stored over after the data stores ran native")
+	put(LOOP, CODE_LOOP[0])
+	v0, native_ran = run()
+	check(v0 == 15 && native_ran, "loop written back after the data stores not run native")
 
 	// A return whose delay slot writes $ra, interpreted and then learned.
 	for w, k in CODE_SLOT_RA {put(SLOT_RA + 4 * u32(k), w)}

@@ -49,14 +49,26 @@ spin_armed: bool
 CODE_PAGE_SHIFT :: 12
 code_pages: [RAM_SIZE >> CODE_PAGE_SHIFT]u8
 code_writes: u32 = 1
+// Per page, the code_writes a write that cleared its armed byte moved it
+// to, 0 never; code_all_gen, the code_writes code_write_all last moved it
+// to. A function whose words compared equal at code_writes c, its pages
+// armed then, still has them in RAM while code_all_gen <= c and every page
+// it covers has gen <= c (code_kept): a write that clears a page's byte
+// sets its gen above c, and one to a page not armed changes no code
+// compared there. So a write to one armed page compares again only the
+// functions on it, not every one. Host state, as code_pages.
+code_gens: [RAM_SIZE >> CODE_PAGE_SHIFT]u32
+code_all_gen: u32 = 1
 
 // A write of n bytes at RAM offset p: clears the armed pages it covers,
-// moving code_writes when one was armed. The span is clipped to RAM.
+// moving code_writes when one was armed and setting those pages' gens to
+// it. The span is clipped to RAM.
 code_write :: proc "contextless" (p, n: u32) #no_bounds_check {
 	if n == 0 || p >= RAM_SIZE {return}
 	last := min(u64(p) + u64(n), RAM_SIZE) - 1
 	hit: u8
 	for i in p >> CODE_PAGE_SHIFT ..= u32(last) >> CODE_PAGE_SHIFT {
+		if code_pages[i] != 0 {code_gens[i] = code_writes + 1}
 		hit |= code_pages[i]
 		code_pages[i] = 0
 	}
@@ -67,6 +79,20 @@ code_write :: proc "contextless" (p, n: u32) #no_bounds_check {
 code_write_all :: proc "contextless" () {
 	code_pages = {}
 	code_writes += 1
+	code_all_gen = code_writes
+}
+
+// Whether RAM still holds the words [p, p+n) held when they compared equal
+// at code_writes c, their pages armed then: no write cleared one of those
+// pages, nor all of them, since. False for c 0 (never compared equal). One
+// load per 4 KiB page of the span, where a compare reads all its n bytes.
+code_kept :: proc "contextless" (p, n, c: u32) -> bool #no_bounds_check {
+	if c == 0 || code_all_gen > c || n == 0 || p >= RAM_SIZE {return false}
+	last := min(u64(p) + u64(n), RAM_SIZE) - 1
+	for i in p >> CODE_PAGE_SHIFT ..= u32(last) >> CODE_PAGE_SHIFT {
+		if code_gens[i] > c {return false}
+	}
+	return true
 }
 
 // Arms the pages of RAM [p, p+n), learned code whose words were just
