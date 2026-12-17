@@ -1101,6 +1101,7 @@ run_events :: proc() {
 	if vblank {
 		k.vblank_start += cpu.CYCLES_PER_FRAME
 		k.frame += 1
+		mem.vblanks += 1
 		mem.gs_csr |= 0x8 // VSINT
 		mem.gs_csr ~= 0x2000 // FIELD
 		mem.intc_raise(mem.INTC_VBLANK_START)

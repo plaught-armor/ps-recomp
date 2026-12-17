@@ -42,6 +42,9 @@ dmac_stat: u32 // D_STAT: low half status, high half mask
 gs_csr: u32
 GS_CSR_ID :: 0x551b0000 // the revision and id bits a read of CSR adds
 gs_imr: u32 = 0x7f00
+// Vblank starts since boot (the kernel counts them). Never saved: a count
+// of the host run, for per-vblank caches (VU1 memo ordinals).
+vblanks: u64
 
 // Unchecked: the mask keeps the word inside hwregs whatever o is.
 hw_reg :: #force_inline proc(o: u32) -> ^u32 #no_bounds_check {

@@ -547,6 +547,7 @@ vu_mem_q :: proc(v: ^Vu, n: u16) -> ^[4]u32 #no_bounds_check {
 // loading op's, as vu_op takes it.
 vu_load_q :: proc(v: ^Vu, n: u16, pc: u32) -> [4]u32 {
 	if v == &vu0 && n & VU0_WINDOW != 0 {return vu0_window_load(n, pc)}
+	if memo_rec && v == &vu1 {memo_load(n)}
 	return vu_mem_q(v, n)^
 }
 
@@ -556,6 +557,7 @@ vu_store_q :: proc(v: ^Vu, n: u16, x: [4]u32, dest: u32) {
 		vu0_window_store(n, x, dest)
 		return
 	}
+	if memo_rec && v == &vu1 {memo_store(n, dest)}
 	if v == &vu1 && vu1.kick != 0 {vu1_kick_store((u32(n) * 16) % VU1_MEM)}
 	q := vu_mem_q(v, n)
 	for k in 0 ..< 4 {if dest & (8 >> u32(k)) != 0 {q[k] = x[k]}}
@@ -992,11 +994,13 @@ vu_options :: proc() {
 	vu0_stats = core.env("VU0_STATS") != ""
 	vu1_stats = core.env("VU1_STATS") != ""
 	vu_capture_options()
+	vu1_memo_options()
 }
 
 vu_stats_print :: proc() {
 	if vu0_stats {micro_stats_print(0, vu0_table.programs[:])}
 	if vu1_stats {micro_stats_print(1, vu1_table.programs[:])}
+	if vu1_stats && vu1_memo_mode != 0 {vu1_memo_print()}
 	if n := (^[2]u32)(&vu1.wide[VU_WIDE_RUN]); n[0] != 0 {fmt.eprintfln("vu1: wide: %d batches tried, %d committed", n[0], n[1])}
 	when VU_STALL_COUNT {
 		for st, k in vu_stalls {
@@ -1035,6 +1039,10 @@ vu1_start :: proc(addr: u32) {
 	if vu1_stats {vu_starts[1][vu1_lookup(addr & u32(len(vu1_micro) - 1) &~ 7) == nil ? 1 : 0] += 1}
 	if vu_check && vu1_lookup(addr & u32(len(vu1_micro) - 1) &~ 7) != nil {
 		vu1_compare(addr)
+		return
+	}
+	if vu1_memo_mode != 0 {
+		vu1_memo_run(addr)
 		return
 	}
 	vu1_exec(addr, true)
@@ -1184,6 +1192,7 @@ vu_interp :: #force_inline proc(v: ^Vu, pairs: []Vu_Pair_Info, pc: u32, stop: []
 		e := info.vih
 		if e & VIH_WRITE != 0 {e |= u32(v.vi[(e >> 16) & 15])}
 		vu_resolve(v)
+		if memo_rec && v == &vu1 {memo_pair(uw, lw)}
 		if info.serial {
 			vu_op(v, uw)
 			taken, dst = vu_lower(v, lw, pc)
@@ -1868,6 +1877,10 @@ vu1_kick_dropped: bool
 // quadword the GIF has already read keeps the old value first
 // (vu1_kick_store). The interpreter, emitted and native code all call this.
 vu1_xgkick :: proc(addr: u16) {
+	if memo_rec {
+		memo_kick(addr)
+		return
+	}
 	vu1_kick_flush()
 	vu1_kick_addr, vu1_kick_cycle, vu1.kick = addr, vu1.cycle, 1
 }

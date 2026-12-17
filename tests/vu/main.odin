@@ -2274,6 +2274,113 @@ kick_latch :: proc() {
 	kick_path1_idle("XGKICK in a program stopped at the step limit", "interpreted")
 }
 
+// The VU1 run memo (memo.odin). A program that loads q2 into vf1, stores
+// it to q1 (the A+D data of the packet at q0), sets vi1 and vi2, and kicks
+// q0. Its first run in a vblank at pc 0 records; the same inputs a vblank
+// later replay (a hit): the stores, the kick, vi2 and vf1 come back even
+// when changed in between, and the cycles and TPC are the run's. One
+// changed live-in quadword misses and runs. A program that kicks through a
+// VI it never wrote reads a register, so it is never memoized.
+@(private = "file")
+memo_cases :: proc() {
+	LQ_1_2 :: 0xf << 21 | 1 << 16 | 2 // LQ.xyzw vf1, 2(vi0)
+	SQ_1_1 :: 0x01 << 25 | 0xf << 21 | 1 << 11 | 1 // SQ.xyzw vf1, 1(vi0)
+	IADDIU_1 :: 0x08 << 25 | 1 << 16 // IADDIU vi1, vi0, 0
+	IADDIU_2 :: 0x08 << 25 | 2 << 16 | 7 // IADDIU vi2, vi0, 7
+	st := &vu.vu1_memo_stats
+	mode := vu.vu1_memo_mode
+	vu.vu1_memo_mode = 1
+	defer vu.vu1_memo_mode = mode
+	code := [?]u32 {
+		LQ_1_2, KICK_UNOP,
+		SQ_1_1, KICK_UNOP,
+		IADDIU_1, KICK_UNOP,
+		IADDIU_2, KICK_UNOP,
+		kick_xg(1), KICK_E,
+		KICK_NOP, KICK_UNOP,
+	}
+	setup :: proc(data: u32) {
+		gif.gif_reset()
+		gif_clear()
+		w := vu1_words()
+		t := gif_tag(1)
+		w[0], w[1], w[2], w[3] = t[0], t[1], t[2], t[3]
+		w[4], w[5], w[6], w[7] = 0, 0, 0, 0
+		w[8], w[9], w[10], w[11] = data, 0, 0x41, 0
+		vu.vu1.vi[1], vu.vu1.vi[2] = 0x55, 0x99
+		vu.vu1.vf[1].u = {1, 2, 3, 4}
+		mem.vblanks += 1
+	}
+	check :: proc(name: string, data: u32) {
+		w := vu1_words()
+		if gs.state.regs[0x41] != u64(data) {fail("VU1 memo, %s: GS 41 %x, want %x", name, gs.state.regs[0x41], data)}
+		if w[4] != data || w[6] != 0x41 {fail("VU1 memo, %s: q1 %x %x, want %x 41", name, w[4], w[6], data)}
+		if vu.vu1.vi[1] != 0 || vu.vu1.vi[2] != 7 {fail("VU1 memo, %s: vi1 %x vi2 %x, want 0 7", name, vu.vu1.vi[1], vu.vu1.vi[2])}
+		if vu.vu1.vf[1].u != {data, 0, 0x41, 0} {fail("VU1 memo, %s: vf1 %x", name, vu.vu1.vf[1].u)}
+		kick_path1_idle("VU1 memo", name)
+	}
+	for &b in vu.vu1_mem {b = 0}
+	mpg(&vu.vifs[1], code[:])
+
+	setup(0x2222)
+	s0 := st^
+	c0 := vu.vu1.cycle
+	vu.vu1_start(0)
+	d0, tpc0 := vu.vu1.cycle - c0, vu.vu1.tpc
+	check("the recording run", 0x2222)
+	if st.cold != s0.cold + 1 || st.records != s0.records + 1 || st.ineligible != s0.ineligible {
+		fail("VU1 memo: first run cold %d records %d ineligible %d, want one record", st.cold - s0.cold, st.records - s0.records, st.ineligible - s0.ineligible)
+	}
+
+	setup(0x2222)
+	s1 := st^
+	c1 := vu.vu1.cycle
+	vu.vu1_start(0)
+	if st.hits != s1.hits + 1 || st.records != s1.records {fail("VU1 memo: same inputs, %d hits %d records, want a hit", st.hits - s1.hits, st.records - s1.records)}
+	check("a hit", 0x2222)
+	if vu.vu1.cycle - c1 != d0 || vu.vu1.tpc != tpc0 {fail("VU1 memo, a hit: %d cycles TPC %04x, want %d %04x", vu.vu1.cycle - c1, vu.vu1.tpc, d0, tpc0)}
+
+	setup(0x3333) // q2 changed: a miss, which runs and records again
+	s2 := st^
+	vu.vu1_start(0)
+	if st.misses != s2.misses + 1 || st.hits != s2.hits {fail("VU1 memo: changed q2, %d misses %d hits, want a miss", st.misses - s2.misses, st.hits - s2.hits)}
+	check("a miss", 0x3333)
+	setup(0x3333)
+	s3 := st^
+	vu.vu1_start(0)
+	if st.hits != s3.hits + 1 {fail("VU1 memo: the miss's inputs again, no hit")}
+	check("a hit after a miss", 0x3333)
+	// PS_VU1_MEMO=2: a hit checked against a real run finds no difference.
+	vu.vu1_memo_mode = 2
+	setup(0x3333)
+	s5 := st^
+	vu.vu1_start(0)
+	vu.vu1_memo_mode = 1
+	if st.hits != s5.hits + 1 || st.verify_bad != s5.verify_bad {
+		fail("VU1 memo, checked hit: %d hits %d verify bad, want 1 0", st.hits - s5.hits, st.verify_bad - s5.verify_bad)
+	}
+	check("a checked hit", 0x3333)
+
+	// XGKICK vi3, never written: a register read, so no slot, and the run
+	// with another vi3 kicks where vi3 says.
+	code2 := code
+	code2[8] = kick_xg(3)
+	mpg(&vu.vifs[1], code2[:])
+	for k in 0 ..< 2 {
+		setup(0x4444)
+		w := vu1_words()
+		w[16], w[17], w[18], w[19] = w[0], w[1], w[2], w[3]
+		w[20], w[21], w[22], w[23] = 0x5555 + u32(k), 0, 0x41, 0
+		vu.vu1.vi[3] = k == 0 ? 0 : 4
+		s4 := st^
+		vu.vu1_start(0)
+		if st.hits != s4.hits {fail("VU1 memo: a program reading vi3 hit")}
+		want := k == 0 ? u64(0x4444) : u64(0x5556)
+		if gs.state.regs[0x41] != want {fail("VU1 memo, vi3 run %d: GS 41 %x, want %x", k, gs.state.regs[0x41], want)}
+	}
+	if st.ineligible == s0.ineligible {fail("VU1 memo: a program reading vi3 was not found ineligible")}
+}
+
 // A counted VU1 loop that native code on x86-64 AVX2 runs two laps at a
 // time (recomp/vu wide_plan): an LQ through vi2, a dest-masked ADD, a
 // dest-masked SQ through vi3, vi1 counting down. Each setup runs
@@ -2776,6 +2883,7 @@ main :: proc() {
 	mfifo_hold()
 	window()
 	kick_latch()
+	memo_cases()
 	wide_batch()
 	lazy_flags()
 	branch_delay()

@@ -30,6 +30,7 @@ variable always wins over both.
 | `PS_IRX` **L** | PS2 | A game's own sound and I/O modules run on an emulated copy of the console's I/O processor. `0` turns that off: each module is answered as loaded, without running. |
 | `PS_HOLD_VU1` | PS2 | A VIF1 transfer to the vector unit ends, and a GS FINISH it sends raises, only once the vector unit has run that long, as on the console. Games that wait on that pace their frames by it. `0` ends them at once. |
 | `PS_LEARN` | Both | See [Learned code](#learned-code). |
+| `PS_VU1_MEMO` | PS2 | A small vector unit program that reads only memory and does what it did last frame, at the same point in the frame, is not run again: its stores, its GS packet and its time are repeated. `0` runs every program. `2` runs every repeat as well and reports any difference. |
 | `PS_COVERS` **L** | Both | Launcher only. `0` stops downloading [cover art](launcher.md#cover-art), which sends game titles to GitHub. Covers already downloaded still show. |
 | `PS_VU_CAPTURE` | PS2 | See [Learned code](#learned-code). |
 
