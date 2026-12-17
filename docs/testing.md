@@ -447,7 +447,9 @@ percent of outgoing packets and `PS_NET_ANY_BUILD=1` takes a peer that
 runs another build (both peers print `net: build check off (testing)`);
 `PS_PACE=<hz>` paces a headless run, and a different rate on each peer
 stands in for clock drift. `PS_PACE_FROM=<vblank>` leaves a headless run
-unpaced until that vblank and paces it from there. Give each peer
+unpaced until that vblank and paces it from there. `PS_STOP_AT=<vblank>`
+stops a headless run (SIGSTOP, POSIX hosts only) at that vblank, once, until
+a SIGCONT. Give each peer
 its own press script (`PS_PRESS`, without conditions) so the peers'
 inputs differ and change.
 
@@ -726,13 +728,21 @@ jobs need Node, so the gate lists the ones the diff selects in a SKIP row.
 Phase 2 times the `timing` games, one run at a time, and only when phase 1
 passed. Each repeat is a pair, and pairs alternate base first and branch
 first (ABBA). A timing run is unpaced up to 300 vblanks before its window
-(`PS_PACE_FROM`). A run whose window saw other processes keep the slot's
+(`PS_PACE_FROM`). The runs of one game boot at once (up to two per
+repeat, and no more than phase 1 runs at once), each stopping itself the
+vblank before its paced span (`PS_STOP_AT`), then go on one at a time, so
+only one window is timed at once. `--time-rows FILE` times the timing rows
+of FILE (`games.tsv`'s format) in place of `games.tsv`'s. A run whose window saw other processes keep the slot's
 CPUs or the whole machine busier than `--slot-other-max` or
 `--machine-other-max` runs again, up to `--noise-retries` times. Each side
 reports the least ms/f of its repeats, since other load only adds time, and
 the mean user-space instructions per frame (`perf stat`), which vary about
 0.3% between runs. The result
-goes to `tmp/gate/<id>/result.md`. The exit code is 0 only when every
+goes to `tmp/gate/<id>/result.md`. The base binary and each base phase 1
+run that exited clean are cached under `tmp/gate/cache/<base sha>/`, keyed by
+everything that sets them (toolchain, build recipe, the game's row, disc,
+seed files and run env); timing never is. `--no-cache` runs them afresh, and
+only the newest 4 base shas are kept. Both builds run at once. The exit code is 0 only when every
 phase 1 gate passes. Disc paths and seed data come from
 `tools/gate/local.tsv` (see `local.example.tsv`), which stays
 uncommitted. `--help` lists the options.

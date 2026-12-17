@@ -54,6 +54,11 @@ pace := 60 // frames a second, at NTSC's 1000 / 1001 (59.94 Hz); 0 for unpaced
 // frames before it at the game's rate.
 @(private)
 pace_from: int
+// STOP_AT=<vblank>: a headless run stops itself (SIGSTOP, POSIX hosts only)
+// at this vblank, once, where PACE_FROM is checked, and goes on at SIGCONT.
+// The gate boots its timing runs at once this way and times them one by one.
+@(private)
+stop_at: int
 // Presented frames: vblanks whose GS read circuit showed a picture, so a
 // game's boot vblanks with the display off do not count. PRESS, SNAPTEST,
 // RBTEST and DUMP all count these, unlike psx/host, whose PRESS counts every
@@ -153,6 +158,7 @@ platform_init :: proc(title: cstring) -> bool {
 	if core.headless {
 		pace = strconv.parse_int(core.env("PACE")) or_else 0
 		pace_from = strconv.parse_int(core.env("PACE_FROM")) or_else 0
+		stop_at = strconv.parse_int(core.env("STOP_AT")) or_else 0
 	}
 	if !core.dump_init() {return false}
 	if v, ok := core.env_lookup("SNAPTEST"); ok {
@@ -485,6 +491,10 @@ vblank_work :: proc() {
 	}
 	if core.frames_done(u64(vblank)) {quit(0)}
 	if core.input_watch_failed() != "" {quit(1, core.input_watch_failed())}
+	if stop_at > 0 && vblank == stop_at {
+		stop_at = 0
+		stop_self()
+	}
 	if pace == 0 || rerun || vblank < pace_from {return}
 	// The first paced vblank after PACE_FROM finds last far behind and starts
 	// again from now (below), as after any long stall.
