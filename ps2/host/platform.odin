@@ -364,6 +364,7 @@ vblank_work :: proc() {
 		if gs.gst_on {gs.gst_temp()}
 	}
 	vblank += 1
+	vu.p212_vblank(vblank)
 	if gs.tex_hook_on {gs.tex_dump_frame()}
 	ev: sdl.Event
 	for sdl.PollEvent(&ev) {

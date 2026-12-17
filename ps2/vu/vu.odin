@@ -1178,6 +1178,7 @@ vu_interp :: #force_inline proc(v: ^Vu, pairs: []Vu_Pair_Info, pc: u32, stop: []
 		taken: bool
 		dst: u32
 		when VU_STALL_COUNT {vu_stall_count(v, uw, lw)}
+		if p212.on && v == &vu1 {p212_pair(pc)}
 		v.cycle += 1
 		vu_before(v, uw, lw)
 		pre := [3]u32{v.mac, v.status, v.clip}
