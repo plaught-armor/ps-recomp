@@ -32,17 +32,24 @@ when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32 {
 // Off, a section costs the prof_on test only: prof_on is set once at
 // startup, before any section, so every start and end see one value and
 // prof_depth stays balanced.
-prof_start :: #force_inline proc() -> u64 {
+prof_start :: #force_inline proc() -> u64 #no_bounds_check {
 	if !prof_on {return 0}
 	prof_depth += 1
+	prof_kid[min(prof_depth, PROF_NEST - 1)] = 0 // PROBE211
 	return prof_now()
 }
+
+// PROBE211: self time per section, less its nested sections.
+PROF_NEST :: 16
+prof_kid: [PROF_NEST]u64
+prof_self: [Prof]u64
 
 // Unchecked: p is a Prof, and every caller names one.
 prof_end :: #force_inline proc(p: Prof, t: u64) #no_bounds_check {
 	if !prof_on {return}
 	d := prof_now() - t
 	prof[p] += d
+	prof_self[p] += d - prof_kid[min(prof_depth, PROF_NEST - 1)] // PROBE211
 	prof_depth -= 1
-	if prof_depth == 0 {prof_top += d}
+	if prof_depth == 0 {prof_top += d} else {prof_kid[min(prof_depth, PROF_NEST - 1)] += d}
 }

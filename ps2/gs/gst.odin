@@ -261,6 +261,8 @@ gst_publish :: #force_inline proc(t: u64) {
 	}
 }
 
+gst_busy_ns: u64 // PROBE211: back thread time spent draining the ring
+
 @(private)
 gst_run :: proc() {
 	// The back end's maps and buffers grow on this thread: give it a heap
@@ -277,6 +279,8 @@ gst_run :: proc() {
 			continue
 		}
 		last := t
+		tb := time.tick_now() // PROBE211
+		defer intrinsics.atomic_add(&gst_busy_ns, u64(time.tick_since(tb))) // PROBE211
 		for t != h {
 			s := gst.ring[t & GST_MASK]
 			switch Gst_Kind(u8(s.a >> 8)) {
