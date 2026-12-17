@@ -725,16 +725,21 @@ vblanks in a game that skips frames; a run with no hash lines fails. Beside the 
 touches the engine. The smoke plays a PS2 disc for `ps2` and `recomp`,
 the PS1 disc for `psx`, and both for `core`, `play` and `web`. The wasm
 jobs need Node, so the gate lists the ones the diff selects in a SKIP row.
-Phase 2 times the `timing` games, one run at a time, and only when phase 1
-passed. Each repeat is a pair, and pairs alternate base first and branch
-first (ABBA). A timing run is unpaced up to 300 vblanks before its window
-(`PS_PACE_FROM`). The runs of one game boot at once (up to two per
-repeat, and no more than phase 1 runs at once), each stopping itself the
-vblank before its paced span (`PS_STOP_AT`), then go on one at a time, so
-only one window is timed at once. When either binary predates
-`PS_STOP_AT`, every run boots and is timed one at a time, so both sides are
-timed the same way. `--time-rows FILE` times the timing rows
-of FILE (`games.tsv`'s format) in place of `games.tsv`'s. A run whose window saw other processes keep the slot's
+Phase 2 times the games `--time` names (a comma list of `timing` games; a
+card names its target and one control), and only when phase 1 passed; with
+no `--time` there is no phase 2. Each repeat is a pair, and pairs alternate
+base first and branch first (ABBA). A timing run is unpaced up to 300
+vblanks before its window (`PS_PACE_FROM`). The timing runs boot in phase
+1's pool beside the gate runs, longest first, each stopping itself the
+vblank before its paced span (`PS_STOP_AT`) and holding there. Phase 2
+starts once phase 1, its side checks and the tests are done, and goes on
+with the held runs one at a time, so only one window is timed at once and
+nothing else runs in the slot. Phase 1 runs one game run per 2 slot cpus at
+once (less the test jobs while they run), within RAM: a run counts
+`--run-mib`, a held run the RSS it holds at. When either binary predates
+`PS_STOP_AT`, every timing run boots and is timed one at a time in phase 2,
+so both sides are timed the same way. `--time-rows FILE` reads the timing
+rows of FILE (`games.tsv`'s format) in place of `games.tsv`'s. A run whose window saw other processes keep the slot's
 CPUs or the whole machine busier than `--slot-other-max` or
 `--machine-other-max` runs again, up to `--noise-retries` times. Each side
 reports the least ms/f of its repeats, since other load only adds time, and

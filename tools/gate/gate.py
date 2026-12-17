@@ -17,18 +17,27 @@ odin check -target:wasi_wasm32 of ps2 and play when a changed file lies under ps
 core, recomp or play, and a headless Brave smoke of the web player (--web; by default on a PS2
 disc for ps2 and recomp changes, the PS1 disc for psx, both for core, play and web).
 
-Phase 2, timing, runs only when phase 1 passed, one run at a time on the slot: every game
-marked timing in games.tsv runs --repeats pairs in ABBA order (base, branch, branch, base)
-with PS_STATS=0, unpaced up to PACE_LEAD vblanks before the window and at the game's pace
-from there. The per-thread CPU between its first and last shot is read from /proc and the
+Phase 2, timing, runs only for the games --time names (a comma list of games marked timing
+in games.tsv; with no --time there is no phase 2), only when phase 1 passed, one run at a
+time on the slot: each named game runs --repeats pairs in ABBA order (base, branch, branch,
+base) with PS_STATS=0, unpaced up to PACE_LEAD vblanks before the window and at the game's
+pace from there. The per-thread CPU between its first and last shot is read from /proc and the
 user-space instructions from perf stat. Main is the emulation thread; rest is every other
 thread (the GS back thread and the helpers), per frame of that window. A run whose window saw
 other processes busy past --slot-other-max or --machine-other-max runs again (--noise-retries).
 Each side reports its least ms/f and its mean instructions. Timing reports and never fails
-the gate. The runs of one game boot together (up to 2 x --repeats, and no more than phase 1
-runs at once) with PS_STOP_AT one vblank before the paced span, so each stops itself there;
-then they go on one at a time, in the ABBA order, so only one window is timed at once.
---time-rows FILE times the timing rows of FILE (games.tsv's format) in place of games.tsv's.
+the gate. The timing runs boot in phase 1's pool beside the gate runs, longest first, with
+PS_STOP_AT one vblank before the paced span, so each stops itself there and holds; phase 2
+starts once phase 1, its side checks and the tests are done, and goes on with the held runs
+one at a time, in the ABBA order, so only one window is timed at once and nothing else runs
+in the slot meanwhile. A run that cannot hold (a binary older than PS_STOP_AT, a window too
+early to hold before, or a run that went on through its stop) boots alone in phase 2, and so
+does every noise rerun. --time-rows FILE reads the timing rows of FILE (games.tsv's format)
+in place of games.tsv's.
+
+Phase 1 runs at most one game run per 2 slot cpus at once, less the test jobs while the side
+checks run, and no more than RAM holds: a run counts --run-mib until it ends, a held run the
+RSS it holds at.
 
 Base results are cached under tmp/gate/cache/<base sha>/: the base binary (keyed by the sha,
 the odin toolchain and the build recipe) and each base phase 1 run that exited clean (keyed
@@ -340,43 +349,107 @@ def quiet(c, opt):
     return c.get("frames") and c["slot_other"] <= opt.slot_other_max and c["machine_other"] <= opt.machine_other_max
 
 
-def time_game(g, bins, local, n, out, opt, width, no_hold):
-    """The timing runs of game g, --repeats pairs in ABBA order. Up to width runs boot at once,
-    each holding itself (PS_STOP_AT) the vblank before its PACE_FROM; then they go on one at a
-    time, each timed alone. A game whose window starts too early to hold before runs one by one,
-    and so does every game while a binary is in no_hold (one older than PS_STOP_AT, or one whose
-    run went on through its stop beside the others' boots: that run is run again alone)."""
-    order = [(side, r) for r in range(1, opt.repeats + 1)
-             # ABBA: odd repeats run base first, even ones branch first, so a drift in the
-             # machine over the game's runs falls on both sides alike.
-             for side in (("base", "branch") if r % 2 else ("branch", "base"))]
+def time_order(opt):
+    """A timing game's runs, --repeats pairs in ABBA order: odd repeats run base first, even
+    ones branch first, so a drift in the machine over the game's runs falls on both sides alike."""
+    return [(side, r) for r in range(1, opt.repeats + 1)
+            for side in (("base", "branch") if r % 2 else ("branch", "base"))]
+
+
+class Lanes:
+    """Phase 1's admission: up to n runs at once (n rises when the side checks end), and no
+    more than budget MiB of RAM, a run counted at run_mib until it ends and a held timing run
+    at the RSS it holds at. A run starts when none is going, whatever the RAM, so the pool
+    always moves."""
+
+    def __init__(self, n, budget, run_mib):
+        self.cv = threading.Condition()
+        self.n, self.budget, self.run_mib = n, budget, run_mib
+        self.active, self.held = 0, 0
+
+    def widen(self, n):
+        with self.cv:
+            self.n = max(self.n, n)
+            self.cv.notify_all()
+
+    def take(self):
+        with self.cv:
+            self.cv.wait_for(lambda: self.active < self.n and (
+                self.active == 0 or (self.active + 1) * self.run_mib + self.held <= self.budget))
+            self.active += 1
+
+    def give(self, held_mib=0):
+        with self.cv:
+            self.active -= 1
+            self.held += held_mib
+            self.cv.notify_all()
+
+
+def gate_task(lanes, *args):
+    lanes.take()
+    try:
+        return run_game(*args)
+    finally:
+        lanes.give()
+
+
+def boot_task(lanes, g, binary, iso, seed, run_dir, opt, stop_at, hold_s):
+    """A timing run's boot in phase 1's pool: started with PS_STOP_AT, it holds there, its
+    lane freed and its RSS counted held. Returns the run and whether it held."""
+    lanes.take()
+    held, mib = False, 0
+    try:
+        run = start_run(g, binary, iso, seed, run_dir, "time", opt, stop_at, hold_s)
+        held = wait_stopped(run)
+        mib = rss_mib(run["pid"]) if held else 0
+        return run, held
+    finally:
+        lanes.give(mib)
+
+
+def kill_held(booted):
+    """Ends the held runs phase 2 will not go on with (phase 1 failed, or the gate stopped)."""
+    for f in booted.values():
+        if not f.done() or f.exception():
+            continue
+        run, held = f.result()
+        if run.get("finished"):
+            continue
+        run["finished"] = True
+        if run["pid"]:
+            try:
+                os.kill(run["pid"], signal.SIGKILL)
+            except OSError:
+                pass
+        run["p"].wait()
+        if run["guard"]:
+            run["guard"].wait()
+        shutil.rmtree(run["data"], ignore_errors=True)
+
+
+def time_game(g, bins, local, n, out, opt, booted):
+    """The timing runs of game g in time_order, each timed alone. A run phase 1 booted and held
+    goes on from its stop (SIGCONT); one it booted that went on through its stop (beside other
+    runs) is run again alone, and so is every run of a game phase 1 did not boot (booted holds
+    none of its runs)."""
     stop_at = pace_from(g) - 1
     out_c = {"base": [], "branch": []}
-    i = 0
-    while i < len(order):
-        w = width if stop_at > 0 and not no_hold & set(bins.values()) else 1
-        part, i = order[i:i + w], i + w
-        # A held run waits for the others' runs: each takes up to RUN_TIMEOUT_S, and so
-        # does each of its noise retries and its rerun alone when it ran through unheld.
-        hold_s = RUN_TIMEOUT_S * (len(part) - 1) * (opt.noise_retries + 2)
-        runs = [start_run(g, bins[side], local[f"{n}.iso"], local.get(f"{n}.seed"),
-                          os.path.join(out, "p2", f"{n}-{side}{r}"), "time", opt, stop_at if w > 1 else 0, hold_s)
-                for side, r in part]
-        held = [wait_stopped(run) if w > 1 else False for run in runs]
-        if w > 1:
-            say(f"timing {n}: {sum(held)} of {len(runs)} runs held at vblank {stop_at},"
-                f" RSS {sum(rss_mib(run['pid']) for run, h in zip(runs, held) if h)} MiB in all")
-        for (side, r), run, h in zip(part, runs, held):
-            if h:
+    for side, r in time_order(opt):
+        iso, seed = local[f"{n}.iso"], local.get(f"{n}.seed")
+        f = booted.get((n, side, r))
+        first = None
+        if f:
+            run, held = f.result()
+            if held:
                 os.kill(run["pid"], signal.SIGCONT)
+            run["finished"] = True
             first = finish_run(run)["cpu"]
-            if w > 1 and not h:
-                no_hold.add(bins[side])
-                say(f"timing {n}-{side}{r}: ran through vblank {stop_at} unheld, run again alone;"
-                    f" {side} binary times one run at a time from here")
-                first = run_game(g, bins[side], local[f"{n}.iso"], local.get(f"{n}.seed"),
-                                 os.path.join(out, "p2", f"{n}-{side}{r}-alone"), "time", opt)["cpu"]
-            out_c[side].append(time_run(g, bins[side], local, n, side, r, out, opt, first))
+            if not held:
+                say(f"timing {n}-{side}{r}: ran through vblank {stop_at} unheld, run again alone")
+                first = None
+        if first is None:
+            first = run_game(g, bins[side], iso, seed, os.path.join(out, "p2", f"{n}-{side}{r}-alone"), "time", opt)["cpu"]
+        out_c[side].append(time_run(g, bins[side], local, n, side, r, out, opt, first))
     return out_c
 
 
@@ -708,6 +781,8 @@ def main():
     ap.add_argument("branch", help="the git ref under test")
     ap.add_argument("games", nargs="*", help=f"games to run (default: {' '.join(games)})")
     ap.add_argument("--id", help="the run's dir name under tmp/gate (default: date, time and both short hashes)")
+    ap.add_argument("--time", default="", metavar="GAMES",
+                    help="phase 2 times these games, a comma list of games marked timing (default: none, no phase 2)")
     ap.add_argument("--repeats", type=int, default=2, help="base/branch pairs per timing game (0 skips phase 2)")
     ap.add_argument("--slot-other-max", type=float, default=2.0,
                     help="a timing run is noisy when other processes kept the slot's CPUs busier than this percent")
@@ -725,17 +800,23 @@ def main():
                     help="reuse the base binary and base phase 1 results of tmp/gate/cache (--no-cache runs them"
                          " afresh, and stores the new ones)")
     ap.add_argument("--time-rows", metavar="FILE",
-                    help="phase 2 times the timing rows of FILE (games.tsv's format; a press file name may be an"
-                         " absolute path) in place of games.tsv's, each game named as in local.tsv")
+                    help="--time reads its games' rows from FILE (games.tsv's format; a press file name may be"
+                         " an absolute path) in place of games.tsv, each game named as in local.tsv")
     opt = ap.parse_args()
     for name in opt.games:
         if name not in games:
             sys.exit(f"gate: no game {name} in games.tsv")
     names = opt.games or list(games)
     time_games = read_games(os.path.abspath(opt.time_rows)) if opt.time_rows else games
+    timed = [t for t in opt.time.split(",") if t] if opt.repeats > 0 else []
+    for name in timed:
+        if name not in time_games:
+            sys.exit(f"gate: --time: no game {name} in {opt.time_rows or 'games.tsv'}")
+        if not time_games[name]["timing"]:
+            sys.exit(f"gate: --time: {name} is not marked timing")
     repo = os.path.dirname(os.path.abspath(git("rev-parse", "--git-common-dir", cwd=TOOL)))
     local = read_local(repo)
-    for name in names + list(time_games if opt.time_rows else []):
+    for name in names + timed:
         if f"{name}.iso" not in local:
             sys.exit(f"gate: no {name}.iso in local.tsv")
     cache = os.path.join(repo, "tmp", "gate", "cache")
@@ -748,8 +829,9 @@ def main():
     global log_file
     log_file = open(os.path.join(out, "gate.log"), "w")
     t_start = time.monotonic()
-    say(f"gate {gid}: base {opt.base} {shas['base'][:7]}, branch {opt.branch} {shas['branch'][:7]}, games {' '.join(names)}")
-    trees = {}
+    say(f"gate {gid}: base {opt.base} {shas['base'][:7]}, branch {opt.branch} {shas['branch'][:7]}, games {' '.join(names)}"
+        + (f", timing {' '.join(timed)}" if timed else ""))
+    trees, booted = {}, {}
     try:
         for side in ("base", "branch"):
             trees[side] = os.path.join(out, f"src-{side}")
@@ -772,40 +854,66 @@ def main():
         bkey = build_key(shas["base"])
         keys = {n: p1_key(bkey, games[n], local, n, opt) for n in names}
         files = changed_files(trees["branch"], shas["base"])
-        # The width is the smaller of the slot's cpus (2 per run, less the test jobs when
-        # tests run beside) and what RAM holds; say which one set it.
-        run_cpus = slot_cpus() - (opt.test_jobs if opt.tests and files else 0)
-        by_cpu = max(1, run_cpus // 2)
-        by_ram = max(1, (mem_available_mib() - RESERVE_MIB) // opt.run_mib)
+        # The width is the slot's cpus, 2 per run, less the test jobs while the side checks
+        # run; RAM bounds it as Lanes counts. Say what set it.
+        full = max(1, slot_cpus() // 2)
+        by_cpu = max(1, (slot_cpus() - (opt.test_jobs if opt.tests and files else 0)) // 2)
+        budget = mem_available_mib() - RESERVE_MIB
+        by_ram = max(1, budget // opt.run_mib)
         width = min(by_cpu, by_ram)
         limit = "cpus" if by_cpu <= by_ram else "RAM"
-        say(f"phase 1: {2 * len(names)} runs, {width} at once (set by {limit}: cpus {by_cpu}, RAM {by_ram});"
-            f" {len(files)} files changed")
+        # A binary older than PS_STOP_AT cannot hold: its game's runs then boot and are timed
+        # one at a time in phase 2, both sides alike.
+        no_hold = {b for b in set(bins.values()) if b'STOP_AT' not in open(b, 'rb').read()}
+        if timed and no_hold:
+            say(f"phase 2: {', '.join(sorted(no_hold))} has no PS_STOP_AT, runs boot one at a time")
+        boots = [] if no_hold else [(n, side, r) for n in timed if pace_from(time_games[n]) > 1
+                                     for side, r in time_order(opt)]
+        say(f"phase 1: {2 * len(names)} runs and {len(boots)} timing boots, {width} at once, {min(full, by_ram)} after the"
+            f" side checks (set by {limit}: cpus {by_cpu}, RAM {by_ram}); {len(files)} files changed")
         t1 = time.monotonic()
-        # Longest first; phase 1 runs unpaced, so the frame count stands in for the run's length.
-        order = sorted(names, key=lambda n: -games[n]["frames"])
+        # A held run waits out every phase 1 run, and in phase 2 every timing run with its
+        # noise retries and a rerun alone, each up to RUN_TIMEOUT_S.
+        hold_s = RUN_TIMEOUT_S * (2 * len(names) + len(boots) * (opt.noise_retries + 2))
+        # Longest first; phase 1 runs and boots go unpaced, so the vblanks to the run's end or
+        # stop stand in for its length.
+        tasks = [(games[n]["frames"], n, side, 0) for n in names for side in ("base", "branch")]
+        tasks += [(pace_from(time_games[n]) - 1, n, side, r) for n, side, r in boots]
+        tasks.sort(key=lambda t: -t[0])
+        lanes = Lanes(width, budget, opt.run_mib)
         runs = {}
-        with ThreadPoolExecutor(1) as side_pool, ThreadPoolExecutor(width) as pool:
+        with ThreadPoolExecutor(1) as side_pool, ThreadPoolExecutor(max(full, width)) as pool:
             side_f = side_pool.submit(side_checks, trees["branch"], shas["base"], out, opt, local, files)
+            side_f.add_done_callback(lambda _: lanes.widen(min(full, by_ram)))
             hits = set()
-            for n in order:
-                for side in ("base", "branch"):
-                    d = os.path.join(out, "p1", f"{n}-{side}")
-                    hit = None
-                    if side == "base" and opt.cache:
-                        hit = p1_cached(cache_dir(cache, shas["base"], "p1", keys[n]), d)
-                    if hit:
-                        say(f"base p1 cached: {n} {keys[n]}")
-                        hits.add(n)
-                        runs[(n, side)] = done(hit)
-                    else:
-                        runs[(n, side)] = pool.submit(run_game, games[n], bins[side], local[f"{n}.iso"],
-                                                      local.get(f"{n}.seed"), d, "gate", opt)
+            for length, n, side, r in tasks:
+                if r:
+                    g = time_games[n]
+                    booted[(n, side, r)] = pool.submit(boot_task, lanes, g, bins[side], local[f"{n}.iso"],
+                                                       local.get(f"{n}.seed"), os.path.join(out, "p2", f"{n}-{side}{r}"),
+                                                       opt, length, hold_s)
+                    continue
+                d = os.path.join(out, "p1", f"{n}-{side}")
+                hit = None
+                if side == "base" and opt.cache:
+                    hit = p1_cached(cache_dir(cache, shas["base"], "p1", keys[n]), d)
+                if hit:
+                    say(f"base p1 cached: {n} {keys[n]}")
+                    hits.add(n)
+                    runs[(n, side)] = done(hit)
+                else:
+                    runs[(n, side)] = pool.submit(gate_task, lanes, games[n], bins[side], local[f"{n}.iso"],
+                                                  local.get(f"{n}.seed"), d, "gate", opt)
             results = {}
             for k, f in runs.items():
                 results[k] = f.result()
                 results[k]["dir"] = os.path.join(out, "p1", f"{k[0]}-{k[1]}")
             side_rows = side_f.result()
+            for f in booted.values():
+                f.result()
+        held = sum(f.result()[1] for f in booted.values())
+        if booted:
+            say(f"phase 1: {held} of {len(booted)} timing boots held, RSS {lanes.held} MiB in all")
         t_p1 = time.monotonic() - t1
         for n in names:
             b = results[(n, "base")]
@@ -818,19 +926,11 @@ def main():
         p1_ok = all(r[3] for rows in per_game.values() for r in rows) and all(r[2] for r in side_rows)
         timing = {}
         t2 = time.monotonic()
-        pool_names = list(time_games) if opt.time_rows else names
-        timed = [n for n in pool_names if time_games[n]["timing"]] if opt.repeats > 0 else []
         if p1_ok and timed:
             slot_wait(local)
-            boots = min(2 * opt.repeats, width)
-            say(f"phase 2: {len(timed)} games x {opt.repeats} pairs, up to {boots} boots at once, one window at a time")
-            # A binary older than PS_STOP_AT cannot hold: every game then times both sides
-            # one run at a time, so neither side's runs are held and the other's not.
-            no_hold = {b for b in set(bins.values()) if b'STOP_AT' not in open(b, 'rb').read()}
-            if no_hold:
-                say(f"phase 2: {', '.join(sorted(no_hold))} has no PS_STOP_AT, runs boot one at a time")
+            say(f"phase 2: {len(timed)} games x {opt.repeats} pairs, one window at a time")
             for n in timed:
-                timing[n] = time_game(time_games[n], bins, local, n, out, opt, boots, no_hold)
+                timing[n] = time_game(time_games[n], bins, local, n, out, opt, booted)
         elif timed:
             say("phase 2 skipped: phase 1 did not pass")
         t_p2 = time.monotonic() - t2
@@ -839,6 +939,7 @@ def main():
         write_result(out, gid, opt, shas, names, per_game, side_rows, timing, verdict, t_start, results, walls)
         return 0 if p1_ok else 1
     finally:
+        kill_held(booted)
         for tree in trees.values():
             subprocess.run(["git", "worktree", "remove", "--force", tree], cwd=repo, capture_output=True)
 

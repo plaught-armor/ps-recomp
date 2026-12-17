@@ -8,7 +8,8 @@
 #   pace     PS_PACE for phase 2 timing (0 runs unpaced); phase 1 always runs unpaced, and
 #            every game here gives the same shots and hashes paced or not
 #   gpu_cap  the guard's cap on the run's share of GPU time, in percent (above 100 turns it off)
-#   timing   yes: phase 2 times the window from the first to the last shot
+#   timing   yes: --time may name it, and phase 2 then times the window from the first to
+#            the last shot
 #   press    PS_PRESS, read from tools/gate/press/<file>
 # The disc image and the seed data dir of each game come from tools/gate/local.tsv.
 jak	2430	2100,2250,2400	2400	0	60	yes	jak.txt
