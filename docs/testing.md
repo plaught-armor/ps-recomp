@@ -731,7 +731,9 @@ first (ABBA). A timing run is unpaced up to 300 vblanks before its window
 (`PS_PACE_FROM`). The runs of one game boot at once (up to two per
 repeat, and no more than phase 1 runs at once), each stopping itself the
 vblank before its paced span (`PS_STOP_AT`), then go on one at a time, so
-only one window is timed at once. `--time-rows FILE` times the timing rows
+only one window is timed at once. When either binary predates
+`PS_STOP_AT`, every run boots and is timed one at a time, so both sides are
+timed the same way. `--time-rows FILE` times the timing rows
 of FILE (`games.tsv`'s format) in place of `games.tsv`'s. A run whose window saw other processes keep the slot's
 CPUs or the whole machine busier than `--slot-other-max` or
 `--machine-other-max` runs again, up to `--noise-retries` times. Each side

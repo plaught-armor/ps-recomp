@@ -344,8 +344,8 @@ def time_game(g, bins, local, n, out, opt, width, no_hold):
     """The timing runs of game g, --repeats pairs in ABBA order. Up to width runs boot at once,
     each holding itself (PS_STOP_AT) the vblank before its PACE_FROM; then they go on one at a
     time, each timed alone. A game whose window starts too early to hold before runs one by one,
-    and so does every game once a binary in no_hold ran through its stop (one older than
-    PS_STOP_AT): that binary's run went on beside the others' boots, so it is run again alone."""
+    and so does every game while a binary is in no_hold (one older than PS_STOP_AT, or one whose
+    run went on through its stop beside the others' boots: that run is run again alone)."""
     order = [(side, r) for r in range(1, opt.repeats + 1)
              # ABBA: odd repeats run base first, even ones branch first, so a drift in the
              # machine over the game's runs falls on both sides alike.
@@ -824,7 +824,11 @@ def main():
             slot_wait(local)
             boots = min(2 * opt.repeats, width)
             say(f"phase 2: {len(timed)} games x {opt.repeats} pairs, up to {boots} boots at once, one window at a time")
-            no_hold = set()
+            # A binary older than PS_STOP_AT cannot hold: every game then times both sides
+            # one run at a time, so neither side's runs are held and the other's not.
+            no_hold = {b for b in set(bins.values()) if b'STOP_AT' not in open(b, 'rb').read()}
+            if no_hold:
+                say(f"phase 2: {', '.join(sorted(no_hold))} has no PS_STOP_AT, runs boot one at a time")
             for n in timed:
                 timing[n] = time_game(time_games[n], bins, local, n, out, opt, boots, no_hold)
         elif timed:
