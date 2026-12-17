@@ -56,9 +56,14 @@ code_writes: u32 = 1
 // it covers has gen <= c (code_kept): a write that clears a page's byte
 // sets its gen above c, and one to a page not armed changes no code
 // compared there. So a write to one armed page compares again only the
-// functions on it, not every one. Host state, as code_pages.
+// functions on it, not every one. code_wrapped: code_writes went past
+// max(u32) and started over, so a gen set since can lie below a count a
+// function compared equal at before; code_kept holds for none from then
+// on, and every lookup compares, as without the gens. Host state, as
+// code_pages.
 code_gens: [RAM_SIZE >> CODE_PAGE_SHIFT]u32
 code_all_gen: u32 = 1
+code_wrapped: bool
 
 // A write of n bytes at RAM offset p: clears the armed pages it covers,
 // moving code_writes when one was armed and setting those pages' gens to
@@ -72,14 +77,21 @@ code_write :: proc "contextless" (p, n: u32) #no_bounds_check {
 		hit |= code_pages[i]
 		code_pages[i] = 0
 	}
-	if hit != 0 {code_writes += 1}
+	if hit != 0 {code_bump()}
 }
 
 // RAM changed wholesale (a snapshot load, a program load): no page is armed.
 code_write_all :: proc "contextless" () {
 	code_pages = {}
-	code_writes += 1
+	code_bump()
 	code_all_gen = code_writes
+}
+
+// Moves code_writes on, past 0 (never compared) when it starts over.
+@(private)
+code_bump :: proc "contextless" () {
+	code_writes += 1
+	if code_writes == 0 {code_writes, code_wrapped = 1, true}
 }
 
 // Whether RAM still holds the words [p, p+n) held when they compared equal
@@ -87,7 +99,7 @@ code_write_all :: proc "contextless" () {
 // pages, nor all of them, since. False for c 0 (never compared equal). One
 // load per 4 KiB page of the span, where a compare reads all its n bytes.
 code_kept :: proc "contextless" (p, n, c: u32) -> bool #no_bounds_check {
-	if c == 0 || code_all_gen > c || n == 0 || p >= RAM_SIZE {return false}
+	if c == 0 || code_wrapped || code_all_gen > c || n == 0 || p >= RAM_SIZE {return false}
 	last := min(u64(p) + u64(n), RAM_SIZE) - 1
 	for i in p >> CODE_PAGE_SHIFT ..= u32(last) >> CODE_PAGE_SHIFT {
 		if code_gens[i] > c {return false}

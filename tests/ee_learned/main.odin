@@ -419,6 +419,20 @@ game :: proc(_: rawptr) {
 	got1, nat1 := run_switch(1)
 	check(nat1 && got1 == want1, fmt.tprintf("learned switch case 1 (through jump_unknown): v0 %d native %v, want %d", got1, nat1, want1))
 
+	// code_writes starting over: a gen set from then on (0 here) lies below
+	// the count LOOP compared equal at, so a store to its page past its
+	// words compares them again, as before the gens.
+	put(LOOP, CODE_LOOP[0])
+	v0, native_ran = run()
+	mem.code_writes = max(u32)
+	v0, native_ran = run()
+	check(v0 == 15 && native_ran && !mem.code_wrapped, "loop at the last code_writes not run native")
+	words = cpu.learned_words
+	put(LOOP + 0x100, 0x12345678)
+	check(mem.code_writes == 1 && mem.code_wrapped, fmt.tprintf("store past max code_writes: code_writes %d wrapped %v; want 1, true", mem.code_writes, mem.code_wrapped))
+	v0, native_ran = run()
+	check(v0 == 15 && native_ran && cpu.learned_words == words + len(CODE_LOOP), fmt.tprintf("loop after code_writes started over: v0 %d native %v, %d words compared; want 15, native, %d", v0, native_ran, cpu.learned_words - words, len(CODE_LOOP)))
+
 	if os.remove_all(tmp) != nil {
 		check(false, fmt.tprintf("cannot remove %s", tmp))
 	}
