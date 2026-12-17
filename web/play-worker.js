@@ -9,6 +9,11 @@ import { Native } from "./native.js";
 import { Sdl } from "./sdl.js";
 import { memoryImport, Wasi } from "./wasi.js";
 
+// A memory card's files in /data (core/data.odin DISC_FILES .Cards), and
+// the suffix of core/file.odin write_file_atomic's tmp file (ATOMIC_TMP).
+const CARDS = /^discs\/[^/]+\/cards\//;
+const ATOMIC_TMP = ".ps-recomp-tmp";
+
 addEventListener("securitypolicyviolation", (e) =>
 	postMessage({ csp: `csp (worker): ${e.effectiveDirective} blocked ${e.blockedURI || "inline"}` }));
 
@@ -70,6 +75,50 @@ async function discFor({ files, urls, store: name, stored }) {
 	return { disc: discOf({ files, urls }), close() {}, info: { kind: files ? "file" : "url" } };
 }
 
+// How long the store Worker gets to start, and to finish its files at the end.
+const CARD_STORE_WAIT_MS = 5000;
+
+// The store Worker for the card files (store-worker.js) and the port that
+// carries them to it, once it is running; null when it cannot start. It
+// has to be running before the module is, and a Worker's own postMessage
+// from here is delivered only when this Worker yields, which the run does
+// not (Chrome): the files go on a MessagePort instead. Its logs reach the
+// page only after the run.
+async function cardStore() {
+	let w;
+	try {
+		w = new Worker(new URL("store-worker.js", import.meta.url), { type: "module" });
+	} catch (e) {
+		postMessage({ log: `play: the memory card store cannot start (${e.name}: ${e.message}); card writes reach the store only when the run ends\n` });
+		return null;
+	}
+	const { port1: port, port2 } = new MessageChannel();
+	w.postMessage({ port: port2 }, [port2]);
+	const why = await new Promise((resolve) => {
+		const t = setTimeout(() => resolve(`it did not start in ${CARD_STORE_WAIT_MS} ms`), CARD_STORE_WAIT_MS);
+		port.onmessage = ({ data: m }) => {
+			if (m.ready === undefined) return;
+			clearTimeout(t);
+			resolve(null);
+		};
+		w.onerror = (e) => {
+			clearTimeout(t);
+			resolve(e.message || "its script failed to load");
+		};
+	});
+	if (why !== null) {
+		w.terminate();
+		port.close();
+		postMessage({ log: `play: the memory card store cannot start (${why}); card writes reach the store only when the run ends\n` });
+		return null;
+	}
+	port.onmessage = ({ data: m }) => {
+		if (m.log !== undefined) postMessage({ log: m.log });
+	};
+	w.onerror = null;
+	return { w, port };
+}
+
 // wasm: the module's URL. args: argv after the program name. env: the
 // module's environment. files, urls, store, stored: the disc (discFor). control,
 // audio, present: the page's buffers; net, for netplay, the NET one. test: also send back, with done or
@@ -107,13 +156,43 @@ onmessage = async ({ data }) => {
 	const times = { compileMs: null, runMs: null };
 	let t1 = null; // when the module started
 	let stored = null; // what dataLoad gave, null when /data is not stored
+	let cards = null; // cardStore: the store-worker.js Worker and its port, while /data is stored
 	// /data back into the store, before done or error goes to the page: a
 	// run started after it then finds the store whole.
 	const save = async (ok) => {
-		if (stored === null || (!ok && !failSaves)) return;
+		if (stored === null) return;
+		await cardsDone();
+		if (!ok && !failSaves) return;
 		postMessage({ saving: true });
 		await dataSave(wasi.files(wasi.data), stored).catch((e) =>
 			postMessage({ log: `play: the data of this run cannot be stored (${e.name}: ${e.message})\n` }));
+	};
+	// Waits for the card files sent to the store Worker, then ends it: the
+	// sync after it opens the same files. A Worker that died, whose error
+	// may have gone by already, never answers: the wait has a bound, and the
+	// sync stores every file anyway.
+	const cardsDone = async () => {
+		if (cards === null) return;
+		const { w, port } = cards;
+		cards = null;
+		await new Promise((resolve) => {
+			const t = setTimeout(() => {
+				postMessage({ log: `play: the memory card store did not finish in ${CARD_STORE_WAIT_MS} ms\n` });
+				resolve();
+			}, CARD_STORE_WAIT_MS);
+			const done = () => {
+				clearTimeout(t);
+				resolve();
+			};
+			port.onmessage = ({ data: m }) => {
+				if (m.log !== undefined) postMessage({ log: m.log });
+				else if (m.drained !== undefined) done();
+			};
+			w.onerror = done;
+			port.postMessage({ drain: 0 });
+		});
+		w.terminate();
+		port.close();
 	};
 	// The files for the page, copied out of the shim's buffers.
 	const written = () => {
@@ -173,14 +252,23 @@ onmessage = async ({ data }) => {
 			disc = await discFor(data);
 			postMessage({ store: disc.info });
 		}
-		// The run's game data each time the module writes it (core/gamedata.odin
-		// renames a tmp file over gamedata.tsv, core/file.odin
-		// write_file_atomic), copied to the page for its Send: /data reaches
-		// the store only when the run ends.
-		const renamed = out ? null : (path, bytes) => {
-			if (path.split("/").at(-1) !== "gamedata.tsv") return;
-			const copy = bytes.slice();
-			postMessage({ gamedata: copy }, [copy.buffer]);
+		// What the module made durable in /data (wasi.js changed). The run's
+		// game data each time it writes it (core/gamedata.odin renames a tmp
+		// file over gamedata.tsv, core/file.odin write_file_atomic), copied
+		// to the page for its Send. A memory card's files (core/data.odin
+		// cards: mcserv's directories, mcraw's images, PS1 cards), copied to
+		// the store Worker, which stores them at once: the rest of /data
+		// reaches the store only when the run ends, which a closed tab skips.
+		// write_file_atomic's tmp file is left out; its rename brings it.
+		const changed = out ? null : (path, bytes, at, size) => {
+			if (bytes !== null && path.split("/").at(-1) === "gamedata.tsv") {
+				const copy = bytes.slice();
+				postMessage({ gamedata: copy }, [copy.buffer]);
+				return;
+			}
+			if (cards === null || !CARDS.test(path) || path.endsWith(ATOMIC_TMP)) return;
+			const copy = bytes?.slice() ?? null;
+			cards.port.postMessage({ path, bytes: copy, at, size }, copy ? [copy.buffer] : []);
 		};
 		// Learned code, then the native blob, is compiled in the pace sleep
 		// before the run first calls it (web/native.js warm); PS_WARM=0
@@ -192,7 +280,7 @@ onmessage = async ({ data }) => {
 			gsWarm?.(deadline);
 			native.warm(deadline);
 		};
-		wasi = new Wasi({ args: [wasm.replace(/\.wasm$/, ""), ...args], env, disc: disc.disc, log, renamed, idle });
+		wasi = new Wasi({ args: [wasm.replace(/\.wasm$/, ""), ...args], env, disc: disc.disc, log, changed, idle });
 		// /data from the store (readers.js), but in test mode, whose runs start
 		// from an empty /data so they compare with native ones (unless useStore).
 		if (seed) wasi.seed(seed);
@@ -200,6 +288,7 @@ onmessage = async ({ data }) => {
 			try {
 				stored = await dataLoad();
 				wasi.seed(stored);
+				cards = await cardStore();
 			} catch (e) {
 				stored = null;
 				postMessage({ log: `play: the stored data cannot be read (${e.name}: ${e.message}); this run starts without it and stores nothing\n` });

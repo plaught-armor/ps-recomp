@@ -124,16 +124,22 @@ const isDir = (node) => node.entries !== undefined;
 
 export class Wasi {
 	// args: argv strings. env: an object of environment variables. disc: Map
-	// of name -> reader. log(fd, text): fd 1 and 2. renamed(path, bytes),
-	// if given: a file the module renamed, by its new path (as the module
-	// gave it) and a view of its bytes, after the rename. idle(deadline), if
+	// of name -> reader. log(fd, text): fd 1 and 2. changed(path, bytes,
+	// at, size), if given: an entry of /data the module made durable or took
+	// away, by its path in /data ("a/b"), each time it does. A file renamed
+	// into place gives a view of all its bytes (at 0); a synced one
+	// (fd_sync) a view of the span its fd wrote since it was opened or last
+	// synced, which starts at byte `at` of a file now `size` bytes long.
+	// Bytes are null for a path unlinked, removed or renamed away (a
+	// directory's whole tree), and a directory renamed in /data gives each
+	// file under its new path. idle(deadline), if
 	// given: work done at the start of a sleep, which returns by deadline (a
 	// performance.now() time).
-	constructor({ args, env = {}, disc, log, renamed = null, idle = null }) {
+	constructor({ args, env = {}, disc, log, changed = null, idle = null }) {
 		this.args = args.map((a) => new TextEncoder().encode(a + "\0"));
 		this.env = Object.entries(env).map(([k, v]) => new TextEncoder().encode(`${k}=${v}\0`));
 		this.log = log;
-		this.renamed = renamed;
+		this.changed = changed;
 		this.idle = idle;
 		this.decoders = [null, new TextDecoder(), new TextDecoder()];
 		this.stats = {
@@ -297,6 +303,41 @@ export class Wasi {
 		return null;
 	}
 
+	// The path in /data of `node` ("a/b", "" for /data), or null when it
+	// is not under /data. A walk of the tree: for changed, which runs only
+	// on syncs, renames and removals.
+	dataPath(node) {
+		if (node === this.data) return "";
+		const find = (d, prefix) => {
+			for (const [name, n] of d.entries) {
+				if (n === node) return prefix + name;
+				if (!isDir(n)) continue;
+				const p = find(n, prefix + name + "/");
+				if (p !== null) return p;
+			}
+			return null;
+		};
+		return find(this.data, "");
+	}
+
+	// changed for entry `name` of directory `parent`, given its node
+	// (null: gone), when the directory is under /data.
+	notify(parent, name, node) {
+		if (this.changed === null) return;
+		const p = this.dataPath(parent);
+		if (p === null) return;
+		const path = p === "" ? name : p + "/" + name;
+		if (node === null) {
+			this.changed(path, null);
+			return;
+		}
+		if (!isDir(node)) {
+			this.changed(path, node.buf.subarray(0, node.size), 0, node.size);
+			return;
+		}
+		for (const [file, bytes] of this.files(node)) this.changed(path + "/" + file, bytes, 0, bytes.length);
+	}
+
 	// The directory holding directory `d`, or null for a preopen's root.
 	parentOf(d) {
 		const find = (node) => {
@@ -357,12 +398,17 @@ export class Wasi {
 		if (isDir(f.node)) return [ERR.ISDIR, 0];
 		if (!(f.node instanceof Mem)) return [ERR.ROFS, 0];
 		let pos = at ?? (f.append ? f.node.size : f.pos), total = 0;
+		const start = pos;
 		for (const v of iovs) {
 			f.node.write(pos, v);
 			pos += v.length;
 			total += v.length;
 		}
 		if (at === undefined) f.pos = pos;
+		if (total > 0) {
+			f.lo = Math.min(f.lo ?? start, start);
+			f.hi = Math.max(f.hi ?? pos, pos);
+		}
 		return [ERR.SUCCESS, total];
 	}
 
@@ -475,7 +521,10 @@ export class Wasi {
 					r.parent.entries.set(r.name, node);
 				}
 				const n = this.next++;
-				this.fds.set(n, { node, pos: 0, append: (fdflags & FDFLAG_APPEND) !== 0 });
+				// lo, hi: the span written since the open or the last fd_sync
+				// (write), which for a new or truncated file starts at 0.
+				const lo = node instanceof Mem && node.size === 0 ? 0 : undefined;
+				this.fds.set(n, { node, pos: 0, append: (fdflags & FDFLAG_APPEND) !== 0, lo, hi: undefined });
 				out32(out, n);
 				return ERR.SUCCESS;
 			},
@@ -494,6 +543,7 @@ export class Wasi {
 				if (isDir(r.node)) return ERR.ISDIR;
 				if (!r.parent.writable) return ERR.ROFS;
 				r.parent.entries.delete(r.name);
+				this.notify(r.parent, r.name, null);
 				return ERR.SUCCESS;
 			},
 			path_remove_directory: (fd, path, len) => {
@@ -505,6 +555,7 @@ export class Wasi {
 				if (r.name === "." || !r.parent.writable) return ERR.ROFS;
 				if (r.node.entries.size > 0) return ERR.NOTEMPTY;
 				r.parent.entries.delete(r.name);
+				this.notify(r.parent, r.name, null);
 				return ERR.SUCCESS;
 			},
 			// As POSIX rename: replaces a file, or an empty directory with a
@@ -528,7 +579,8 @@ export class Wasi {
 				}
 				a.parent.entries.delete(a.name);
 				b.parent.entries.set(b.name, a.node);
-				if (this.renamed && !isDir(a.node)) this.renamed(this.str(newPath, newLen), a.node.buf.subarray(0, a.node.size));
+				this.notify(a.parent, a.name, null);
+				this.notify(b.parent, b.name, a.node);
 				return ERR.SUCCESS;
 			},
 			path_filestat_get: (fd, _flags, path, len, ptr) => {
@@ -601,7 +653,22 @@ export class Wasi {
 				this.dv().setBigUint64(out, BigInt(pos), true);
 				return ERR.SUCCESS;
 			},
-			fd_sync: (fd) => (this.fds.has(fd) || fd <= 2 ? ERR.SUCCESS : ERR.BADF),
+			fd_sync: (fd) => {
+				if (fd <= 2) return ERR.SUCCESS;
+				const f = this.fds.get(fd);
+				if (!f) return ERR.BADF;
+				if (this.changed !== null && !isDir(f.node)) {
+					const path = this.dataPath(f.node);
+					const size = f.node.size;
+					// Nothing written through this fd: the whole file, which
+					// its open may have truncated.
+					const lo = Math.min(f.lo ?? 0, size);
+					const hi = Math.min(f.hi ?? size, size);
+					if (path !== null) this.changed(path, f.node.buf.subarray(lo, Math.max(lo, hi)), lo, size);
+				}
+				f.lo = f.hi = undefined;
+				return ERR.SUCCESS;
+			},
 			fd_close: (fd) => (this.fds.delete(fd) ? ERR.SUCCESS : ERR.BADF),
 		};
 	}
