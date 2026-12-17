@@ -340,33 +340,42 @@ def quiet(c, opt):
     return c.get("frames") and c["slot_other"] <= opt.slot_other_max and c["machine_other"] <= opt.machine_other_max
 
 
-def time_game(g, bins, local, n, out, opt, width):
+def time_game(g, bins, local, n, out, opt, width, no_hold):
     """The timing runs of game g, --repeats pairs in ABBA order. Up to width runs boot at once,
     each holding itself (PS_STOP_AT) the vblank before its PACE_FROM; then they go on one at a
-    time, each timed alone. A game whose window starts too early to hold before runs one by one."""
+    time, each timed alone. A game whose window starts too early to hold before runs one by one,
+    and so does every game once a binary in no_hold ran through its stop (one older than
+    PS_STOP_AT): that binary's run went on beside the others' boots, so it is run again alone."""
     order = [(side, r) for r in range(1, opt.repeats + 1)
              # ABBA: odd repeats run base first, even ones branch first, so a drift in the
              # machine over the game's runs falls on both sides alike.
              for side in (("base", "branch") if r % 2 else ("branch", "base"))]
     stop_at = pace_from(g) - 1
-    width = width if stop_at > 0 else 1
     out_c = {"base": [], "branch": []}
-    for i in range(0, len(order), width):
-        part = order[i:i + width]
+    i = 0
+    while i < len(order):
+        w = width if stop_at > 0 and not no_hold & set(bins.values()) else 1
+        part, i = order[i:i + w], i + w
         # A held run waits for the others' runs: each takes up to RUN_TIMEOUT_S, and so
-        # does each of its noise retries.
-        hold_s = RUN_TIMEOUT_S * (len(part) - 1) * (opt.noise_retries + 1)
+        # does each of its noise retries and its rerun alone when it ran through unheld.
+        hold_s = RUN_TIMEOUT_S * (len(part) - 1) * (opt.noise_retries + 2)
         runs = [start_run(g, bins[side], local[f"{n}.iso"], local.get(f"{n}.seed"),
-                          os.path.join(out, "p2", f"{n}-{side}{r}"), "time", opt, stop_at if width > 1 else 0, hold_s)
+                          os.path.join(out, "p2", f"{n}-{side}{r}"), "time", opt, stop_at if w > 1 else 0, hold_s)
                 for side, r in part]
-        held = [wait_stopped(run) if width > 1 else False for run in runs]
-        if width > 1:
+        held = [wait_stopped(run) if w > 1 else False for run in runs]
+        if w > 1:
             say(f"timing {n}: {sum(held)} of {len(runs)} runs held at vblank {stop_at},"
                 f" RSS {sum(rss_mib(run['pid']) for run, h in zip(runs, held) if h)} MiB in all")
         for (side, r), run, h in zip(part, runs, held):
             if h:
                 os.kill(run["pid"], signal.SIGCONT)
             first = finish_run(run)["cpu"]
+            if w > 1 and not h:
+                no_hold.add(bins[side])
+                say(f"timing {n}-{side}{r}: ran through vblank {stop_at} unheld, run again alone;"
+                    f" {side} binary times one run at a time from here")
+                first = run_game(g, bins[side], local[f"{n}.iso"], local.get(f"{n}.seed"),
+                                 os.path.join(out, "p2", f"{n}-{side}{r}-alone"), "time", opt)["cpu"]
             out_c[side].append(time_run(g, bins[side], local, n, side, r, out, opt, first))
     return out_c
 
@@ -815,8 +824,9 @@ def main():
             slot_wait(local)
             boots = min(2 * opt.repeats, width)
             say(f"phase 2: {len(timed)} games x {opt.repeats} pairs, up to {boots} boots at once, one window at a time")
+            no_hold = set()
             for n in timed:
-                timing[n] = time_game(time_games[n], bins, local, n, out, opt, boots)
+                timing[n] = time_game(time_games[n], bins, local, n, out, opt, boots, no_hold)
         elif timed:
             say("phase 2 skipped: phase 1 did not pass")
         t_p2 = time.monotonic() - t2
