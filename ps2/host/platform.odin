@@ -3,6 +3,7 @@
 // main calls it once after ps2.init and before running the ELF.
 package ps2_host
 
+import "base:intrinsics"
 import "core:fmt"
 import "core:hash/xxhash"
 import "core:os"
@@ -575,6 +576,13 @@ stats_frame_line :: proc(work: f64, wall, pace: time.Duration) {
 		wall_ms - pace_ms - rb_ms - f64(cpu.prof_top - top0) * share, rb_ms)
 	for p in cpu.Prof {fmt.eprintf("  %v %.2f", p, f64(cpu.prof[p] - prof0[p]) * share)}
 	fmt.eprintf("  pace %.2f", pace_ms)
+	@(static) self0: [cpu.Prof]u64 // PROBE211
+	@(static) gsb0: u64
+	gsb := intrinsics.atomic_load(&gs.gst_busy_ns)
+	fmt.eprintf("  self")
+	for p in cpu.Prof {fmt.eprintf(" %v %.2f", p, f64(cpu.prof_self[p] - self0[p]) * share)}
+	fmt.eprintf("  gsb %.2f", f64(gsb - gsb0) / 1e6)
+	self0, gsb0 = cpu.prof_self, gsb
 	if gc.on {
 		ms :: proc(a, b: u64) -> f64 {return f64(a - b) / 1e6}
 		fmt.eprintf("  gpu %.2f slots %d max %.2f wait fence %.2f read %.2f screen %.2f gst %.2f", gc.gpu_ms - gc0.gpu_ms,
