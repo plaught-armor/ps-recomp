@@ -25,8 +25,11 @@
 // is not the image's, the port's writes go to a side copy,
 // memcard<N>.ps2.state-<vblank> (a whole image, made at the first flush),
 // never to the image, until a save state whose card is the image's again. Under FLAT and on wasi the image goes
-// through the same core:os calls; web/wasi.js keeps it in the page's memory,
-// lost when the page goes, as mcserv's directories are.
+// through the same core:os calls. On the web, web/wasi.js holds /data in the
+// page's memory while the game runs; web/play-worker.js stores it in the
+// browser's OPFS when the run exits and loads it before the next one
+// (web/readers.js dataSave, dataLoad). A page closed mid-run loses that
+// run's writes, to the image and to mcserv's directories alike.
 package ps2_iop
 
 import "core:fmt"
