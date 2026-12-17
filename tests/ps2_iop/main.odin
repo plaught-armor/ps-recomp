@@ -3998,6 +3998,33 @@ test_boot_gaps :: proc() {
 	for &b in sbuf {b = 0xee}
 	rcok := iop.sif.servers[0x80000593](0x01, sbuf[:], 0)
 	check(rcok && (^u32)(&sbuf[0])^ == 1 && slice.equal(sbuf[4:12], clock[:]) && sbuf[12] == 0xee, "boot: S-command ReadClock, 1 and the same clock")
+	// A play session's clock (core.clock_start): its start plus the IOP's
+	// emulated seconds, across a second, a year's end and a leap day.
+	{
+		saved := r3000.state.cycles
+		defer {core.clock_start, r3000.state.cycles = 0, saved}
+		read :: proc(start: core.Civil_Time, seconds: u64) -> [8]u8 {
+			core.clock_start = core.clock_seconds(start)
+			r3000.state.cycles = seconds * iop.IOP_CLOCK + iop.IOP_CLOCK / 2
+			out: [8]u8
+			check(cd(24, P) == 1, "boot: sceCdReadClock on a play clock")
+			copy(out[:], ([^]u8)(iop.iop_u32(P))[:8])
+			return out
+		}
+		got := read({2026, 12, 17, 10, 20, 30}, 5)
+		want := [8]u8{0, 0x35, 0x20, 0x10, 0, 0x17, 0x12, 0x26}
+		check(got == want, "boot: sceCdReadClock, the start plus 5 emulated seconds")
+		got = read({2026, 12, 31, 23, 59, 59}, 2)
+		want = {0, 0x01, 0x00, 0x00, 0, 0x01, 0x01, 0x27}
+		check(got == want, "boot: sceCdReadClock, 23:59:59 Dec 31 plus 2 s is 00:00:01 Jan 1 of the next year")
+		got = read({2028, 2, 28, 23, 59, 59}, 1)
+		want = {0, 0x00, 0x00, 0x00, 0, 0x29, 0x02, 0x28}
+		check(got == want, "boot: sceCdReadClock, Feb 28 of a leap year rolls to Feb 29")
+		for &b in sbuf {b = 0xee}
+		rcok = iop.sif.servers[0x80000593](0x01, sbuf[:], 0)
+		check(rcok && slice.equal(sbuf[4:12], want[:]) && sbuf[12] == 0xee, "boot: S-command ReadClock reads the play clock too")
+	}
+	check(cd(24, P) == 1 && slice.equal(([^]u8)(iop.iop_u32(P))[:8], clock[:]), "boot: the fixed clock again once clock_start is 0")
 
 	fresh()
 	s := &iop.iop_sched

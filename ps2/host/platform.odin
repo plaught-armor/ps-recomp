@@ -271,6 +271,9 @@ platform_init :: proc(title: cstring) -> bool {
 		for i in 0 ..< forced_players {iop.pads[i].connected = true}
 	}
 	if !net_init() {return false}
+	// DATE: the console clock's start (core/clock.odin); a play session
+	// reads the host's local time, every other run the fixed clock.
+	if !core.clock_init(net_on) {return false}
 	// Snapshot and rollback runs draw every frame (gs.replays).
 	gs.replays = snaptest != {} || statetest != {} || len(key_presses) > 0 || rbtest[1] > 0 || net_on
 	gs.state.write = gs.write

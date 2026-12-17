@@ -32,6 +32,7 @@ variable always wins over both.
 | `PS_LEARN` | Both | See [Learned code](#learned-code). |
 | `PS_COVERS` **L** | Both | Launcher only. `0` stops downloading [cover art](launcher.md#cover-art), which sends game titles to GitHub. Covers already downloaded still show. |
 | `PS_VU_CAPTURE` | PS2 | See [Learned code](#learned-code). |
+| `PS_DATE` | PS2 | The console's clock, which dates saves. `host` starts it at this computer's local time. `fixed` keeps it at 2004-01-01 12:00, stopped. A number starts it at that many seconds since 1970 on the local calendar. Default: `host` in a window, `fixed` for headless runs and runs with `PS_FRAMES` or `PS_PRESS`. Netplay always uses `fixed`. On the web, `host` takes the browser's time zone, which the player passes as `PS_UTC_OFFSET` (seconds east of UTC). The clock then runs with the game, not the computer's clock. |
 
 ## Learned code
 

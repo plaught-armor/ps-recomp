@@ -797,8 +797,11 @@ function tick() {
 
 // msg: {wasm, args} plus {files} or {urls}, and in test mode {env, test}.
 function start(msg) {
+	msg = { ...msg, env: { ...msg.env } };
+	// WASI has no time zone: the browser's offset from UTC, so a session that
+	// takes the host's time (core/clock.odin) takes the local time.
+	msg.env.PS_UTC_OFFSET ??= String(-new Date().getTimezoneOffset() * 60);
 	if (netRoom !== null) {
-		msg = { ...msg, env: { ...msg.env } };
 		msg.net = startNet(msg.env);
 	}
 	convStop();

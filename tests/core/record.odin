@@ -83,6 +83,98 @@ test_record_mods :: proc() {
 	fmt.println("ok record mods")
 }
 
+// The console clock (core/clock.odin): the calendar of its seconds, which
+// clock DATE and a run's kind pick, and a record carrying its start (a T
+// entry) to the replay.
+test_record_clock :: proc() {
+	fails := 0
+	fail :: proc(fails: ^int, what: string) {
+		fmt.eprintln("FAIL record clock:", what)
+		fails^ += 1
+	}
+	// Calendar: the fixed clock's date, and every day 1970-2199 both ways,
+	// each one day after the one before.
+	if s := core.clock_seconds({2004, 1, 1, 12, 0, 0}); s != 1072958400 {
+		fail(&fails, fmt.tprintf("2004-01-01 12:00:00 is %d s, want 1072958400", s))
+	}
+	if c := core.clock_civil(1072958400 + 86399 - 12 * 3600); c != {2004, 1, 1, 23, 59, 59} {
+		fail(&fails, fmt.tprintf("2004-01-01 23:59:59 read %v", c))
+	}
+	prev := core.clock_civil(0)
+	for day in i64(1) ..< 230 * 365 {
+		s := day * 86400 + 3723
+		c := core.clock_civil(s)
+		next_day := c.day == prev.day + 1 && c.month == prev.month && c.year == prev.year
+		next_month := c.day == 1 && (c.month == prev.month + 1 && c.year == prev.year || c.month == 1 && prev.month == 12 && c.year == prev.year + 1)
+		if core.clock_seconds(c) != s || c.hour != 1 || c.minute != 2 || c.second != 3 || !(next_day || next_month) {
+			fail(&fails, fmt.tprintf("day %d: %v after %v", day, c, prev))
+			break
+		}
+		prev = c
+	}
+	if c := core.clock_civil(core.clock_seconds({2100, 2, 28, 0, 0, 0}) + 86400); c.month != 3 || c.day != 1 {
+		fail(&fails, fmt.tprintf("2100 is no leap year: Feb 28 + 1 day read %v", c))
+	}
+	// DATE and the run's kind.
+	name := core.env_name("DATE")
+	defer {
+		_ = os.unset_env(name)
+		core.headless, core.clock_start = false, 0
+	}
+	Pick :: struct {
+		clock:    string,
+		headless: bool,
+		netplay:  bool,
+		ok:       bool,
+		want:     i64, // -1: the host's time, not 0
+	}
+	for p in ([]Pick{{"", true, false, true, 0}, {"", false, false, true, -1}, {"", false, true, true, 0}, {"fixed", false, false, true, 0}, {"host", true, false, true, -1}, {"1234", true, false, true, 1234}, {"1234", false, true, true, 0}, {"-5", false, false, false, 0}, {"soon", false, false, false, 0}}) {
+		if p.clock == "" {_ = os.unset_env(name)} else {_ = os.set_env(name, p.clock)}
+		core.headless, core.clock_start = p.headless, 77
+		ok := core.clock_init(p.netplay)
+		good := ok == p.ok && (!ok || (p.want == -1 ? core.clock_start > 1072958400 : core.clock_start == p.want))
+		if !good {
+			fail(&fails, fmt.tprintf("DATE=%q headless %v netplay %v: ok %v, start %d", p.clock, p.headless, p.netplay, ok, core.clock_start))
+		}
+	}
+	// A record writes the start after its header and a replay takes it; a
+	// record without one replays on the fixed clock.
+	path :: "record_clock_test.rec"
+	defer {_ = os.remove(path)}
+	core.run_mods = 0
+	START :: i64(1797502830) // 2026-12-17 10:20:30
+	for start in ([]i64{START, 0}) {
+		core.clock_start = start
+		if !core.record_open(path) {
+			fail(&fails, "record_open")
+			break
+		}
+		core.record_buttons(0, 5, {.Cross})
+		core.record_close()
+		core.record = {}
+		data, _ := os.read_entire_file(path, context.temp_allocator)
+		want := start != 0 ? fmt.tprintf("V 1\nT 0 %d\nI 5 4000\n", start) : "V 1\nI 5 4000\n"
+		if string(data) != want {
+			fail(&fails, fmt.tprintf("record with start %d: %q", start, string(data)))
+		}
+		core.clock_start = 99
+		if !core.replay_load(path) || core.clock_start != start {
+			fail(&fails, fmt.tprintf("replay of start %d: start %d", start, core.clock_start))
+		}
+		for &b in core.replay.buttons {clear(&b)}
+	}
+	for text in ([]string{"V 1\nT 0 soon\n", "V 1\nT 5 1797502830\n", "V 1\nT 0 0\n", "V 1\nT 0\n"}) {
+		_ = os.write_entire_file(path, transmute([]u8)text)
+		if core.replay_load(path) {
+			fail(&fails, fmt.tprintf("bad T entry loaded: %q", text))
+		}
+		for &b in core.replay.buttons {clear(&b)}
+	}
+	core.clock_start = 0
+	if fails > 0 {os.exit(1)}
+	fmt.println("ok record clock")
+}
+
 // core.hello_mismatch on what core.hello_encode writes: a peer's HELLO
 // joins only with the same build, mods, disc, player count, input delay
 // and hash interval, from the other player slot.

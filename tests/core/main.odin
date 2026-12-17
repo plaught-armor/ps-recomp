@@ -268,6 +268,7 @@ main :: proc() {
 	test_font()
 	test_thumb()
 	test_record_mods()
+	test_record_clock()
 	test_hello()
 	test_peer_hash()
 	test_heap_full()

@@ -9,6 +9,11 @@
 //   X <hash>                  the run's mod set (run_mods, 16 hex digits),
 //                             the second line, only when mods were loaded;
 //                             a replay must load the same set
+//   T 0 <seconds>             the console clock's start (clock_start,
+//                             clock.odin), after the header, only when the
+//                             run's clock is not the fixed one; a replay
+//                             takes it, and a record without one replays on
+//                             the fixed clock
 //   I <frame> <hex>[ <p>]     buttons held on player p (1-4, default 1) from
 //                             that frame on, as the bits of core.Buttons
 //   S <frame> <lx> <ly> <rx> <ry>[ <p>]
@@ -72,6 +77,9 @@ record_open :: proc(path: string) -> bool {
 	record_write(fmt.tprintf("V %d\n", RECORD_VERSION))
 	if run_mods != 0 {
 		record_write(fmt.tprintf("X %016x\n", run_mods))
+	}
+	if clock_start != 0 {
+		record_write(fmt.tprintf("T 0 %d\n", clock_start))
 	}
 	return record.out != nil
 }
@@ -162,6 +170,7 @@ replay_load :: proc(path: string, extra: Replay_Extra = nil) -> bool {
 	}
 	presses, moves := 0, 0
 	n := 0
+	clock_start = 0 // a record without a T entry ran on the fixed clock
 	text := string(data)
 	for line in strings.split_lines_iterator(&text) {
 		n += 1
@@ -209,6 +218,10 @@ replay_load :: proc(path: string, extra: Replay_Extra = nil) -> bool {
 		case "S":
 			ok = replay_add_sticks(f[2:], at)
 			moves += 1
+		case "T":
+			ok = len(f) == 3 && at == 0
+			if ok {clock_start, ok = strconv.parse_i64(f[2], 10)}
+			ok = ok && clock_start > 0
 		case:
 			ok = extra != nil && extra(f[0], at, f[2:])
 		}

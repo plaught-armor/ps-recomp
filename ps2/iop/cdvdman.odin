@@ -46,20 +46,44 @@ CD_STAT_STOP :: 0x00
 CD_STAT_PAUSE :: 0x0a
 
 // The 8 bytes sceCdReadClock and cdvdfsv's S-command ReadClock write, the
-// drive's clock {stat, second, minute, hour, pad, day, month, year} in BCD.
+// drive's clock {stat, second, minute, hour, pad, day, month, year} in BCD,
+// the year as its last 2 digits. pad is 0: the drive's S command 0x08
+// answers 0 there (PCSX2 pcsx2/CDVD/CDVD.cpp, sceCdReadRTC, "Nothing").
 CD_CLOCK :: 8
 
-// The clock both write (cd_clock_write): 2004-01-01 12:00:00, fixed so every
-// run, replay and netplay peer reads the same, and a date a real drive
-// gives. All 0, day 0 of month 0, drives games' date arithmetic negative:
-// a game turns it into a time before its epoch, indexes a table
-// with the negative remainder and corrupts its heap.
+// The fixed clock (core.clock_start 0, every test, gate and headless run):
+// 2004-01-01 12:00:00, the same for every run, replay and netplay peer, and
+// a date a real drive gives. All 0, day 0 of month 0, drives games' date
+// arithmetic negative: a game turns it into a time before its epoch,
+// indexes a table with the negative remainder and corrupts its heap.
 CD_CLOCK_TIME :: [CD_CLOCK]u8{0, 0x00, 0x00, 0x12, 0, 0x01, 0x01, 0x04}
 
-// Writes CD_CLOCK_TIME to out, CD_CLOCK bytes.
+// Writes the clock to out, CD_CLOCK bytes: CD_CLOCK_TIME on the fixed
+// clock, else core.clock_start plus the IOP's emulated seconds since boot,
+// so it runs with the guest, and a replay from the same start reads the
+// same.
+//
+// A real drive keeps Japan time (UTC+9) and the BIOS's time zone setting
+// takes it to local time (PCSX2 CDVD.cpp: "CDVD internally uses GMT+9";
+// libscf's sceScfGetLocalTimefromRTC adds the ConfigParam's offset minus
+// 540). Here the drive holds local time and the ConfigParam's offset is 540
+// (kernel.OSD_CONFIG), so libscf adds nothing and a game that shows the
+// drive's bytes as they are shows local time too.
 cd_clock_write :: proc(out: []u8) {
 	t := CD_CLOCK_TIME
+	if core.clock_start != 0 {
+		t = cd_clock_at(core.clock_start + i64(r3000.state.cycles / IOP_CLOCK))
+	}
 	copy(out, t[:])
+}
+
+// The drive's clock bytes at secs (core.clock_start's count).
+cd_clock_at :: proc(secs: i64) -> (t: [CD_CLOCK]u8) {
+	bcd :: proc(n: int) -> u8 {return u8(n / 10 << 4 | n % 10)}
+	c := core.clock_civil(secs)
+	t[1], t[2], t[3] = bcd(c.second), bcd(c.minute), bcd(c.hour)
+	t[5], t[6], t[7] = bcd(c.day), bcd(c.month), bcd(c.year % 100)
+	return
 }
 
 // The most callback runs one tick can owe: commands made faster than ticks
