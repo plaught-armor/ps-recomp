@@ -60,6 +60,7 @@ odin run tests/ee_access_cycles -collection:ps=.
 odin build tests/ee_access_cycles -collection:ps=. -target:wasi_wasm32 -target-features:atomics,bulk-memory -extra-linker-flags:"--export-table --growable-table --shared-memory --import-memory --export-memory --max-memory=4294967296" -out:ee_access_cycles.wasm
 node tests/ee_access_cycles/run.mjs ee_access_cycles.wasm
 odin run tests/psx_gpu_upload -collection:ps=.
+odin run tests/psx_raster_move -collection:ps=.
 odin run tests/psx_wide_grab -collection:ps=.
 odin run tests/psx_wide_margin -collection:ps=.
 odin run tests/ps2_kernel -collection:ps=.
@@ -226,6 +227,7 @@ from the jobs beside it.
 | `ee_count` | A write to EE COP0 Count is what `mfc0` and GetCop0 read from then on, plus the cycles since, across a thread switch, the wrap, an interrupt handler, one nested in it and a thread's exit, in the coroutine model and under FLAT |
 | `ee_access_cycles` | The cycles an EE COP0 Count read sees (a write of Count sets what it counts from), interpreted and learned alike, on the host and built for `wasi_wasm32` (`run.mjs`, Node 24 or newer, the learned function as wasm32 code, whose cycles are charged in batches): every instruction before it and its own, right after a label the block before falls into, after instructions whose cycles wait for a flush, after a call to interpreted code returns, in a delay slot, in a branch-likely's and in one that is a branch's target; and the cycles the whole call takes |
 | `psx_gpu_upload` | VRAM uploads a run at a time, as a pixel at a time: row wrap, a dropped half word, mask bits |
+| `psx_raster_move` | VRAM copies in a walk of queued draws: one onto their texels, out of their pixels or onto them draws them first, one onto a 4-bit draw's CLUT row keeps the row, one onto more rows than it keeps draws them, one apart goes ahead; VRAM and the hi-res target as when drawn first |
 | `psx_wide_grab` | In the wide picture, a copy from the frame buffer being drawn into texture memory takes the columns past the console's from the wide buffer's margins |
 | `psx_wide_margin` | In the wide picture, a polygon the game keeps to the margins (`packet_margin`) draws beside the console's columns only: not in VRAM, nor over the wide buffers' console columns |
 | `psx_bios` | BIOS events, counters and IRQs, the executable loaders |
