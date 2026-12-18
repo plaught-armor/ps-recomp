@@ -2522,6 +2522,9 @@ wide_v89 :: proc(tail := false) {
 		acc:                    vu.Vf,
 		q:                      f32,
 		clip, mac, status, cyc: u32,
+		// the Q unit as the run leaves it, q_at counted from the start
+		q_next:                 f32,
+		q_at, q_flags, pend:    u32,
 		mem:                    [16 << 10]u8,
 	}
 	got := new([3]State, context.temp_allocator)
@@ -2575,12 +2578,14 @@ wide_v89 :: proc(tail := false) {
 			vu.vu1.clip = clip
 			vu.vu1.mac, vu.vu1.status, vu.vu1.mac_lazy = 0, 0, 0
 			cyc := vu.vu1.cycle
+			vu.vu1.q_next, vu.vu1.q_at, vu.vu1.q_flags, vu.vu1.pend = 0, cyc, 0, 0
 			tally := (^[2]u32)(&vu.vu1.wide[vu.VU_WIDE_RUN])
 			tally^ = {}
 			vu.vu1_start(0)
 			if how == 2 {committed += tally^}
 			g := &got[how]
 			g.vf, g.vi, g.acc, g.q, g.clip = vu.vu1.vf, vu.vu1.vi, vu.vu1.acc, vu.vu1.q, vu.vu1.clip
+			g.q_next, g.q_at, g.q_flags, g.pend = vu.vu1.q_next, vu.vu1.q_at - cyc, vu.vu1.q_flags, vu.vu1.pend
 			vu.vu_settle(&vu.vu1)
 			g.mac, g.status, g.cyc = vu.vu1.mac, vu.vu1.status, vu.vu1.cycle - cyc
 			copy(g.mem[:], vu.vu1_mem[:])
@@ -2592,6 +2597,7 @@ wide_v89 :: proc(tail := false) {
 			if g.vi != want.vi {fail("wide %s %d %v clip %x (native %v): vi %v, want %v", name, t, s, clip, isas[how - 1], g.vi, want.vi)}
 			if g.acc.u != want.acc.u || transmute(u32)g.q != transmute(u32)want.q || g.clip != want.clip {fail("wide %s %d %v clip %x (native %v): ACC %x Q %x clip %x, want %x %x %x", name, t, s, clip, isas[how - 1], g.acc.u, transmute(u32)g.q, g.clip, want.acc.u, transmute(u32)want.q, want.clip)}
 			if g.mac != want.mac || g.status != want.status {fail("wide %s %d %v clip %x (native %v): MAC %x status %x, want %x %x", name, t, s, clip, isas[how - 1], g.mac, g.status, want.mac, want.status)}
+			if transmute(u32)g.q_next != transmute(u32)want.q_next || g.q_at != want.q_at || g.q_flags != want.q_flags || g.pend != want.pend {fail("wide %s %d %v clip %x (native %v): Q next %x at +%d flags %x pend %x, want %x +%d %x %x", name, t, s, clip, isas[how - 1], transmute(u32)g.q_next, g.q_at, g.q_flags, g.pend, transmute(u32)want.q_next, want.q_at, want.q_flags, want.pend)}
 			if g.cyc != want.cyc {fail("wide %s %d %v clip %x (native %v): %d cycles, want %d", name, t, s, clip, isas[how - 1], g.cyc, want.cyc)}
 			for b, k in g.mem {if b != want.mem[k] {fail("wide %s %d %v clip %x (native %v): data byte %x %x, want %x", name, t, s, clip, isas[how - 1], k, b, want.mem[k])}}
 		}
