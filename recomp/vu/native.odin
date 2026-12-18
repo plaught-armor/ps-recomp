@@ -1398,8 +1398,8 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 	}
 	// Lazy (Pair.lazy), not in a batch, which commits MAC whole: the value
 	// MAC comes from, and what vu.vu_settle needs to make the flags.
-	lazy := lazy && flags != .None && !a.wm.vex
-	if lazy {
+	lazy_mac := lazy && flags != .None && !a.wm.vex
+	if lazy_mac {
 		native.vec_store(a, VU_MAC_RAW, .V0, vf)
 		native.mov_imm(a, .C, dest | LAZY_ON | (flags == .Mac_Status_Low ? LAZY_STATUS : 0))
 		native.imp_store(a, vf, .C, VU_MAC_LAZY)
@@ -1428,7 +1428,7 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 		put(a, 16 * fd, vf, dest)
 		wrote(known, fd, dest, true)
 	}
-	if flags == .None || lazy {return true}
+	if flags == .None || lazy_mac {return true}
 	if a.wm.ymm {
 		wide_flags(a, u, flags)
 		return true
@@ -2408,16 +2408,16 @@ Wide_Vi :: struct {
 }
 
 @(private = "file")
-wide_vi_read :: proc(v: ^Wide_Vi, r: u32) -> Wide_Sym {
-	r := r & 15
+wide_vi_read :: proc(v: ^Wide_Vi, reg: u32) -> Wide_Sym {
+	r := reg & 15
 	if r == 0 {return {WIDE_CONST, 0}}
 	if v.written & (1 << r) == 0 {v.carried |= 1 << r}
 	return v.sym[r]
 }
 
 @(private = "file")
-wide_vi_write :: proc(v: ^Wide_Vi, r: u32, s: Wide_Sym) {
-	r := r & 15
+wide_vi_write :: proc(v: ^Wide_Vi, reg: u32, s: Wide_Sym) {
+	r := reg & 15
 	v.written |= 1 << r
 	v.ver[r] += 1
 	v.sym[r] = s

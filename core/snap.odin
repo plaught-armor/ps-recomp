@@ -218,24 +218,24 @@ snap_name :: proc(loc: runtime.Source_Code_Location, expr: string) -> string {
 // pointer, slice, container, string, procedure, any or typeid at any depth.
 type_plain :: proc(ti: ^runtime.Type_Info) -> bool {
 	#partial switch v in runtime.type_info_base(ti).variant {
-	case runtime.Type_Info_Pointer, runtime.Type_Info_Multi_Pointer, runtime.Type_Info_Slice,
-	     runtime.Type_Info_Dynamic_Array, runtime.Type_Info_Map, runtime.Type_Info_String,
-	     runtime.Type_Info_Procedure, runtime.Type_Info_Any, runtime.Type_Info_Type_Id,
-	     runtime.Type_Info_Soa_Pointer:
+	case ^runtime.Type_Info_Pointer, ^runtime.Type_Info_Multi_Pointer, ^runtime.Type_Info_Slice,
+	     ^runtime.Type_Info_Dynamic_Array, ^runtime.Type_Info_Map, ^runtime.Type_Info_String,
+	     ^runtime.Type_Info_Procedure, ^runtime.Type_Info_Any, ^runtime.Type_Info_Type_Id,
+	     ^runtime.Type_Info_Soa_Pointer:
 		return false
-	case runtime.Type_Info_Struct:
+	case ^runtime.Type_Info_Struct:
 		for i in 0 ..< int(v.field_count) {
 			if !type_plain(v.types[i]) {return false}
 		}
-	case runtime.Type_Info_Union:
+	case ^runtime.Type_Info_Union:
 		for t in v.variants {
 			if !type_plain(t) {return false}
 		}
-	case runtime.Type_Info_Array: return type_plain(v.elem)
-	case runtime.Type_Info_Enumerated_Array: return type_plain(v.elem)
-	case runtime.Type_Info_Simd_Vector: return type_plain(v.elem)
-	case runtime.Type_Info_Matrix: return type_plain(v.elem)
-	case runtime.Type_Info_Fixed_Capacity_Dynamic_Array: return type_plain(v.elem)
+	case ^runtime.Type_Info_Array: return type_plain(v.elem)
+	case ^runtime.Type_Info_Enumerated_Array: return type_plain(v.elem)
+	case ^runtime.Type_Info_Simd_Vector: return type_plain(v.elem)
+	case ^runtime.Type_Info_Matrix: return type_plain(v.elem)
+	case ^runtime.Type_Info_Fixed_Capacity_Dynamic_Array: return type_plain(v.elem)
 	}
 	return true
 }

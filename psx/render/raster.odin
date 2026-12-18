@@ -338,6 +338,8 @@ raster_launch :: proc(job: proc(band, bands: i32, data: rawptr), data: rawptr, n
 	sync.sema_post(&raster.go, helpers)
 	raster_take()
 	sync.wait_group_wait(&raster.done)
+	// data may point at the caller's stack: no job reads it past the wait.
+	raster.data = nil
 }
 
 // Run the launch's jobs, one after another, until none is left to take.

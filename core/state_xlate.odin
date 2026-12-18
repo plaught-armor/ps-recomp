@@ -149,25 +149,25 @@ desc_add :: proc(types: ^[dynamic]Desc_Type, index: ^map[^runtime.Type_Info]u32,
 	// then stored by index (types[i].a = desc_add(...) can write the old
 	// array, its address taken before the call).
 	#partial switch v in b.variant {
-	case runtime.Type_Info_Struct:
+	case ^runtime.Type_Info_Struct:
 		t.fields = make([]Desc_Field, int(v.field_count), context.temp_allocator)
 		for k in 0 ..< int(v.field_count) {
 			t.fields[k] = {v.names[k], codec_mode(v.tags[k]), u32(v.offsets[k]), desc_add(types, index, v.types[k])}
 		}
 		if .raw_union in v.flags {t.flags |= DESC_RAW_UNION}
-	case runtime.Type_Info_Array:
+	case ^runtime.Type_Info_Array:
 		t.count = u32(v.count)
 		t.a = desc_add(types, index, v.elem)
-	case runtime.Type_Info_Enumerated_Array:
+	case ^runtime.Type_Info_Enumerated_Array:
 		t.count = u32(v.count)
 		t.a = desc_add(types, index, v.elem)
-	case runtime.Type_Info_Pointer: t.a = desc_add(types, index, v.elem)
-	case runtime.Type_Info_Slice: t.a = desc_add(types, index, v.elem)
-	case runtime.Type_Info_Dynamic_Array: t.a = desc_add(types, index, v.elem)
-	case runtime.Type_Info_Map:
+	case ^runtime.Type_Info_Pointer: t.a = desc_add(types, index, v.elem)
+	case ^runtime.Type_Info_Slice: t.a = desc_add(types, index, v.elem)
+	case ^runtime.Type_Info_Dynamic_Array: t.a = desc_add(types, index, v.elem)
+	case ^runtime.Type_Info_Map:
 		t.a = desc_add(types, index, v.key)
 		t.b = desc_add(types, index, v.value)
-	case runtime.Type_Info_Union:
+	case ^runtime.Type_Info_Union:
 		t.variants = make([]u32, len(v.variants), context.temp_allocator)
 		for vt, k in v.variants {t.variants[k] = desc_add(types, index, vt)}
 	}
@@ -319,7 +319,7 @@ xlate_list :: proc(x: ^Xlate, fi: u32, ti: ^runtime.Type_Info, owned: bool, path
 	x.depth += 1
 	defer x.depth -= 1
 	#partial switch v in b.variant {
-	case runtime.Type_Info_Struct:
+	case ^runtime.Type_Info_Struct:
 		if .raw_union in v.flags || fd.flags & DESC_RAW_UNION != 0 {return}
 		for f in fd.fields {
 			if f.name != "_" && field_of(v, f.name) < 0 {xlate_note(x, path, f.name, "dropped")}
@@ -334,20 +334,20 @@ xlate_list :: proc(x: ^Xlate, fi: u32, ti: ^runtime.Type_Info, owned: bool, path
 			if mode == .Keep || mode == .Drop {continue}
 			xlate_list(x, f.type, v.types[k], mode == .Own, concat(path, ".", f.name))
 		}
-	case runtime.Type_Info_Array: xlate_list(x, fd.a, v.elem, owned, concat(path, "[]"))
-	case runtime.Type_Info_Enumerated_Array: xlate_list(x, fd.a, v.elem, owned, concat(path, "[]"))
-	case runtime.Type_Info_Slice: xlate_list(x, fd.a, v.elem, owned, concat(path, "[]"))
-	case runtime.Type_Info_Dynamic_Array: xlate_list(x, fd.a, v.elem, owned, concat(path, "[]"))
-	case runtime.Type_Info_Map:
+	case ^runtime.Type_Info_Array: xlate_list(x, fd.a, v.elem, owned, concat(path, "[]"))
+	case ^runtime.Type_Info_Enumerated_Array: xlate_list(x, fd.a, v.elem, owned, concat(path, "[]"))
+	case ^runtime.Type_Info_Slice: xlate_list(x, fd.a, v.elem, owned, concat(path, "[]"))
+	case ^runtime.Type_Info_Dynamic_Array: xlate_list(x, fd.a, v.elem, owned, concat(path, "[]"))
+	case ^runtime.Type_Info_Map:
 		xlate_list(x, fd.a, v.key, false, concat(path, "{}"))
 		xlate_list(x, fd.b, v.value, false, concat(path, "{}"))
-	case runtime.Type_Info_Pointer: if owned {xlate_list(x, fd.a, v.elem, false, path)}
+	case ^runtime.Type_Info_Pointer: if owned {xlate_list(x, fd.a, v.elem, false, path)}
 	}
 }
 
 // The build field named name in v, or -1 ("_" never matches).
 @(private = "file")
-field_of :: proc(v: runtime.Type_Info_Struct, name: string) -> int {
+field_of :: proc(v: ^runtime.Type_Info_Struct, name: string) -> int {
 	if name == "_" {return -1}
 	for k in 0 ..< int(v.field_count) {
 		if v.names[k] == name {return k}
@@ -390,7 +390,7 @@ xlate_plain :: proc(x: ^Xlate, src: []u8, fi: u32, dst: rawptr, ti: ^runtime.Typ
 	x.depth += 1
 	defer x.depth -= 1
 	#partial switch v in b.variant {
-	case runtime.Type_Info_Struct:
+	case ^runtime.Type_Info_Struct:
 		if .raw_union in v.flags || fd.flags & DESC_RAW_UNION != 0 {return xlate_fail(x, path, "its type changed")}
 		if dst != nil {mem.zero(dst, b.size)}
 		for k in 0 ..< int(v.field_count) {
@@ -402,9 +402,9 @@ xlate_plain :: proc(x: ^Xlate, src: []u8, fi: u32, dst: rawptr, ti: ^runtime.Typ
 			xlate_plain(x, src[f.offset:][:size], f.type, at(dst, v.offsets[k]), v.types[k], p) or_return
 		}
 		return true
-	case runtime.Type_Info_Array: return xlate_plain_elems(x, src, fd, dst, v.elem, v.count, path)
-	case runtime.Type_Info_Enumerated_Array: return xlate_plain_elems(x, src, fd, dst, v.elem, v.count, path)
-	case runtime.Type_Info_Union: return xlate_fail(x, path, "its type changed")
+	case ^runtime.Type_Info_Array: return xlate_plain_elems(x, src, fd, dst, v.elem, v.count, path)
+	case ^runtime.Type_Info_Enumerated_Array: return xlate_plain_elems(x, src, fd, dst, v.elem, v.count, path)
+	case ^runtime.Type_Info_Union: return xlate_fail(x, path, "its type changed")
 	}
 	// A number, enum (as its backing integer), bit set and the like.
 	if int(fd.size) != b.size {return xlate_fail(x, path, "its type changed")}
@@ -493,7 +493,7 @@ xlate :: proc(x: ^Xlate, g: ^Codec_Get, fi: u32, dst: rawptr, ti: ^runtime.Type_
 	x.depth += 1
 	defer x.depth -= 1
 	#partial switch v in b.variant {
-	case runtime.Type_Info_Struct:
+	case ^runtime.Type_Info_Struct:
 		raw := .raw_union in v.flags
 		if raw != (fd.flags & DESC_RAW_UNION != 0) {return xlate_fail(x, path, "its type changed")}
 		if raw {break} // nothing in the record: it loads zeroed
@@ -514,17 +514,17 @@ xlate :: proc(x: ^Xlate, g: ^Codec_Get, fi: u32, dst: rawptr, ti: ^runtime.Type_
 			if !g.dry && codec_mode(v.tags[k]) != .Keep {mem.zero(at(dst, v.offsets[k]), v.types[k].size)}
 		}
 		return true
-	case runtime.Type_Info_Array: return xlate_elems(x, g, fd, dst, v.elem, v.count, .None, path)
-	case runtime.Type_Info_Enumerated_Array: return xlate_elems(x, g, fd, dst, v.elem, v.count, .None, path)
-	case runtime.Type_Info_Slice:
+	case ^runtime.Type_Info_Array: return xlate_elems(x, g, fd, dst, v.elem, v.count, .None, path)
+	case ^runtime.Type_Info_Enumerated_Array: return xlate_elems(x, g, fd, dst, v.elem, v.count, .None, path)
+	case ^runtime.Type_Info_Slice:
 		n, data, ok := xlate_block(x, g, fd, v.elem, .None, path)
 		if ok && !g.dry {(^runtime.Raw_Slice)(dst)^ = {data, n}}
 		return ok
-	case runtime.Type_Info_Dynamic_Array:
+	case ^runtime.Type_Info_Dynamic_Array:
 		n, data, ok := xlate_block(x, g, fd, v.elem, .None, path)
 		if ok && !g.dry {(^runtime.Raw_Dynamic_Array)(dst)^ = {data, n, n, context.allocator}}
 		return ok
-	case runtime.Type_Info_Map: return xlate_map(x, g, fd, dst, v, path)
+	case ^runtime.Type_Info_Map: return xlate_map(x, g, fd, dst, v, path)
 	}
 	// A pointer, procedure, cstring, union holding them: nothing in the record.
 	if !g.dry {mem.zero(dst, ti.size)}
@@ -561,7 +561,7 @@ xlate_block :: proc(x: ^Xlate, g: ^Codec_Get, fd: ^Desc_Type, elem: ^runtime.Typ
 }
 
 @(private = "file")
-xlate_map :: proc(x: ^Xlate, g: ^Codec_Get, fd: ^Desc_Type, dst: rawptr, v: runtime.Type_Info_Map, path: string) -> bool {
+xlate_map :: proc(x: ^Xlate, g: ^Codec_Get, fd: ^Desc_Type, dst: rawptr, v: ^runtime.Type_Info_Map, path: string) -> bool {
 	n, ok := take_len(g)
 	if !ok || fd.a == DESC_NONE || fd.b == DESC_NONE {return xlate_fail(x, path, "its record does not decode")}
 	m := runtime.Raw_Map {
@@ -596,16 +596,16 @@ xlate_own :: proc(x: ^Xlate, g: ^Codec_Get, fi: u32, dst: rawptr, ti: ^runtime.T
 	x.depth += 1
 	defer x.depth -= 1
 	#partial switch v in b.variant {
-	case runtime.Type_Info_Array: return xlate_elems(x, g, fd, dst, v.elem, v.count, .Own, path)
-	case runtime.Type_Info_Slice:
+	case ^runtime.Type_Info_Array: return xlate_elems(x, g, fd, dst, v.elem, v.count, .Own, path)
+	case ^runtime.Type_Info_Slice:
 		n, data, ok := xlate_block(x, g, fd, v.elem, .Own, path)
 		if ok && !g.dry {(^runtime.Raw_Slice)(dst)^ = {data, n}}
 		return ok
-	case runtime.Type_Info_Dynamic_Array:
+	case ^runtime.Type_Info_Dynamic_Array:
 		n, data, ok := xlate_block(x, g, fd, v.elem, .Own, path)
 		if ok && !g.dry {(^runtime.Raw_Dynamic_Array)(dst)^ = {data, n, n, context.allocator}}
 		return ok
-	case runtime.Type_Info_Pointer:
+	case ^runtime.Type_Info_Pointer:
 		tb, ok := take(g, 4)
 		if !ok || v.elem == nil || fd.a == DESC_NONE {return xlate_fail(x, path, "its record does not decode")}
 		tag := i32((^i32le)(raw_data(tb))^)

@@ -150,10 +150,9 @@ if [ -n "$odin" ]; then
 		exit 1
 	}
 	odin_ir speed -use-single-module
-	# The single module's file: ".ll" from dev-2026-10, "<package>.ll"
-	# from dev-2026-12.
+	# The single module's file, "<package>.ll".
 	ll=""
-	for f in "$obj"/speed/.ll "$obj"/speed/*.ll; do
+	for f in "$obj"/speed/*.ll; do
 		[ -f "$f" ] || continue
 		[ -z "$ll" ] || {
 			echo "mods/build.sh: odin wrote more than one IR file in $obj/speed" >&2

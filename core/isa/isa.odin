@@ -9,6 +9,8 @@ package isa
 import "core:os"
 import "core:sys/info"
 
+_ :: info // read only on amd64 (detect)
+
 // The ISA word of a blob header: None on hosts that are not x86-64.
 Isa :: enum u32 {
 	None,

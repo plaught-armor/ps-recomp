@@ -677,7 +677,7 @@ convert_area :: proc(x, y, w, h: i32, depth24: bool, dst: []u32, extra_step := -
 			c := (^Convert)(data)
 			y0, y1 := render.band_run(0, c.h << render.shown_target().shift, band, bands)
 			convert_rows(c, y0, y1)
-		}, &c)
+		}, rawptr(&c))
 }
 
 @(private)
@@ -1144,7 +1144,7 @@ frame_black :: proc() -> bool {
 					return
 				}
 			}
-		}, &s)
+		}, rawptr(&s))
 	for b in s.bright {
 		if b {
 			return false
@@ -1171,7 +1171,7 @@ picture_still :: proc() {
 			s := (^Frame_Scan)(data)
 			lo, hi := render.band_run(0, i32(len(s.bytes)), band, bands)
 			s.hash[band] = xxhash.XXH3_64(s.bytes[lo:hi])
-		}, &s)
+		}, rawptr(&s))
 	h := xxhash.XXH3_64(([^]u8)(&s.hash)[:size_of(s.hash)])
 	host.still = h == host.still_hash ? host.still + 1 : 0
 	host.still_hash = h

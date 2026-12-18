@@ -170,7 +170,7 @@ codec_put :: proc(c: ^Codec_Put, p: rawptr, ti: ^runtime.Type_Info, mode: Codec_
 		return true
 	}
 	#partial switch v in runtime.type_info_base(ti).variant {
-	case runtime.Type_Info_Struct:
+	case ^runtime.Type_Info_Struct:
 		// A raw union holding pointers: which field is live is unknown.
 		if .raw_union in v.flags {break}
 		for i in 0 ..< int(v.field_count) {
@@ -181,26 +181,26 @@ codec_put :: proc(c: ^Codec_Put, p: rawptr, ti: ^runtime.Type_Info, mode: Codec_
 			}
 		}
 		return true
-	case runtime.Type_Info_Array: return codec_put_elems(c, p, v.elem, v.count)
-	case runtime.Type_Info_Enumerated_Array: return codec_put_elems(c, p, v.elem, v.count)
-	case runtime.Type_Info_Slice:
+	case ^runtime.Type_Info_Array: return codec_put_elems(c, p, v.elem, v.count)
+	case ^runtime.Type_Info_Enumerated_Array: return codec_put_elems(c, p, v.elem, v.count)
+	case ^runtime.Type_Info_Slice:
 		s := (^runtime.Raw_Slice)(p)^
 		put_u64(c, u64(s.len))
 		codec_reach(c, s.data)
 		return codec_put_elems(c, s.data, v.elem, s.len)
-	case runtime.Type_Info_Dynamic_Array:
+	case ^runtime.Type_Info_Dynamic_Array:
 		a := (^runtime.Raw_Dynamic_Array)(p)^
 		put_u64(c, u64(a.len))
 		codec_reach(c, a.data)
 		return codec_put_elems(c, a.data, v.elem, a.len)
-	case runtime.Type_Info_String:
+	case ^runtime.Type_Info_String:
 		if v.is_cstring {break}
 		s := (^runtime.Raw_String)(p)^
 		put_u64(c, u64(s.len))
 		codec_reach(c, s.data)
 		put_raw(c, s.data, s.len)
 		return true
-	case runtime.Type_Info_Map: return codec_put_map(c, p, ti, v)
+	case ^runtime.Type_Info_Map: return codec_put_map(c, p, ti, v)
 	}
 	// A pointer, procedure, cstring, any, typeid or union of them: nil only.
 	if !all_zero(p, ti.size) {
@@ -247,18 +247,18 @@ codec_put_elems :: proc(c: ^Codec_Put, p: rawptr, elem: ^runtime.Type_Info, n: i
 @(private = "file")
 codec_put_own :: proc(c: ^Codec_Put, p: rawptr, ti: ^runtime.Type_Info) -> bool {
 	#partial switch v in runtime.type_info_base(ti).variant {
-	case runtime.Type_Info_Array: return codec_put_elems(c, p, v.elem, v.count, .Own)
-	case runtime.Type_Info_Slice:
+	case ^runtime.Type_Info_Array: return codec_put_elems(c, p, v.elem, v.count, .Own)
+	case ^runtime.Type_Info_Slice:
 		s := (^runtime.Raw_Slice)(p)^
 		put_u64(c, u64(s.len))
 		codec_reach(c, s.data)
 		return codec_put_elems(c, s.data, v.elem, s.len, .Own)
-	case runtime.Type_Info_Dynamic_Array:
+	case ^runtime.Type_Info_Dynamic_Array:
 		a := (^runtime.Raw_Dynamic_Array)(p)^
 		put_u64(c, u64(a.len))
 		codec_reach(c, a.data)
 		return codec_put_elems(c, a.data, v.elem, a.len, .Own)
-	case runtime.Type_Info_Pointer:
+	case ^runtime.Type_Info_Pointer:
 		obj := (^rawptr)(p)^
 		if obj == nil {
 			tag := OWN_NIL
@@ -281,7 +281,7 @@ codec_put_own :: proc(c: ^Codec_Put, p: rawptr, ti: ^runtime.Type_Info) -> bool 
 }
 
 @(private = "file")
-codec_put_map :: proc(c: ^Codec_Put, p: rawptr, ti: ^runtime.Type_Info, v: runtime.Type_Info_Map) -> bool {
+codec_put_map :: proc(c: ^Codec_Put, p: rawptr, ti: ^runtime.Type_Info, v: ^runtime.Type_Info_Map) -> bool {
 	m := any{p, ti.id}
 	put_u64(c, u64(reflect.length(m)))
 	codec_reach(c, rawptr(runtime.map_data((^runtime.Raw_Map)(p)^)))
@@ -311,29 +311,29 @@ codec_get :: proc(c: ^Codec_Get, p: rawptr, ti: ^runtime.Type_Info, mode: Codec_
 	}
 	if type_plain(ti) {return get_raw(c, p, ti.size)}
 	#partial switch v in runtime.type_info_base(ti).variant {
-	case runtime.Type_Info_Struct:
+	case ^runtime.Type_Info_Struct:
 		if .raw_union in v.flags {break}
 		for i in 0 ..< int(v.field_count) {
 			f := c.dry ? nil : rawptr(uintptr(p) + v.offsets[i])
 			if !codec_get(c, f, v.types[i], codec_mode(v.tags[i])) {return false}
 		}
 		return true
-	case runtime.Type_Info_Array: return codec_get_elems(c, p, v.elem, v.count)
-	case runtime.Type_Info_Enumerated_Array: return codec_get_elems(c, p, v.elem, v.count)
-	case runtime.Type_Info_Slice:
+	case ^runtime.Type_Info_Array: return codec_get_elems(c, p, v.elem, v.count)
+	case ^runtime.Type_Info_Enumerated_Array: return codec_get_elems(c, p, v.elem, v.count)
+	case ^runtime.Type_Info_Slice:
 		n, data, ok := codec_get_block(c, v.elem)
 		if ok && !c.dry {(^runtime.Raw_Slice)(p)^ = {data, n}}
 		return ok
-	case runtime.Type_Info_Dynamic_Array:
+	case ^runtime.Type_Info_Dynamic_Array:
 		n, data, ok := codec_get_block(c, v.elem)
 		if ok && !c.dry {(^runtime.Raw_Dynamic_Array)(p)^ = {data, n, n, context.allocator}}
 		return ok
-	case runtime.Type_Info_String:
+	case ^runtime.Type_Info_String:
 		if v.is_cstring {break}
 		n, data, ok := codec_get_block(c, type_info_of(u8))
 		if ok && !c.dry {(^runtime.Raw_String)(p)^ = {([^]u8)(data), n}}
 		return ok
-	case runtime.Type_Info_Map: return codec_get_map(c, p, v)
+	case ^runtime.Type_Info_Map: return codec_get_map(c, p, v)
 	}
 	if !c.dry {mem.zero(p, ti.size)}
 	return true
@@ -366,16 +366,16 @@ codec_get_block :: proc(c: ^Codec_Get, elem: ^runtime.Type_Info, mode := Codec_M
 @(private = "file")
 codec_get_own :: proc(c: ^Codec_Get, p: rawptr, ti: ^runtime.Type_Info) -> bool {
 	#partial switch v in runtime.type_info_base(ti).variant {
-	case runtime.Type_Info_Array: return codec_get_elems(c, p, v.elem, v.count, .Own)
-	case runtime.Type_Info_Slice:
+	case ^runtime.Type_Info_Array: return codec_get_elems(c, p, v.elem, v.count, .Own)
+	case ^runtime.Type_Info_Slice:
 		n, data, ok := codec_get_block(c, v.elem, .Own)
 		if ok && !c.dry {(^runtime.Raw_Slice)(p)^ = {data, n}}
 		return ok
-	case runtime.Type_Info_Dynamic_Array:
+	case ^runtime.Type_Info_Dynamic_Array:
 		n, data, ok := codec_get_block(c, v.elem, .Own)
 		if ok && !c.dry {(^runtime.Raw_Dynamic_Array)(p)^ = {data, n, n, context.allocator}}
 		return ok
-	case runtime.Type_Info_Pointer:
+	case ^runtime.Type_Info_Pointer:
 		tag: i32
 		dry := c.dry
 		c.dry = false
@@ -405,7 +405,7 @@ codec_get_own :: proc(c: ^Codec_Get, p: rawptr, ti: ^runtime.Type_Info) -> bool 
 }
 
 @(private = "file")
-codec_get_map :: proc(c: ^Codec_Get, p: rawptr, v: runtime.Type_Info_Map) -> bool {
+codec_get_map :: proc(c: ^Codec_Get, p: rawptr, v: ^runtime.Type_Info_Map) -> bool {
 	n := get_len(c) or_return
 	m := runtime.Raw_Map {
 		allocator = context.allocator,
@@ -460,7 +460,7 @@ layout_mix_type :: proc(h: ^u64, ti: ^runtime.Type_Info, depth: int) {
 	layout_mix_int(h, b.size)
 	layout_mix_int(h, b.align)
 	#partial switch v in b.variant {
-	case runtime.Type_Info_Struct:
+	case ^runtime.Type_Info_Struct:
 		layout_mix_int(h, int(v.field_count))
 		for i in 0 ..< int(v.field_count) {
 			layout_mix(h, transmute([]u8)v.names[i])
@@ -468,15 +468,15 @@ layout_mix_type :: proc(h: ^u64, ti: ^runtime.Type_Info, depth: int) {
 			layout_mix(h, transmute([]u8)v.tags[i])
 			layout_mix_type(h, v.types[i], depth + 1)
 		}
-	case runtime.Type_Info_Union:
+	case ^runtime.Type_Info_Union:
 		layout_mix_int(h, len(v.variants))
 		for t in v.variants {layout_mix_type(h, t, depth + 1)}
-	case runtime.Type_Info_Array: layout_mix_type(h, v.elem, depth + 1)
-	case runtime.Type_Info_Enumerated_Array: layout_mix_type(h, v.elem, depth + 1)
-	case runtime.Type_Info_Slice: layout_mix_type(h, v.elem, depth + 1)
-	case runtime.Type_Info_Dynamic_Array: layout_mix_type(h, v.elem, depth + 1)
-	case runtime.Type_Info_Pointer: layout_mix_type(h, v.elem, depth + 1)
-	case runtime.Type_Info_Map:
+	case ^runtime.Type_Info_Array: layout_mix_type(h, v.elem, depth + 1)
+	case ^runtime.Type_Info_Enumerated_Array: layout_mix_type(h, v.elem, depth + 1)
+	case ^runtime.Type_Info_Slice: layout_mix_type(h, v.elem, depth + 1)
+	case ^runtime.Type_Info_Dynamic_Array: layout_mix_type(h, v.elem, depth + 1)
+	case ^runtime.Type_Info_Pointer: layout_mix_type(h, v.elem, depth + 1)
+	case ^runtime.Type_Info_Map:
 		layout_mix_type(h, v.key, depth + 1)
 		layout_mix_type(h, v.value, depth + 1)
 	}
@@ -487,27 +487,27 @@ layout_mix_type :: proc(h: ^u64, ti: ^runtime.Type_Info, depth: int) {
 @(private)
 layout_kind :: proc(b: ^runtime.Type_Info) -> int {
 	#partial switch v in b.variant {
-	case runtime.Type_Info_Integer: return 1 if v.signed else 2
-	case runtime.Type_Info_Float: return 3
-	case runtime.Type_Info_Boolean: return 4
-	case runtime.Type_Info_Rune: return 5
-	case runtime.Type_Info_String: return 6 if v.is_cstring else 7
-	case runtime.Type_Info_Pointer: return 8
-	case runtime.Type_Info_Multi_Pointer: return 9
-	case runtime.Type_Info_Procedure: return 10
-	case runtime.Type_Info_Array: return 11
-	case runtime.Type_Info_Enumerated_Array: return 12
-	case runtime.Type_Info_Slice: return 13
-	case runtime.Type_Info_Dynamic_Array: return 14
-	case runtime.Type_Info_Map: return 15
-	case runtime.Type_Info_Struct: return 16
-	case runtime.Type_Info_Union: return 17
-	case runtime.Type_Info_Enum: return 18
-	case runtime.Type_Info_Bit_Set: return 19
-	case runtime.Type_Info_Simd_Vector: return 20
-	case runtime.Type_Info_Matrix: return 21
-	case runtime.Type_Info_Bit_Field: return 22
-	case runtime.Type_Info_Fixed_Capacity_Dynamic_Array: return 23
+	case ^runtime.Type_Info_Integer: return 1 if v.signed else 2
+	case ^runtime.Type_Info_Float: return 3
+	case ^runtime.Type_Info_Boolean: return 4
+	case ^runtime.Type_Info_Rune: return 5
+	case ^runtime.Type_Info_String: return 6 if v.is_cstring else 7
+	case ^runtime.Type_Info_Pointer: return 8
+	case ^runtime.Type_Info_Multi_Pointer: return 9
+	case ^runtime.Type_Info_Procedure: return 10
+	case ^runtime.Type_Info_Array: return 11
+	case ^runtime.Type_Info_Enumerated_Array: return 12
+	case ^runtime.Type_Info_Slice: return 13
+	case ^runtime.Type_Info_Dynamic_Array: return 14
+	case ^runtime.Type_Info_Map: return 15
+	case ^runtime.Type_Info_Struct: return 16
+	case ^runtime.Type_Info_Union: return 17
+	case ^runtime.Type_Info_Enum: return 18
+	case ^runtime.Type_Info_Bit_Set: return 19
+	case ^runtime.Type_Info_Simd_Vector: return 20
+	case ^runtime.Type_Info_Matrix: return 21
+	case ^runtime.Type_Info_Bit_Field: return 22
+	case ^runtime.Type_Info_Fixed_Capacity_Dynamic_Array: return 23
 	}
 	return 0
 }

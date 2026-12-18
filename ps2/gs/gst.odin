@@ -239,23 +239,23 @@ gst_wait :: proc(t: u64, why: Gst_Join) {
 		if intrinsics.atomic_load_explicit(&gst.tail, .Acquire) >= t {break}
 	}
 	if intrinsics.atomic_load_explicit(&gst.tail, .Acquire) < t {
-		intrinsics.atomic_store(&gst.pwaiting, 1) // seq_cst: pairs with gst_publish
+		intrinsics.atomic_store_explicit(&gst.pwaiting, 1, .Seq_Cst) // seq_cst: pairs with gst_publish
 		for {
 			v := intrinsics.atomic_load(&gst.done)
-			if intrinsics.atomic_load(&gst.tail) >= t {break}
+			if intrinsics.atomic_load_explicit(&gst.tail, .Seq_Cst) >= t {break}
 			sync.futex_wait(&gst.done, u32(v))
 		}
-		intrinsics.atomic_store(&gst.pwaiting, 0)
+		intrinsics.atomic_store_explicit(&gst.pwaiting, 0, .Seq_Cst)
 	}
-	gst.ptail = intrinsics.atomic_load_explicit(&gst.tail, .Acquire)
+	gst.ptail = intrinsics.atomic_load_explicit(&gst.tail, .Seq_Cst)
 	gst_stats.wait_ns[why] += u64(time.tick_since(t0))
 	if gpu_census.on {gpu_census.gst_ns += u64(time.tick_since(t0))}
 }
 
 @(private)
 gst_publish :: #force_inline proc(t: u64) {
-	intrinsics.atomic_store(&gst.tail, t)
-	if intrinsics.atomic_load(&gst.pwaiting) != 0 {
+	intrinsics.atomic_store_explicit(&gst.tail, t, .Seq_Cst)
+	if intrinsics.atomic_load_explicit(&gst.pwaiting, .Seq_Cst) != 0 {
 		intrinsics.atomic_add(&gst.done, 1)
 		sync.futex_signal(&gst.done)
 	}

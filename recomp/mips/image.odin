@@ -2,7 +2,7 @@ package mips
 
 import "core:bytes"
 import "core:compress"
-import "core:compress/zlib"
+import "core:compress/deflate"
 import "core:fmt"
 import "core:strings"
 import "ps:core/disc"
@@ -289,32 +289,17 @@ unpacked :: proc(sections: []Section, elf_entry: u32) -> (u: Section, entry: u32
 }
 
 // size bytes inflated from the zlib stream at t[4:], and the offset in t
-// just past the stream, where the trailer starts. Odin dev-2026-12 replaced
-// compress.Context_Memory_Input and its bytes.Buffer output with a Context
-// from init_context_from_slice and a [dynamic]u8; both compilers build this.
+// just past the stream, where the trailer starts.
 @(private = "file")
 inflate :: proc(t: []u8, size: int) -> (out: []u8, end: int, ok: bool) {
-	when ODIN_VERSION >= "dev-2026-12" {
-		buf: [dynamic]u8
-		input := t[4:]
-		ctx := compress.init_context_from_slice(&input, &buf)
-		if zlib.inflate_from_context(&ctx, false, size) != nil || len(buf) != size {
-			delete(buf)
-			return
-		}
-		return buf[:], len(t) - compress.input_size(&ctx) - int(ctx.num_bits / 8), true
-	} else {
-		buf: bytes.Buffer
-		ctx := compress.Context_Memory_Input {
-			input_data = t[4:],
-			output     = &buf,
-		}
-		if zlib.inflate_from_context(&ctx, false, size) != nil || bytes.buffer_length(&buf) != size {
-			bytes.buffer_destroy(&buf)
-			return
-		}
-		return bytes.buffer_to_bytes(&buf), len(t) - len(ctx.input_data) - int(ctx.num_bits / 8), true
+	buf: [dynamic]u8
+	input := t[4:]
+	ctx := compress.init_context_from_slice(&input, &buf)
+	if deflate.decompress_zlib(&ctx, size) != nil || len(buf) != size {
+		delete(buf)
+		return
 	}
+	return buf[:], len(t) - compress.input_size(&ctx) - int(ctx.num_bits / 8), true
 }
 
 // True when s is in img's flat view (load_elf's rule: the entry's 16 MB).
