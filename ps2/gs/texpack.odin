@@ -563,6 +563,7 @@ tpack_upload :: proc(off: u32, words: []u32) {
 	for done < len(words) {
 		s := &hw.slots[hw.cur]
 		if s.nup == UP_CAP {
+			ovf_why[7] += 1 // PROBE228
 			hw_overflow()
 			hw_end_render()
 			continue

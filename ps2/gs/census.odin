@@ -103,7 +103,7 @@ Census :: struct {
 	tgt_sum, tgt_max:       u64,
 	mib_sum, mib_max:       f64,
 	drawn:                  Page_Set, // dirty pages a primitive's box rows cover
-	vd:                     [2]int, // each slot's vertices marked in drawn
+	vd:                     [GS_SLOTS]int, // each slot's vertices marked in drawn
 	wb_px, wb_px_span:      [Census_Why]u64, // drawn pages; all dirty pages
 	wb_size:                [4]u64, // targets written back with 1, 2-8, 9-64, more pages
 	wb_pg_max:              u64,

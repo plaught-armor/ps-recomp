@@ -34,6 +34,8 @@ HW :: true
 @(private)
 hw_out: [6]Hw_Lanes
 
+// PROBE228: ring slots (2 on main).
+GS_SLOTS :: #config(GS_SLOTS, 2)
 @(private)
 VERT_CAP :: 1 << 18 // vertices per slot (20 MiB)
 @(private)
@@ -273,7 +275,7 @@ Dec_Entry :: struct {
 hw: struct {
 	scale:               u32,
 	window:              bool,
-	slots:               [2]Slot,
+	slots:               [GS_SLOTS]Slot,
 	cur:                 int,
 	shown:               int, // slot whose scan holds the last frame hw_frame put out
 	vram:                core.Vk_Buf,
@@ -589,7 +591,7 @@ hw_init :: proc(win: ^sdl.Window, scale: u32) -> bool {
 		hw.fsr_on = false
 	}
 
-	hw.shown = 1
+	hw.shown = GS_SLOTS - 1 // PROBE228
 	hw_begin_slot()
 	vk.CmdFillBuffer(hw.slots[0].cmd, hw.vram.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE), 0)
 	vk.CmdFillBuffer(hw.slots[0].cmd, hw.clut_cur.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE), 0)
@@ -1020,11 +1022,14 @@ hw_submit :: proc(wait, signal: vk.Semaphore) {
 
 // A ring is full: run what the slot holds and go on in the other slot, so
 // the CPU waits only for that slot's older work, not for this submit.
+// PROBE228: overflows by site: upload, clut keep, jobs, verts, states, cluts, screen, tpack.
+ovf_why: [8]u64
+
 @(private)
 hw_overflow :: proc() {
 	hw_flush_upload()
 	hw_submit(0, 0) // it ends the pass
-	hw.cur ~= 1
+	hw.cur = (hw.cur + 1) % GS_SLOTS // PROBE228
 	hw_begin_slot()
 }
 
@@ -1067,6 +1072,7 @@ hw_upload :: proc(psm, bp, bw, x0, y0, w, start: u32, px: []u32) {
 	for len(px) > 0 {
 		s := &hw.slots[hw.cur]
 		if s.nup == UP_CAP {
+			ovf_why[0] += 1 // PROBE228
 			hw_overflow()
 			continue
 		}
@@ -1201,7 +1207,7 @@ hw_clut_pend :: proc(e: u32) -> bool {
 @(private)
 hw_clut_dispatch :: proc(cpsm, cbp, cbw, cou, cov: u32, csm2: bool, n, base: u32, keep: bool) {
 	s := &hw.slots[hw.cur]
-	if (keep && s.ncluts == CLUT_CAP) || s.njobs >= JOB_CAP - 1 {hw_overflow()} // one left for hw_submit
+	if (keep && s.ncluts == CLUT_CAP) || s.njobs >= JOB_CAP - 1 {ovf_why[s.njobs >= JOB_CAP - 1 ? 2 : 1] += 1; hw_overflow()} // one left for hw_submit; PROBE228
 	hw_clut_job(cpsm, cbp, cbw, cou, cov, csm2, n, base, keep)
 }
 
@@ -2630,6 +2636,7 @@ hw_fill :: proc(c: ^Ctx) -> bool {
 hw_draw :: proc(c: ^Ctx, kind: u64) {
 	s := &hw.slots[hw.cur]
 	if s.nverts + 6 > VERT_CAP || s.nstates == STATE_CAP || s.ncluts == CLUT_CAP {
+		ovf_why[s.nverts + 6 > VERT_CAP ? 3 : s.nstates == STATE_CAP ? 4 : 5] += 1 // PROBE228
 		hw_overflow()
 		s = &hw.slots[hw.cur]
 	}
@@ -2864,7 +2871,7 @@ hw_frame :: proc(psm, fbp, fbw, dbx, dby: u32, w, h: int) {
 		if r == .ERROR_OUT_OF_DATE_KHR || r == .SUBOPTIMAL_KHR {swap_create()}
 	}
 	hw.shown = hw.cur
-	hw.cur ~= 1
+	hw.cur = (hw.cur + 1) % GS_SLOTS // PROBE228
 	gts.frame += 1
 	hw_begin_slot()
 }
@@ -2976,7 +2983,7 @@ hw_present_record :: proc(s: ^Slot, dst: vk.Image) {
 hw_screen :: proc() -> (px: []u32, w, h: int) {
 	// An overflow since the frame may have moved recording into the shown
 	// slot, whose fence then waits on work not yet submitted.
-	if hw.shown == hw.cur {hw_overflow()}
+	if hw.shown == hw.cur {ovf_why[6] += 1; hw_overflow()} // PROBE228
 	s := &hw.slots[hw.shown]
 	gts_wait(&s.fence, &gpu_census.screen_ns)
 	if hw.read.buf == 0 {

@@ -589,6 +589,9 @@ stats_frame_line :: proc(work: f64, wall, pace: time.Duration) {
 			gc.slots - gc0.slots, gc.gpu_max, ms(gc.fence_ns, gc0.fence_ns), ms(gc.read_ns, gc0.read_ns),
 			ms(gc.screen_ns, gc0.screen_ns), ms(gc.gst_ns, gc0.gst_ns))
 	}
+	@(static) ovf0: [8]u64 // PROBE228
+	fmt.eprintf("  ovf %v", gs.ovf_why - ovf0)
+	ovf0 = gs.ovf_why
 	fmt.eprintln()
 }
 

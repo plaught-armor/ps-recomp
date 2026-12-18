@@ -33,10 +33,10 @@ gts: struct {
 	want:    int, // first hw_frame call reported
 	frame:   int, // hw_frame calls so far
 	period:  f64, // ns per tick
-	pool:    [2]vk.QueryPool,
-	n:       [2]u32, // timestamps written in the slot since its fence wait
-	seg:     [2][GTS_CAP]Gts_Seg, // seg[i] ends at timestamp i
-	frames:  [2][2]int, // first and last hw_frame call whose commands the slot holds
+	pool:    [GS_SLOTS]vk.QueryPool,
+	n:       [GS_SLOTS]u32, // timestamps written in the slot since its fence wait
+	seg:     [GS_SLOTS][GTS_CAP]Gts_Seg, // seg[i] ends at timestamp i
+	frames:  [GS_SLOTS][2]int, // first and last hw_frame call whose commands the slot holds
 	open:    Gts_Seg, // the group being recorded
 	ticks:   [GTS_CAP]u64,
 }
