@@ -149,7 +149,7 @@ W_SH, W_I, W_Q, W_CK, W_FL, W_RUN :: 1120, 1184, 1200, 1712, 1776, 1784
 @(private = "file")
 W_QL, W_SV, W_CLIN, W_J, W_QF, W_EXIT, W_SFL, W_END :: 1792, 1824, 1952, 1960, 1968, 1976, 1980, 2048
 // Q's field number in a batch's remap (W_QL).
-@(private = "file")
+@(private)
 W_QFIELD :: 56
 #assert(W_QL == 32 * W_QFIELD)
 // The stores of an iteration a batch can queue, and its load bases.
@@ -668,7 +668,7 @@ same_after :: proc(e, c: u8) -> u8 {
 // label, so a run cannot start inside; fall for a window branch's
 // fall-through, whose label the dispatch does not know. A window branch's
 // delay slot, which the branch runs itself, takes no code of its own.
-@(private = "file")
+@(private)
 Fix :: struct {
 	fixed, no_label, fall: bool,
 	saved:           [2]bool,
@@ -898,7 +898,7 @@ park_settle :: proc(a: ^native.Asm, u: Unit, carry: u32, stay: native.Label) {
 
 // Whether upper word uw reads Q: MULq, ADDq, MADDq, SUBq, MSUBq and their
 // ACC forms, as vu.vu_op's cq.
-@(private = "file")
+@(private)
 upper_reads_q :: proc(uw: u32) -> bool {
 	fn := uw & 63
 	if fn & 0x3c == 0x3c {fn = ((uw >> 4) & 0x7c) | (uw & 3)}
@@ -2423,7 +2423,7 @@ count_slow :: proc(slow: ^map[string]int, key: string) {
 // laps one at a time as before: the batch commits nothing until then.
 //
 // Why a loop is not batched, as counted in wide_refused.
-@(private = "file")
+@(private)
 Wide_Refuse :: enum u8 {
 	None,
 	Pair, // a loop that is not one: no pair after its delay slot
@@ -2452,23 +2452,28 @@ Wide_Refuse :: enum u8 {
 	Checks, // more load bases to check than WIDE_BASES
 	Stores, // more stores than WIDE_STORES, or not those planned
 	Emit, // an op with no form in a batch (Asm.wide_fail)
+	Paths, // wide2_plan: a window too long, too many paths, or a branch leaving it
+	Clip, // wide2_plan: a clip read too near the head, or not one CLIP last on each path
+	Class, // wide2_plan: a comp with A and B writers, or B reads it cannot see
+	Shift, // wide2_plan: a shifted comp or hoisted field read where the batch moved it
+	Region, // wide2_plan: a region op the passes cannot order
 }
 
 // A VI's value as an entry VI plus a constant, mod 2^16: reg 0-15 the
 // entry value of that VI, WIDE_CONST none (c alone), WIDE_UNKNOWN unknown.
-@(private = "file")
+@(private)
 Wide_Sym :: struct {
 	reg: i8,
 	c:   i16,
 }
 
-@(private = "file")
+@(private)
 WIDE_CONST, WIDE_UNKNOWN :: 16, -1
 
 // The VIs of a lap as the planner follows it: each one's value, those
 // written (bit r) and those read before the lap wrote them (carried), and
 // each one's writes so far (ver), which tells one base value from another.
-@(private = "file")
+@(private)
 Wide_Vi :: struct {
 	sym:     [16]Wide_Sym,
 	written: u16,
@@ -2476,7 +2481,7 @@ Wide_Vi :: struct {
 	ver:     [16]u8,
 }
 
-@(private = "file")
+@(private)
 wide_vi_read :: proc(v: ^Wide_Vi, reg: u32) -> Wide_Sym {
 	r := reg & 15
 	if r == 0 {return {WIDE_CONST, 0}}
@@ -2484,7 +2489,7 @@ wide_vi_read :: proc(v: ^Wide_Vi, reg: u32) -> Wide_Sym {
 	return v.sym[r]
 }
 
-@(private = "file")
+@(private)
 wide_vi_write :: proc(v: ^Wide_Vi, reg: u32, s: Wide_Sym) {
 	r := reg & 15
 	v.written |= 1 << r
@@ -2493,7 +2498,7 @@ wide_vi_write :: proc(v: ^Wide_Vi, reg: u32, s: Wide_Sym) {
 }
 
 // s plus c; unknown stays unknown.
-@(private = "file")
+@(private)
 wide_add :: proc(s: Wide_Sym, c: i32) -> Wide_Sym {
 	if s.reg == WIDE_UNKNOWN {return s}
 	return {s.reg, i16(i32(s.c) + c)}
@@ -2502,7 +2507,7 @@ wide_add :: proc(s: Wide_Sym, c: i32) -> Wide_Sym {
 // The VF fields a half reads, lanes per field (16 n from vf: the VF
 // registers, ACC at 34), the one it writes and its lanes, and whether it
 // reads I.
-@(private = "file")
+@(private)
 Wide_Rw :: struct {
 	reads: [36]u8,
 	write: u32, // 0xff none
@@ -2512,21 +2517,23 @@ Wide_Rw :: struct {
 	q_read, q_write, clip_read, clip_write: bool,
 }
 
-@(private = "file")
+@(private)
 WIDE_ACC :: 34
 
-// A write of lanes of field r: a merge (lanes not all) reads the rest.
-@(private = "file")
-wide_write :: proc(rw: ^Wide_Rw, r, lanes: u32) {
+// A write of lanes of field r: a merge (lanes not all) reads the rest,
+// unless merge is false (wide2_plan: each lane keeps its own rest, and
+// a later reader of the rest is checked as a reader of that comp).
+@(private)
+wide_write :: proc(rw: ^Wide_Rw, r, lanes: u32, merge := true) {
 	if lanes == 0 {return}
 	rw.write, rw.lanes = r, u8(lanes)
-	if lanes != 15 {rw.reads[r] |= u8(~lanes & 15)}
+	if merge && lanes != 15 {rw.reads[r] |= u8(~lanes & 15)}
 }
 
 // What upper op uw reads and writes, or why a batch cannot run it.
-@(private = "file")
 // With full (wide2_plan) the Q forms read Q and CLIP reads fs.xyz and
 // ft.w into clip.
+@(private)
 wide_upper :: proc(uw: u32, full := false) -> (rw: Wide_Rw, why: Wide_Refuse) {
 	rw.write = 0xff
 	dest, ft, fs, fd, bc := (uw >> 21) & 15, (uw >> 16) & 31, (uw >> 11) & 31, (uw >> 6) & 31, uw & 3
@@ -2545,7 +2552,7 @@ wide_upper :: proc(uw: u32, full := false) -> (rw: Wide_Rw, why: Wide_Refuse) {
 	case special && (key == 0x1f || key == 0x2b): return rw, .Upper // CLIP
 	case special && ((key >= 0x10 && key <= 0x17) || key == 0x1d): // ITOF, FTOI, ABS
 		rw.reads[fs] |= u8(dest)
-		if ft != 0 {wide_write(&rw, ft, dest)}
+		if ft != 0 {wide_write(&rw, ft, dest, !full)}
 		return
 	}
 	op := key == 0x2e // OPMULA, OPMSUB
@@ -2563,17 +2570,17 @@ wide_upper :: proc(uw: u32, full := false) -> (rw: Wide_Rw, why: Wide_Refuse) {
 	}
 	to := WIDE_ACC if special else fd
 	if to == 0 && lanes != 0 {return rw, .Vf0}
-	wide_write(&rw, to, lanes)
+	wide_write(&rw, to, lanes, !full)
 	return
 }
 
 // The kinds of data memory access a batch's lower op makes.
-@(private = "file")
+@(private)
 Wide_Kind :: enum u8 {None, Load, Vec, Isw}
 
 // A lower op's access: the base VI, its version (Wide_Vi.ver) and value,
 // the quadword offset, and the dest lanes.
-@(private = "file")
+@(private)
 Wide_Mem :: struct {
 	kind: Wide_Kind,
 	base: u8,
@@ -2586,7 +2593,7 @@ Wide_Mem :: struct {
 // What lower op lw reads and writes, with its VIs followed in v, or why a
 // batch cannot run it. As micro_lower and lq_sq skip ops. With full
 // (wide2_plan) also DIV, SQRT, RSQRT, WAITQ, MFIR and the FC ops but FCSET.
-@(private = "file")
+@(private)
 wide_lower :: proc(lw: u32, v: ^Wide_Vi, full := false) -> (rw: Wide_Rw, mem: Wide_Mem, why: Wide_Refuse) {
 	rw.write = 0xff
 	dest := (lw >> 21) & 15
@@ -2613,7 +2620,7 @@ wide_lower :: proc(lw: u32, v: ^Wide_Vi, full := false) -> (rw: Wide_Rw, mem: Wi
 	case 0x00: // LQ
 		if ft == 0 || dest == 0 {return}
 		mem = access(v, .Load, is, imm11, dest)
-		wide_write(&rw, ft, dest)
+		wide_write(&rw, ft, dest, !full)
 	case 0x01: // SQ
 		if dest == 0 {return}
 		rw.reads[fs] |= u8(dest)
@@ -2661,14 +2668,14 @@ wide_lower :: proc(lw: u32, v: ^Wide_Vi, full := false) -> (rw: Wide_Rw, mem: Wi
 		case full && key == 0x3b: return // WAITQ
 		case full && key == 0x3d: // MFIR
 			wide_vi_read(v, is)
-			if ft != 0 {wide_write(&rw, ft, dest)}
+			if ft != 0 {wide_write(&rw, ft, dest, !full)}
 			return
 		}
 		switch key {
 		case 0x30, 0x31: // MOVE, MR32
 			if ft == 0 {return}
 			rw.reads[fs] |= u8(15 if key == 0x31 else dest)
-			wide_write(&rw, ft, dest)
+			wide_write(&rw, ft, dest, !full)
 		case 0x34 ..= 0x37: // LQI, SQI, LQD, SQD
 			store := key & 1 != 0
 			r := (ft if store else fs) & 15
@@ -2678,7 +2685,7 @@ wide_lower :: proc(lw: u32, v: ^Wide_Vi, full := false) -> (rw: Wide_Rw, mem: Wi
 			s := wide_vi_read(v, r)
 			if !store && ft != 0 && dest != 0 {
 				mem = {.Load, u8(r), ver, s, -1 if down else 0, u8(dest)}
-				wide_write(&rw, ft, dest)
+				wide_write(&rw, ft, dest, !full)
 			} else if store && dest != 0 {
 				mem = {.Vec, u8(r), ver, s, -1 if down else 0, u8(dest)}
 				rw.reads[fs] |= u8(dest)
@@ -2874,6 +2881,17 @@ wide_plan :: proc(pairs: []Pair, ext: []bool, head, br: int, delayed, enter: []b
 wide_refused: [Wide_Refuse]int
 @(private = "file")
 wide_batched, wide_checks, wide_check_bytes: int
+@(private = "file")
+wide2_refused: [Wide_Refuse]int
+@(private = "file")
+wide2_planned: int
+@(private = "file")
+wide2_last: Wide_Refuse
+
+// The loops wide2_plan planned so far, and why it last refused one.
+wide2_count :: proc() -> (planned: int, last: string) {
+	return wide2_planned, fmt.tprint(wide2_last)
+}
 
 // The loops batched since native_programs last began, for tests/vu.
 wide_count :: proc() -> int {return wide_batched}
@@ -3124,6 +3142,8 @@ native_program :: proc(a: ^native.Asm, words: []u32, ext: []bool, entries: []u32
 	_, enter := delay_pairs(pairs, ext, fixed)
 	// The counted loops two laps can run at once (wide_plan).
 	wide := make(map[int]Wide_Plan, context.temp_allocator)
+	// The loops with branches inside that two laps can run at once (wide2_plan).
+	wide2 := make(map[int]Wide2_Plan, context.temp_allocator)
 	if u == .VU1 && (a.arch == .X64_SysV || a.arch == .X64_Win) && a.isa >= .AVX2 {
 		for p, i in pairs {
 			if !in_ext(ext, i) || p.ibit || p.branch != .Cond {continue}
@@ -3133,6 +3153,14 @@ native_program :: proc(a: ^native.Asm, words: []u32, ext: []bool, entries: []u32
 				wide[t] = pl
 			} else {
 				wide_refused[why] += 1
+				if t in wide2 {continue}
+				if pl2, why2 := wide2_plan(pairs, ext, t, mask, delayed, enter, fix); why2 == .None {
+					wide2[t] = pl2
+					wide2_planned += 1
+				} else {
+					wide2_refused[why2] += 1
+					wide2_last = why2
+				}
 			}
 		}
 	}
@@ -3371,6 +3399,7 @@ native_programs :: proc(a: ^native.Asm, img: mips.Image, capture: string, u: Uni
 	shift_copies, shift_elided = 0, 0
 	flag_writers, lazy_writers = 0, 0
 	wide_refused, wide_batched, wide_checks, wide_check_bytes = {}, 0, 0, 0
+	wide2_refused, wide2_planned = {}, 0
 	status := status_all ? STATUS_ALL : status_kept(reads_status(progs[:], u))
 	timed := 0
 	for p in progs {
@@ -3394,6 +3423,9 @@ native_programs :: proc(a: ^native.Asm, img: mips.Image, capture: string, u: Uni
 		sb := strings.builder_make(context.temp_allocator)
 		for n, why in wide_refused {if n != 0 {fmt.sbprintf(&sb, " %v=%d", why, n)}}
 		fmt.eprintfln("vu1: wide: %d loops batched; refused:%s; %d checks, %d bytes of checks", wide_batched, strings.to_string(sb), wide_checks, wide_check_bytes)
+		strings.builder_reset(&sb)
+		for n, why in wide2_refused {if n != 0 {fmt.sbprintf(&sb, " %v=%d", why, n)}}
+		fmt.eprintfln("vu1: wide2: %d loops planned; refused:%s", wide2_planned, strings.to_string(sb))
 	}
 	fmt.eprintfln("vu%d: %d delayed branches, %d of them fixed at compile time", int(u), delayed_branches, fixed_branches)
 	fmt.eprintfln("vu%d: %d of %d conditional branches compare after the delay slot, on the flags", int(u), flag_branches, cond_branches)
