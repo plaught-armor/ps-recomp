@@ -459,6 +459,11 @@ hw: struct {
 	wblk_on:             Page_Set,
 	dread_blk:           [PAGES]u128,
 	dread:               Page_Set,
+	// PROBE230 TFLUSH: pages hw_snap copied since the last TEXFLUSH, which
+	// it copies no more until the next (PS_P230_TFLUSH=1).
+	tf_held:             Page_Set,
+	tf_seen:             u32, // p230_tf_gen when tf_held was last cleared
+	tf_skips:            u64, // pages hw_snap left stale for tf_held
 	dpend_blk:           [PAGES]u128,
 	dpend:               Page_Set,
 	// dsince: pages read in place since hw.snap last copied them. A copy
@@ -588,6 +593,10 @@ hw_init :: proc(win: ^sdl.Window, scale: u32) -> bool {
 	hw.fill = core.vk_compute_pipeline(#load("shaders/fill.comp.spv"), hw.comp_layout)
 	hw.fsr_on = core.env("UPSCALER") == "fsr1"
 	census_on = core.env("GS_CENSUS") == "1"
+	switch core.env("P230_TFLUSH") { // PROBE230 TFLUSH
+	case "1": p230_tflush = 1
+	case "2": p230_tflush = 2
+	}
 	gts_init()
 	fsr_format := core.vkc.swap_fmt == .R8G8B8A8_UNORM || core.vkc.swap_fmt == .B8G8R8A8_UNORM
 	if hw.fsr_on && win != nil && !fsr_format {
@@ -1540,6 +1549,7 @@ tex_box_spans :: proc(c: ^Ctx, kind: u64, spans: ^[128][2]u32) -> (n: int, ok: b
 		lo, hi = linalg.min(lo, uv), linalg.max(hi, uv)
 	}
 	lo, hi = lo / f32(u32(1) << lv), hi / f32(u32(1) << lv)
+	p230_small = hi.x - lo.x < 64 && hi.y - lo.y < 64 // PROBE230 TFLUSH
 	BIG :: f32(1 << 20)
 	if !(lo.x > -BIG && lo.y > -BIG && hi.x < BIG && hi.y < BIG) {return}
 	// Nearest reads the texel a sample lies in, the sample inside the box;
@@ -2032,6 +2042,7 @@ hw_snap :: proc(spans: [][2]u32, rbits: u32, blk: bool) {
 		for &b in hw.snap_wbits {b = 0xffffffff}
 		for &b in hw.snap_wblk {b = ~u128(0)}
 	}
+	hw_tf_sync()
 	// Whether the copy can be hoisted.
 	hoist := snap_mut != -1
 	for span in spans {
@@ -2040,6 +2051,7 @@ hw_snap :: proc(spans: [][2]u32, rbits: u32, blk: bool) {
 			rb := blk ? hw.snap_rblk[p] : ~u128(0)
 			if hw.snap_wbits[p] & rbits == 0 || hw.snap_wblk[p] & rb == 0 {continue}
 			bit := u64(1) << (p % 64)
+			if p230_hold && hw.tf_held[p / 64] & bit != 0 {continue}
 			if snap_mut != 1 && hw.wblk_on[p / 64] & bit != 0 && hw.dirty_blk[p] & rb != 0 {hoist = false}
 			if snap_mut != 2 && hw.snap_rd[p / 64] & bit != 0 {hoist = false}
 			if hw.dread[p / 64] & bit != 0 {hoist = false}
@@ -2058,6 +2070,10 @@ hw_snap :: proc(spans: [][2]u32, rbits: u32, blk: bool) {
 			hw.snap_rblk[p] = 0
 			if hw.snap_wbits[p] & rbits == 0 || hw.snap_wblk[p] & rb == 0 {continue}
 			bit := u64(1) << (p % 64)
+			if p230_hold {
+				if hw.tf_held[p / 64] & bit != 0 {hw.tf_skips += 1; continue}
+				hw.tf_held[p / 64] |= bit
+			}
 			open := hoist && hw.wblk_on[p / 64] & bit != 0 ? hw.snap_wblk[p] & hw.dirty_blk[p] : 0
 			if open == 0 {hw.snap_wbits[p] = 0}
 			hw.snap_wblk[p] = open
@@ -2108,11 +2124,26 @@ hw_snap :: proc(spans: [][2]u32, rbits: u32, blk: bool) {
 	if hoist {hw.snap_hoists += 1}
 }
 
+// PROBE230 TFLUSH: a TEXFLUSH since the last call lets hw_snap copy every
+// page again.
+@(private)
+hw_tf_sync :: proc() {
+	if hw.tf_seen == p230_tf_gen {return}
+	hw.tf_held, hw.tf_seen = {}, p230_tf_gen
+}
+
+// PROBE230 TFLUSH: PS_P230_TFLUSH=1 holds every snapped page until TEXFLUSH,
+// 2 only those of a texel box under 64x64 (tex_box_spans: p230_small).
+p230_tflush: int
+p230_small: bool // the last tex_box_spans box was under 64x64 texels
+p230_hold: bool // hw_snap holds pages (set by hw_state per call)
+
 // Whether reading spans in place can save a copy: hw_snap(spans, rbits,
 // true) would copy a page (its written bits meet rbits and its written
 // columns those hw.snap_rblk holds), and no page read is in snap_only.
 @(private)
 direct_pays :: proc(spans: [][2]u32, rbits: u32) -> bool {
+	hw_tf_sync()
 	stale := false
 	for span in spans {
 		for i in 0 ..< span[1] {
@@ -2120,6 +2151,7 @@ direct_pays :: proc(spans: [][2]u32, rbits: u32) -> bool {
 			rb := hw.snap_rblk[p]
 			if rb == 0 {continue}
 			if hw.snap_only[p / 64] & (u64(1) << (p % 64)) != 0 {return false}
+			if p230_tflush != 0 && (p230_tflush == 1 || p230_small) && hw.tf_held[p / 64] & (u64(1) << (p % 64)) != 0 {continue}
 			stale ||= hw.snap_wbits[p] & rbits != 0 && hw.snap_wblk[p] & rb != 0
 		}
 	}
@@ -2453,6 +2485,7 @@ hw_state :: proc(c: ^Ctx, kind: u64, own: bool) -> u32 {
 				if direct {
 					snap_direct(box[:nb])
 				} else {
+					p230_hold = p230_tflush == 1 || p230_tflush == 2 && ok && p230_small // PROBE230
 					if ok {
 						hw_snap(box[:nb], tex_rbits(t.psm), true)
 						for sp in box[:nb] {pages_mark(&hw.snap_rd, sp)}
@@ -2831,6 +2864,10 @@ hw_frame :: proc(psm, fbp, fbw, dbx, dby: u32, w, h: int) {
 	s.scan_w, s.scan_h = w * sc, h * sc
 	s.pres_on = false
 	if census_on {census_frame(psm, fbp, fbw, dby, w > 0 ? h : 0)}
+	if p230_tflush != 0 && hw.tf_skips != 0 { // PROBE230 TFLUSH
+		fmt.eprintfln("p230 tflush skips %d texflush %d", hw.tf_skips, p230_tf_gen)
+		hw.tf_skips = 0
+	}
 	if w > 0 && h > 0 {
 		blend: u32
 		if frame_fields && hw.pres.buf != 0 {

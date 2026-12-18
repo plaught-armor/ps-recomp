@@ -146,8 +146,12 @@ write :: proc(reg: u8, v: u64) #no_bounds_check {
 		t^ = t0
 		clut_load(t0)
 	case GS_TRXDIR: xfer_start(u32(v))
+	case 0x3f: p230_tf_gen += 1 // PROBE230 TFLUSH: TEXFLUSH
 	}
 }
+
+// PROBE230 TFLUSH: TEXFLUSH writes so far (gpu.odin hw_tf_sync).
+p230_tf_gen: u32
 
 @(private)
 prim_attrs :: proc() -> u64 {
