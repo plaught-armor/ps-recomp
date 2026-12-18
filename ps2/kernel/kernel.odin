@@ -90,6 +90,11 @@ k: struct {
 	current:      ^Thread `snap:"own"`,
 	dead:         ^Thread `snap:"own"`, // deleted by exit_delete_thread, not yet freed
 	semas:        [256]^Sema `snap:"own"`,
+	// Semas deleted, at most SEMA_SPARE_MAX, for create_sema to reuse: a
+	// cache, as no guest id names them (dq8 makes and deletes about 2200 a
+	// frame). A state file holds them as owned objects, so a load frees the
+	// ones it replaces.
+	sema_spare:   [dynamic]^Sema `snap:"own"`,
 	intc:         [dynamic]Handler,
 	dmac:         [dynamic]Handler,
 	alarms:       [dynamic]Alarm,
@@ -899,10 +904,18 @@ sema :: proc(id: i32) -> ^Sema {
 	return k.semas[id]
 }
 
+SEMA_SPARE_MAX :: len(k.semas)
+
 create_sema :: proc(param: u32) -> i64 {
 	for n in 1 ..< len(k.semas) {
 		if k.semas[n] != nil {continue}
-		s := new(Sema)
+		s: ^Sema
+		if len(k.sema_spare) != 0 {
+			s = pop(&k.sema_spare)
+			s^ = {}
+		} else {
+			s = new(Sema)
+		}
 		s.id = i32(n)
 		s.max = i32(mem.rd32(param + 4))
 		s.init = i32(mem.rd32(param + 8))
@@ -923,7 +936,7 @@ delete_sema :: proc(id: i32) -> i64 {
 		if t != nil && t.wait == .Sema && t.wait_id == id {wake(t, KE_ERROR)}
 	}
 	k.semas[id] = nil
-	free(s)
+	if len(k.sema_spare) < SEMA_SPARE_MAX {append(&k.sema_spare, s)} else {free(s)}
 	reschedule()
 	return i64(id)
 }

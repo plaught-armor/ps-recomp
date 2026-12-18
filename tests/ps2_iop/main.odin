@@ -259,6 +259,7 @@ game :: proc(_: rawptr) {
 	test_other_data()
 	test_cmd_deliver()
 	test_reply_due()
+	test_reply_pool()
 	test_rpc_bind()
 	test_rpc()
 	test_rpc_own_loop()
@@ -2760,6 +2761,52 @@ test_cmd_deliver :: proc() {
 }
 
 // A reply reaches the EE no earlier than the IOP clock it was sent at.
+// A pumped reply's packet is reused by the next reply of its length only,
+// zeroed: every byte of each reply is the new one's, w[1] included, and a
+// reply of another length gets a packet of its own length.
+test_reply_pool :: proc() {
+	fresh()
+	drop_replies()
+	for q in iop.sif.spare {delete(q)}
+	clear(&iop.sif.spare)
+	iop.sif.ee_buf = EE_BUF
+	cpu.state.cycles = 1000
+	r3000.state.cycles = 0
+	// Pump the only reply into a buffer of 0xee bytes; true when every byte
+	// is want's and the ones past it stay 0xee.
+	pump_is :: proc(want: []u32) -> bool {
+		buf := mem.ram_slice(EE_BUF, 64)
+		for &b in buf {b = 0xee}
+		mem.dmac_stat &~= 1 << mem.DMA_SIF0
+		iop.sif_pump()
+		if len(iop.sif.replies) != 0 {return false}
+		for v, i in want {if mem.rd32(EE_BUF + u32(i) * 4) != v {return false}}
+		for b in buf[4 * len(want):] {if b != 0xee {return false}}
+		return true
+	}
+
+	iop.sif_reply(0x80000021, 7, {1, 2, 3})
+	p := iop.sif.replies[0].p
+	check(len(p) == 28, "reply pool: a new packet of its length")
+	([^]u32)(raw_data(p))[1] = 0xdeadbeef // what the reuse must clear
+	check(pump_is({28, 0xdeadbeef, 0x80000021, 7, 1, 2, 3}), "reply pool: first reply pumped whole")
+	check(len(iop.sif.spare) == 1, "reply pool: its packet kept")
+
+	iop.sif_reply(0x80000022, 8, {4, 5})
+	q := iop.sif.replies[0].p
+	check(len(q) == 24 && raw_data(q) != raw_data(p), "reply pool: a shorter reply gets its own packet")
+	check(pump_is({24, 0, 0x80000022, 8, 4, 5}), "reply pool: shorter reply's bytes")
+
+	iop.sif_reply(0x80000023, 9, {6, 7, 8})
+	r := iop.sif.replies[0].p
+	check(len(r) == 28 && raw_data(r) == raw_data(p), "reply pool: same length reuses the packet")
+	check(pump_is({28, 0, 0x80000023, 9, 6, 7, 8}), "reply pool: reused packet zeroed, w[1] 0")
+
+	for i in 0 ..< 2 * iop.SIF_SPARE_MAX {iop.sif_reply(0x80000024, u32(i), {u32(i)})}
+	drop_replies()
+	check(len(iop.sif.spare) == iop.SIF_SPARE_MAX, "reply pool: spares capped")
+}
+
 test_reply_due :: proc() {
 	fresh()
 	drop_replies()

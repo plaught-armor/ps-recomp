@@ -87,6 +87,30 @@ sif: struct {
 	// The EE cycles the server of the RPC being answered holds its RPC_END
 	// back, 0 for none: set by the server, taken by sif_command's RPC_CALL.
 	call_hold: u64,
+	// Packets done with (pumped or dropped), at most SIF_SPARE_MAX, for
+	// sif_packet to reuse at their length: a cache, as the EE sees only the
+	// bytes a pump copies out (dq8 sends about 2200 replies a frame).
+	spare:     [dynamic][]u8,
+}
+
+SIF_SPARE_MAX :: 16
+
+// A zeroed packet of n bytes: a spare one of that length, or a new one.
+@(private = "file")
+sif_packet :: proc(n: int) -> []u8 {
+	#reverse for p, i in sif.spare {
+		if len(p) != n {continue}
+		unordered_remove(&sif.spare, i)
+		slice.zero(p)
+		return p
+	}
+	return make([]u8, n)
+}
+
+// Packet p is done with: kept for sif_packet while the spares are few.
+@(private = "file")
+sif_packet_done :: proc(p: []u8) {
+	if len(sif.spare) < SIF_SPARE_MAX {append(&sif.spare, p)} else {delete(p)}
 }
 
 sif_init :: proc() {
@@ -247,7 +271,7 @@ sif_set_dma :: proc(list, count, pc: u32) -> u32 {
 // queue right after the held packet due then: the answer of a server busy
 // with a read waits for that read's, not for other servers' reads.
 sif_reply :: proc(cid: u32, opt: u32, payload: []u32, from_iop := false, hold: u64 = 0, held_due: u64 = 0) {
-	p := make([]u8, 16 + 4 * len(payload))
+	p := sif_packet(16 + 4 * len(payload))
 	w := ([^]u32)(raw_data(p))
 	w[0] = u32(len(p))
 	w[2] = cid
@@ -285,7 +309,9 @@ sif_held_server :: proc(server: u32) -> u64 {
 // Queue a copy of packet `p`, its header filled in, sent by an IOP thread
 // (SifSendCmd), for the EE. The send costs the thread SIF_SEND_CYCLES.
 sif_send_raw :: proc(p: []u8) {
-	sif_queue(slice.clone(p), true)
+	q := sif_packet(len(p))
+	copy(q, p)
+	sif_queue(q, true)
 	r3000.state.cycles += SIF_SEND_CYCLES
 }
 
@@ -330,9 +356,9 @@ sif_next_ee :: proc() -> u64 {
 
 // Drop every queued reply.
 sif_drop_replies :: proc() {
-	for r in sif.replies {delete(r.p)}
+	for r in sif.replies {sif_packet_done(r.p)}
 	clear(&sif.replies)
-	for r in sif.held {delete(r.p)}
+	for r in sif.held {sif_packet_done(r.p)}
 	clear(&sif.held)
 }
 
@@ -348,7 +374,7 @@ sif_pump :: proc() {
 	r := sif.replies[0]
 	ordered_remove(&sif.replies, 0)
 	copy(mem.ram_slice(sif.ee_buf, u32(len(r.p))), r.p)
-	delete(r.p)
+	sif_packet_done(r.p)
 	mem.dmac_stat |= 1 << mem.DMA_SIF0
 }
 

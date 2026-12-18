@@ -31,6 +31,7 @@
 package main
 
 import "core:fmt"
+import mem_t "core:mem"
 import "core:os"
 import "core:strings"
 import cpu "ps:ps2/cpu"
@@ -653,6 +654,36 @@ fail :: proc(format: string, args: ..any) -> ! {
 	os.exit(1)
 }
 
+// CreateSema and DeleteSema 10k times: a deleted Sema is reused, zeroed,
+// so the heap's block count and bytes stay flat and the id stays the
+// lowest free one.
+SEMA_LOOPS :: 10_000
+
+sema_reuse :: proc() {
+	track: mem_t.Tracking_Allocator
+	mem_t.tracking_allocator_init(&track, context.allocator)
+	defer mem_t.tracking_allocator_destroy(&track)
+	context.allocator = mem_t.tracking_allocator(&track)
+	mem.wr32(PARAM + 4, 3) // max_count
+	mem.wr32(PARAM + 8, 1) // init_count
+	first := sys(0x40, PARAM)
+	if first <= 0 {fail("fail: CreateSema returned %d", first)}
+	if sys(0x41, u32(first)) != first {fail("fail: DeleteSema %d", first)}
+	live, bytes := len(track.allocation_map), track.current_memory_allocated
+	for i in 0 ..< SEMA_LOOPS {
+		id := sys(0x40, PARAM)
+		if id != first {fail("fail: sema loop %d got id %d, want %d", i, id, first)}
+		s := kernel.sema(i32(id))
+		if s.waiters != 0 || s.count != 1 || s.max != 3 {fail("fail: sema loop %d reused unzeroed: waiters %d count %d max %d", i, s.waiters, s.count, s.max)}
+		s.waiters = 7 // a stale field the next create must clear
+		s.count = 2
+		if sys(0x41, u32(id)) != id {fail("fail: sema loop %d DeleteSema", i)}
+	}
+	n, b := len(track.allocation_map), track.current_memory_allocated
+	if n != live || b != bytes {fail("fail: sema heap grew: %d blocks %d bytes, was %d %d", n, b, live, bytes)}
+	fmt.println("ok sema-reuse", SEMA_LOOPS, "semas, id", first, "blocks", n, "bytes", b)
+}
+
 main :: proc() {
 	mem.mem_init()
 	kernel.kernel_init()
@@ -667,6 +698,7 @@ main :: proc() {
 	cpu.interp_hook = exec_interp
 	kernel.exec_boot()
 	exec_boot_packed()
+	sema_reuse()
 
 	mem.wr32(PARAM + 4, ENTRY)
 	mem.wr32(PARAM + 8, STACK)
