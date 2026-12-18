@@ -2314,7 +2314,9 @@ child :: proc(scale: u32, gst: bool) -> ! {
 	own_copied(scale, "own pixel sprite over", own_sprite_over, OWN_PASSES * 9, OWN_PRIMS / 2)
 	own_vs_snap(scale, "own pixel scissor", own_scissor)
 	own_copied(scale, "own pixel texture out", own_tex_out, OWN_PASSES * 16 * 2)
-	own_vs_snap(scale, "own pixel cut", own_cut)
+	// Cut: hw_draw drops the tiles no pixel of SCISSOR 119 reaches. prim_box
+	// keeps a margin, so the tiles from 120 stay: 16 of 25.
+	own_vs_snap(scale, "own pixel cut", own_cut, OWN_PASSES * 16 * 2)
 	// Sprite half: the tiles on the left column or top row (9 of 25).
 	own_copied(scale, "own pixel sprite half", own_sprite_half, OWN_PASSES * 9, OWN_PRIMS / 2)
 	os.exit(failed != 0 ? 1 : 0)
