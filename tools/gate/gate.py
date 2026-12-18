@@ -6,7 +6,8 @@ Both git refs are checked out into fresh worktrees under tmp/gate/<id>/ and buil
 
 Phase 1, correctness, runs in parallel. Every game of tools/gate/games.tsv (default: all of
 them) runs once on each build, unpaced, each run with its own copy of the game's seed data dir and its
-native and learned blobs deleted, so it converts afresh. A game passes when both runs exit 0
+native and learned blobs deleted. The first run of a build that converts a game stores the
+converted native blob (see conv_dir), and later runs of that build start from a copy of it. A game passes when both runs exit 0
 with the guard quiet, the branch writes every shot the base does with the same bytes, the
 guest clock, EE RAM and IOP RAM hashes at the game's hash frame match (and exist), and the
 branch logs no more fatal or unmapped
@@ -79,6 +80,11 @@ PACE_LEAD = 300  # a timing run is unpaced (PS_PACE_FROM) until this many vblank
 STATE_TIMEOUT_S = 3600  # a FLAT save run: a FLAT build runs a game at a fraction of native speed
 RESERVE_MIB = 4096  # memory left free when sizing phase 1
 CACHE_KEEP = 4  # base shas kept in tmp/gate/cache
+CONV = {}  # a run's binary -> the dir its converted native blobs are kept in (conv_dir)
+VUCAP = None  # tmp/gate/vucap: each game's VU capture files, the same for a whole gate
+VUCAP_NEW = None  # tmp/gate/<id>/vucap-new: the largest captures the base runs wrote
+VUCAP_BIN = None  # the binary whose runs offer their captures (the base)
+vucap_lock = threading.Lock()
 CHECK_DIRS = {"ps2", "gs", "host", "core", "recomp", "play"}  # a change here gets the wasm checks
 WEB_FRAMES = 600
 # The web smoke's disc by the top dir of a changed file: web.ps2disc (PS2) for ps2 (gs and vu
@@ -217,11 +223,11 @@ def game_inputs(local, n):
 
 def p1_key(bkey, g, local, n, opt, state_key):
     """The key of a base phase 1 run: the build, the games.tsv row (press bytes included), the
-    disc image, the seed dir's files, the state it loads ('boot' when none), the run's env (the
-    gate's own PS_ vars too) and its guard."""
+    disc image, the seed dir's files, the VU captures, the state it loads ('boot' when none), the
+    run's env (the gate's own PS_ vars too) and its guard."""
     env = {k: v for k, v in os.environ.items() if k.startswith("PS_") or k == "STATS"}
     env.update(run_env(g, "DATA", "DIR", "gate"))
-    return digest(bkey, g, *game_inputs(local, n), state_key, env, opt.cpu_cap, RUN_TIMEOUT_S)
+    return digest(bkey, g, *game_inputs(local, n), vucap_files(n), state_key, env, opt.cpu_cap, RUN_TIMEOUT_S)
 
 
 def cache_dir(cache, sha, kind, key):
@@ -249,6 +255,94 @@ def cache_prune(cache):
     for d in shas[CACHE_KEEP:]:
         say(f"cache: pruned {os.path.basename(d)}")
         shutil.rmtree(d, ignore_errors=True)
+
+
+# Converted blobs and VU captures. A run converts the disc into native.x64_sysv.bin and .key
+# unless its data dir holds a blob whose key matches its build and its VU captures (play checks
+# the key). The first run of a binary that converts a game stores the pair under conv_dir, and
+# later runs of that binary start from a copy. The base binary's dir is in the base cache, so
+# later gates on the same base reuse it. Learned blobs are not kept: their records can grow
+# during a run. VU captures (tmp/gate/vucap/<game>/, at the data dir's paths) go into every run's
+# data dir before the blob, and they are part of conv_dir's key. Base runs offer the captures
+# they wrote (vucap_offer); vucap_promote keeps the larger ones once the gate ends, never during
+# it, so every run of one gate sees the same captures.
+
+def tree_files(root):
+    """root's files as sorted [relative path, size, mtime] lists; [] when root is missing."""
+    out = []
+    for r, dirs, names in os.walk(root):
+        dirs.sort()
+        for name in sorted(names):
+            st = os.stat(os.path.join(r, name))
+            out.append([os.path.relpath(os.path.join(r, name), root), st.st_size, st.st_mtime_ns])
+    return out
+
+
+def copy_tree_into(src, dest):
+    """Copies src's files into dest at the same relative paths."""
+    for rel, _, _ in tree_files(src):
+        d = os.path.join(dest, rel)
+        os.makedirs(os.path.dirname(d), exist_ok=True)
+        shutil.copy2(os.path.join(src, rel), d)
+
+
+def vucap_dir(n):
+    return os.path.join(VUCAP, n) if VUCAP else None
+
+
+def vucap_files(n):
+    return tree_files(vucap_dir(n)) if VUCAP else []
+
+
+def conv_dir(binary, n, iso, seed):
+    """Where binary's converted blob of game n is kept, keyed by the disc, the seed dir's files
+    and the VU captures; None when binary has no conv dir."""
+    root = CONV.get(binary)
+    if root is None:
+        return None
+    st = os.stat(iso)
+    return os.path.join(root, f"{n}-" + digest(iso, st.st_size, st.st_mtime_ns,
+                                               tree_files(seed) if seed else [], vucap_files(n)))
+
+
+def conv_put(data, dest):
+    """Stores a run's native blob and key under dest at once; a dest already there is kept."""
+    files = [p for k in ("bin", "key") for p in glob.glob(os.path.join(data, "discs", "*", f"native.x64_sysv.{k}"))]
+    if len(files) != 2 or os.path.isdir(dest):
+        return
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp =f"{dest}.tmp-{os.getpid()}-{threading.get_ident()}"
+    for p in files:
+        d = os.path.join(tmp, os.path.relpath(p, data))
+        os.makedirs(os.path.dirname(d), exist_ok=True)
+        shutil.copy2(p, d)
+    try:
+        os.rename(tmp, dest)
+    except OSError:  # another run stored it first
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def vucap_offer(n, data):
+    """Keeps a base run's VU capture files under VUCAP_NEW when larger than the ones kept."""
+    with vucap_lock:
+        for p in glob.glob(os.path.join(data, "discs", "*", "vu[01]-capture.bin")):
+            d = os.path.join(VUCAP_NEW, n, os.path.relpath(p, data))
+            if not os.path.exists(d) or os.path.getsize(p) > os.path.getsize(d):
+                os.makedirs(os.path.dirname(d), exist_ok=True)
+                shutil.copy2(p, d)
+
+
+def vucap_promote():
+    """Moves the offered captures into VUCAP where they are larger than the ones there."""
+    if not VUCAP_NEW or not os.path.isdir(VUCAP_NEW):
+        return
+    for rel, size, _ in tree_files(VUCAP_NEW):
+        d = os.path.join(VUCAP, rel)
+        if not os.path.exists(d) or size > os.path.getsize(d):
+            os.makedirs(os.path.dirname(d), exist_ok=True)
+            shutil.copy2(os.path.join(VUCAP_NEW, rel), d + ".tmp")
+            os.replace(d + ".tmp", d)
+            say(f"vucap: kept {rel} ({size} bytes)")
 
 
 def build_base(tree, out_bin, logpath, sha, local, odin, cache, opt):
@@ -690,6 +784,13 @@ def start_run(g, binary, iso, seed, run_dir, mode, opt, stop_at=0, hold_s=0, sta
     for blob in ("native", "learned-ee", "learned-iop"):
         for p in glob.glob(os.path.join(data, "discs", "*", f"{blob}.x64_sysv.bin")):
             os.remove(p)
+    n = g["name"]
+    if VUCAP:
+        copy_tree_into(vucap_dir(n), data)
+    conv = conv_dir(binary, n, iso, seed)
+    conv_hit = conv is not None and os.path.isdir(conv)
+    if conv_hit:
+        copy_tree_into(conv, data)
     env = dict(os.environ, **run_env(g, data, run_dir, mode))
     if mode == "gate":
         os.makedirs(os.path.join(run_dir, "dump"))
@@ -710,7 +811,7 @@ def start_run(g, binary, iso, seed, run_dir, mode, opt, stop_at=0, hold_s=0, sta
                                   os.path.join(run_dir, "guard.log"), g["gpu_cap"], str(opt.cpu_cap), "15",
                                   str(RUN_TIMEOUT_S), str(hold_s)], stdin=subprocess.DEVNULL)
     return {"g": g, "mode": mode, "dir": run_dir, "data": data, "p": p, "pid": pid, "guard": guard, "t0": t0,
-            "state": state}
+            "state": state, "binary": binary, "conv": conv}
 
 
 def proc_state(pid):
@@ -769,12 +870,19 @@ def finish_run(run):
         files = glob.glob(os.path.join(data, "discs", "*", f"{blob}.x64_sysv.bin"))
         res[key] = sum(os.path.getsize(f) for f in files) if files else None
         if key == "blob":
-            res["convert_s"] = max(os.path.getmtime(f) for f in files) - t0 if files else None
+            # A blob copied from conv_dir keeps its older mtime: written before t0 = not converted.
+            made = max(os.path.getmtime(f) for f in files) if files else None
+            res["conv"] = None if made is None else "converted" if made >= t0 else "cached"
+            res["convert_s"] = made - t0 if res["conv"] == "converted" else None
+    if rc == 0 and run["conv"] and res["conv"] == "converted":
+        conv_put(data, run["conv"])
+    if rc == 0 and VUCAP_NEW and run["binary"] == VUCAP_BIN:
+        vucap_offer(g["name"], data)
     shutil.rmtree(data)
     for p in glob.glob(os.path.join(run_dir, "dump", "*")):
         if not p.endswith("hashes.tsv"):
             os.remove(p) if os.path.isfile(p) else shutil.rmtree(p)
-    say(f"run {res['run']}: rc {rc} guard {guard_rc} shots {len(res['shots'])} fatal {res['fatal']} in {res['wall_s']:.0f}s"
+    say(f"run {res['run']}: rc {rc} guard {guard_rc} shots {len(res['shots'])} fatal {res['fatal']} blob {res['conv']} in {res['wall_s']:.0f}s"
         + (f", state {res['state']}" if res["state"] else ""))
     return res
 
@@ -1033,6 +1141,10 @@ def main():
     say(f"gate {gid}: base {opt.base} {shas['base'][:7]}, branch {opt.branch} {shas['branch'][:7]}, games {' '.join(names)}"
         + (f", timing {' '.join(timed)}" if timed else ""))
     trees, booted = {}, {}
+    global VUCAP, VUCAP_NEW, VUCAP_BIN
+    VUCAP = os.path.join(repo, "tmp", "gate", "vucap")
+    VUCAP_NEW = os.path.join(out, "vucap-new")
+    VUCAP_BIN = os.path.join(out, "base", "play")
     try:
         for side in ("base", "branch"):
             trees[side] = os.path.join(out, f"src-{side}")
@@ -1053,7 +1165,9 @@ def main():
             for side in ("base", "branch"):
                 os.makedirs(os.path.join(out, side))
                 bins[side] = os.path.join(out, side, "play")
-                args = (trees[side], bins[side], os.path.join(out, side, "build.log"), shas[side], local, odins[side])
+                CONV[bins[side]] = (cache_dir(cache, shas[side], "conv", build_key(shas[side], odins[side]))
+                                    if side == "base" and opt.cache else os.path.join(out, side, "conv"))
+                args =(trees[side], bins[side], os.path.join(out, side, "build.log"), shas[side], local, odins[side])
                 built[side] = (build_pool.submit(build_base, *args, cache, opt) if side == "base"
                                else build_pool.submit(build, *args))
             flat = done(False)
@@ -1187,6 +1301,7 @@ def main():
         return 0 if p1_ok else 1
     finally:
         kill_held(booted)
+        vucap_promote()
         for tree in trees.values():
             subprocess.run(["git", "worktree", "remove", "--force", tree], cwd=repo, capture_output=True)
 
