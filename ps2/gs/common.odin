@@ -85,5 +85,12 @@ P230 :: struct {
 	ovf: [8]u64, // upload, clut keep, jobs, verts, states, cluts, screen, other
 	verts, prims, closed, closed_verts, zmis, states, up_words, cluts: u64,
 	fr: [9]u64, // hw_frame: flush scan close acquire record submit present begin total
+	// card 230 B0 (branch card230b), back thread:
+	bar:  [9]u64, // barriers by caller: flush_draws clut_run dispatch upload snap snap_direct fill frame other
+	disp: [9]u64, // dispatches by Gts_Kind, [8] fills
+	rp, draws, copies, submits, culled: u64,
+	br_ns, gap_ns, ovl_ns, br_n: u64, // whole-command-buffer brackets: busy, idle between, overlap
+	ts_over, marks, groups: u64, // slots past 4096 timestamps (the old cap), timestamps, groups
+	kms: [9]f64, // census group ms by first Gts_Kind, [8] groups with no kind
 }
 p230: P230

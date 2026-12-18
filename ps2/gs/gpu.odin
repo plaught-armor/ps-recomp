@@ -625,8 +625,8 @@ hw_prim_create :: proc(pack: bool) {
 // ------------------------------------------------------------- commands
 
 @(private)
-hw_barrier :: proc(cmd: vk.CommandBuffer) {
-	hw_op_barrier(cmd)
+hw_barrier :: proc(cmd: vk.CommandBuffer, loc := #caller_location) {
+	hw_op_barrier(cmd, loc)
 	hw.dirty, hw.tex_read, hw.z_read = {}, {}, {}
 	hw.wblk_on, hw.dread, hw.snap_rd = {}, {}, {}
 	hw.pw_live = false
@@ -639,7 +639,8 @@ hw_barrier :: proc(cmd: vk.CommandBuffer) {
 // of the pass's draws (hoisted), which keep their pages in dirty and
 // tex_read.
 @(private)
-hw_op_barrier :: proc(cmd: vk.CommandBuffer) {
+hw_op_barrier :: proc(cmd: vk.CommandBuffer, loc := #caller_location) {
+	p230_bar(loc.procedure) // PROBE230
 	if gts.on {gts_mark(cmd, hw.cur)}
 	core.vk_barrier(cmd)
 	hw.barriers += 1
@@ -696,6 +697,7 @@ hw_begin_slot :: proc() {
 	s := &hw.slots[hw.cur]
 	if gpu_census.on {gts_wait(&s.fence, &gpu_census.fence_ns)} // vk_begin's wait, timed
 	core.vk_begin(s.cmd, s.fence)
+	p230_br_begin(s.cmd, hw.cur) // PROBE230
 	if gts.on {gts_begin(s.cmd, hw.cur)}
 	s.nverts, s.nstates, s.ncluts, s.nup, s.njobs, s.nlists = 0, 0, 0, 0, 0, 0
 	if census_on {cz.vd[hw.cur], cz.p.sidx = 0, max(u32)}
@@ -737,6 +739,7 @@ hw_flush_draws :: proc() {
 			layerCount = 1,
 		}
 		vk.CmdBeginRendering(s.cmd, &info)
+		p230.rp += 1 // PROBE230
 		vk.CmdBindPipeline(s.cmd, .GRAPHICS, hw.add_run ? hw.prim_add : hw.prim)
 		if hw.descriptor_vram {
 			vk.CmdBindDescriptorSets(s.cmd, .GRAPHICS, hw.draw_layout, 0, 1, &hw.draw_set, 0, nil)
@@ -760,6 +763,7 @@ hw_flush_draws :: proc() {
 			r := vk.Rect2D{{i32(x0), i32(y0)}, {u32(x1 - x0), u32(y1 - y0)}}
 			vk.CmdSetScissor(s.cmd, 0, 1, &r)
 			vk.CmdDraw(s.cmd, u32(n), 1, u32(hw.batch), 0)
+			p230.draws += 1 // PROBE230
 			if gts.on {gts.open.verts += u32(n); gts.open.kinds += {.Draw}}
 			hw.drawn = true
 		}
@@ -796,6 +800,7 @@ hw_clut_run :: proc() {
 	op := Op{src = hw.clut_src, clut = true}
 	if hw_op_waits(&op) {hw_barrier(s.cmd)}
 	if gts.on {gts.open.kinds += {.Clut}}
+	p230.disp[Gts_Kind.Clut] += 1 // PROBE230
 	cin := hw.clut_cur.addr + vk.DeviceAddress(hw.clut_half * CLUT_SIZE)
 	cout := hw.clut_cur.addr + vk.DeviceAddress((hw.clut_half ~ 1) * CLUT_SIZE)
 	words := 3 * (hw.clut_nouts + 1) + hw.clut_now.n
@@ -948,6 +953,7 @@ hw_dispatch :: proc(p: vk.Pipeline, pc: ^$T, gx, gy: u32, op: ^Op = nil) where s
 	if op == nil || hw_op_waits(op) {hw_barrier(cmd)}
 	vk.CmdBindPipeline(cmd, .COMPUTE, p)
 	if gts.on {gts.open.kinds += {gts_kind(p)}}
+	p230.disp[p == hw.fill ? 8 : int(gts_kind(p))] += 1 // PROBE230
 	vk.CmdPushConstants(cmd, hw.comp_layout, {.COMPUTE}, 0, size_of(T), pc)
 	vk.CmdDispatch(cmd, gx, gy, 1)
 	if op != nil {
@@ -1007,6 +1013,7 @@ hw_flush_upload_run :: proc() {
 	if hw_op_waits(&op) {hw_op_barrier(s.cmd)}
 	vk.CmdBindPipeline(s.cmd, .COMPUTE, hw.upload)
 	if gts.on {gts.open.kinds += {.Upload}}
+	p230.disp[Gts_Kind.Upload] += 1 // PROBE230
 	vk.CmdPushConstants(s.cmd, hw.comp_layout, {.COMPUTE}, 0, size_of(pc), &pc)
 	vk.CmdDispatch(s.cmd, (u.count + 63) / 64, 1, 1)
 	hw_op_done(&op)
@@ -1023,6 +1030,8 @@ hw_submit :: proc(wait, signal: vk.Semaphore) {
 		gts_mark(s.cmd, hw.cur)
 		gts.frames[hw.cur][1] = gts.frame
 	}
+	p230_br_end(s.cmd, hw.cur) // PROBE230
+	p230.submits += 1
 	core.vk_submit(s.cmd, s.fence, wait, signal)
 }
 
@@ -2094,6 +2103,8 @@ hw_snap :: proc(spans: [][2]u32, rbits: u32, blk: bool) {
 		hw_close_pass()
 		if hw_op_waits(&op) {hw_barrier(s.cmd)}
 	}
+	p230_np = 0 // PROBE230 B0
+	for run in runs[:nr] {p230_np += run[1]}
 	r: [64]vk.BufferCopy
 	n := 0
 	for l in 0 ..< layers {
@@ -2103,12 +2114,12 @@ hw_snap :: proc(spans: [][2]u32, rbits: u32, blk: bool) {
 			r[n] = {at, at, vk.DeviceSize(run[1]) * PAGE_BYTES}
 			n += 1
 			if n == len(r) {
-				vk.CmdCopyBuffer(s.cmd, hw.vram.buf, hw.snap.buf, u32(n), &r[0])
+				{vk.CmdCopyBuffer(s.cmd, hw.vram.buf, hw.snap.buf, u32(n), &r[0]); p230.copies += 1}
 				n = 0
 			}
 		}
 	}
-	if n > 0 {vk.CmdCopyBuffer(s.cmd, hw.vram.buf, hw.snap.buf, u32(n), &r[0])}
+	if n > 0 {{vk.CmdCopyBuffer(s.cmd, hw.vram.buf, hw.snap.buf, u32(n), &r[0]); p230.copies += 1}}
 	if hoist && snap_mut == 3 {op.src = {}}
 	hw_op_done(&op)
 	if hoist {hw.snap_hoists += 1}
@@ -2468,6 +2479,12 @@ hw_state :: proc(c: ^Ctx, kind: u64, own: bool) -> u32 {
 						for sp in levels[:nl] {pages_mark(&hw.snap_rd, sp)}
 					}
 					f += {.SNAP}
+					if p230_log { // PROBE230 B0
+						pb, pok := prim_box(c, kind)
+						fmt.eprintfln("p230log snap kind %d fb %x/%d/%x z %x/%x tex %x/%d/%x %dx%d tfx %d ok %v nb %d own %v pages %d box %v %v abe %v tf %d", kind & 7,
+							c.fbp, c.fbw, c.fpsm, c.zbp, c.zpsm, t.tbp, t.tbw, t.psm, t.w, t.h, t.tfx, ok, nb, own, p230_np, pb, pok, c.abe, p230_tf)
+						for v in queue[:3] {fmt.eprintfln("p230log   v %.1f %.1f z %v uv %.1f %.1f st %.4f %.4f q %.4f fst %v bil %v", v.x, v.y, v.z, v.u, v.v, v.s, v.t, v.q, c.fst, t.bilinear)}
+					}
 					st.flags = transmute(u32)f
 					hw.snap_draws += 1
 				}
@@ -2633,6 +2650,7 @@ hw_fill :: proc(c: ^Ctx) -> bool {
 	if hw_op_waits(&op) {hw_op_barrier(cmd)}
 	vk.CmdBindPipeline(cmd, .COMPUTE, hw.fill)
 	if gts.on {gts.open.kinds += {.Other}}
+	p230.disp[8] += 1 // PROBE230
 	vk.CmdPushConstants(cmd, hw.comp_layout, {.COMPUTE}, 0, size_of(pc), &pc)
 	vk.CmdDispatch(cmd, rows * cols * 32, hw.scale * hw.scale, 1)
 	hw_op_done(&op)
@@ -2649,6 +2667,14 @@ hw_draw :: proc(c: ^Ctx, kind: u64) {
 		s = &hw.slots[hw.cur]
 	}
 	hw_flush_upload()
+	// PROBE230 B0 mutant (PS_P230_CULL=1): a primitive with no pixel in the
+	// scissor writes nothing; drop it before its state, snap or split.
+	if p230_cull {
+		if _, ok := prim_box(c, kind); !ok {
+			p230.culled += 1
+			return
+		}
+	}
 	if kind == 6 && c.fill_ok && !fill_off && !census_on && hw_fill(c) {return}
 	// A primitive that can write columns read in place earlier in the pass
 	// (snap_direct) comes after those reads: a new pass.
@@ -2900,6 +2926,68 @@ hw_frame :: proc(psm, fbp, fbw, dbx, dby: u32, w, h: int) {
 	hw_begin_slot()
 	p230_mark(&t230, 7)
 	p230.fr[8] += u64(time.tick_diff(t230_0, t230))
+}
+
+p230_log: bool // PROBE230 B0: log the snap draws of one frame (PS_P230_LOG=<f>)
+p230_np: u32
+p230_tf: u64 // PROBE230 B0: TEXFLUSH writes so far
+p230_cull: bool
+
+// PROBE230 B0: count a barrier by the proc that asked for it.
+p230_bar :: proc(from: string) {
+	k := 8
+	switch from {
+	case "hw_flush_draws": k = 0
+	case "hw_clut_run": k = 1
+	case "hw_dispatch": k = 2
+	case "hw_flush_upload_run": k = 3
+	case "hw_snap": k = 4
+	case "snap_direct": k = 5
+	case "hw_fill": k = 6
+	case "hw_frame": k = 7
+	}
+	p230.bar[k] += 1
+}
+
+// PROBE230 B0: a timestamp at the top of the pipe as a slot's command buffer
+// starts and one at the bottom as it ends (p230_br_end), read back at the
+// slot's next start, after its fence: the whole buffer's GPU span, and the
+// gap or overlap against the buffer submitted before it.
+@(private)
+p230_brk: struct {
+	pool:     [GS_SLOTS]vk.QueryPool,
+	live:     [GS_SLOTS]bool,
+	prev_end: u64,
+}
+
+p230_br_begin :: proc(cmd: vk.CommandBuffer, slot: int) {
+	if !gpu_census.on {return}
+	b := &p230_brk
+	if b.pool[slot] == 0 {
+		info := vk.QueryPoolCreateInfo{sType = .QUERY_POOL_CREATE_INFO, queryType = .TIMESTAMP, queryCount = 2}
+		core.vk_check(vk.CreateQueryPool(core.vkc.device, &info, nil, &b.pool[slot]), "vkCreateQueryPool")
+	} else if b.live[slot] {
+		t: [2]u64
+		r := vk.GetQueryPoolResults(core.vkc.device, b.pool[slot], 0, 2, 16, &t[0], 8, {._64, .WAIT})
+		if r == .SUCCESS {
+			per := f64(gts.period)
+			p230.br_ns += u64(f64(t[1] - t[0]) * per)
+			p230.br_n += 1
+			if b.prev_end != 0 {
+				if t[0] >= b.prev_end {p230.gap_ns += u64(f64(t[0] - b.prev_end) * per)} else {p230.ovl_ns += u64(f64(b.prev_end - t[0]) * per)}
+			}
+			b.prev_end = t[1]
+		}
+	}
+	b.live[slot] = false
+	vk.CmdResetQueryPool(cmd, b.pool[slot], 0, 2)
+	vk.CmdWriteTimestamp(cmd, {.TOP_OF_PIPE}, b.pool[slot], 0)
+}
+
+p230_br_end :: proc(cmd: vk.CommandBuffer, slot: int) {
+	if !gpu_census.on {return}
+	vk.CmdWriteTimestamp(cmd, {.BOTTOM_OF_PIPE}, p230_brk.pool[slot], 1)
+	p230_brk.live[slot] = true
 }
 
 // PROBE230: the time since t into part k of hw_frame.

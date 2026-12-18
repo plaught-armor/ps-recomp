@@ -589,6 +589,13 @@ stats_frame_line :: proc(work: f64, wall, pace: time.Duration) {
 @(private)
 p230_line :: proc(share: f64) {
 	when ODIN_ARCH != .wasm32 {
+		@(static) log_f := -2
+		if log_f == -2 {
+			v, ok := strconv.parse_int(core.env("P230_LOG"))
+			log_f = ok ? v : -1
+			gs.p230_cull = core.env("P230_CULL") == "1"
+		}
+		gs.p230_log = log_f >= 0 && frame + 1 == log_f
 		@(static) p0: gs.P230
 		@(static) w0, j0: [gs.Gst_Join]u64
 		@(static) wr0, q0, xb0: u64
@@ -605,6 +612,14 @@ p230_line :: proc(share: f64) {
 		fmt.eprintf("  verts %d prims %d closed %d cverts %d zmis %d states %d upw %d  fr", p.verts - p0.verts, p.prims - p0.prims,
 			p.closed - p0.closed, p.closed_verts - p0.closed_verts, p.zmis - p0.zmis, p.states - p0.states, p.up_words - p0.up_words)
 		for k in 0 ..< len(p.fr) {fmt.eprintf(" %.3f", ms(p.fr[k], p0.fr[k]))}
+		fmt.eprintf("  b0 br %.3f n %d gap %.3f ovl %.3f sub %d culled %d over %d marks %d groups %d rp %d draws %d copies %d bar", ms(p.br_ns, p0.br_ns), p.br_n - p0.br_n,
+			ms(p.gap_ns, p0.gap_ns), ms(p.ovl_ns, p0.ovl_ns), p.submits - p0.submits, p.culled - p0.culled, p.ts_over - p0.ts_over, p.marks - p0.marks,
+			p.groups - p0.groups, p.rp - p0.rp, p.draws - p0.draws, p.copies - p0.copies)
+		for k in 0 ..< len(p.bar) {fmt.eprintf(" %d", p.bar[k] - p0.bar[k])}
+		fmt.eprintf(" disp")
+		for k in 0 ..< len(p.disp) {fmt.eprintf(" %d", p.disp[k] - p0.disp[k])}
+		fmt.eprintf(" kms")
+		for k in 0 ..< len(p.kms) {fmt.eprintf(" %.3f", p.kms[k] - p0.kms[k])}
 		fmt.eprintf("  ts %d", time.tick_now()._nsec) // MONOTONIC_RAW, for perf -k monotonic_raw windows
 	}
 }

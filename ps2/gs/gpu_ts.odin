@@ -16,7 +16,7 @@ import vk "vendor:vulkan"
 import "ps:core"
 
 @(private)
-GTS_CAP :: 4096 // timestamps per slot between fence waits; later groups go unmeasured
+GTS_CAP :: 1 << 16 // PROBE230 card 230 B0: was 4096; timestamps per slot between fence waits; later groups go unmeasured
 
 @(private)
 Gts_Kind :: enum u8 {Draw, Clut, Upload, Copy, Decode, Scan, Present, Other}
@@ -131,6 +131,14 @@ gts_census :: proc(slot: int) {
 	r := vk.GetQueryPoolResults(core.vkc.device, gts.pool[slot], 0, n, int(n) * 8, &gts.ticks[0], 8, {._64, .WAIT})
 	if r != .SUCCESS {return}
 	t := f64(gts.ticks[n - 1] - gts.ticks[0]) * gts.period / 1e6
+	if n > 4096 {p230.ts_over += 1} // PROBE230
+	p230.marks += u64(n)
+	p230.groups += u64(n - 1)
+	for i in 1 ..< n {
+		k := 8
+		for kk in Gts_Kind {if kk in gts.seg[slot][i].kinds {k = int(kk); break}}
+		p230.kms[k] += f64(gts.ticks[i] - gts.ticks[i - 1]) * gts.period / 1e6
+	}
 	gpu_census.gpu_ms += t
 	gpu_census.gpu_max = max(gpu_census.gpu_max, t)
 	gpu_census.slots += 1
