@@ -101,7 +101,11 @@
 // of pages apart from the frame. Four must keep the interlock: alpha
 // written by Gouraud strips, a PSMCT16 frame, dither on, and a depth test
 // of the frame's own pages. A count of the primitives drawn without it
-// checks each.
+// checks each. Five read a page after a draw to it under the TEXFLUSH hold,
+// which the software GS does not model (every other check runs with the
+// hold off, a test hook): a box under 64x64 texels sees the page as its
+// first read copied it, unless a TEXFLUSH comes between, or that first
+// read went in place; a larger box sees the page as it stands (tf_hold).
 // Needs a Vulkan device: without one
 // it says so on stderr and exits 0, which is a skip, not a pass.
 package main
@@ -2251,6 +2255,10 @@ child :: proc(scale: u32, gst: bool) -> ! {
 		fmt.eprintfln("FAIL gs_hw scale %d: cannot start the GS thread", scale)
 		os.exit(1)
 	}
+	// Every check but tf_hold runs with the TEXFLUSH hold off: the
+	// software GS reads local memory as it stands, as the GPU GS does
+	// without it.
+	gs.probe_hw_tf_off(true)
 	for r in 0 ..< ROUNDS {
 		for c, i in CASES {
 			c.draw()
@@ -2277,6 +2285,7 @@ child :: proc(scale: u32, gst: bool) -> ! {
 	dec_fresh(scale)
 	snap_pages(scale)
 	direct_reads(scale)
+	tf_hold(scale)
 	snap_hoists(scale)
 	zpre_count(scale, "zpre always", zpre_always, 0)
 	zpre_count(scale, "zpre frame", zpre_frame, ZPRE_PAIRS)
@@ -3174,6 +3183,93 @@ direct_reads :: proc(scale: u32) {
 		snapped, _ := gs.probe_hw_snapped()
 		if snapped != c.snapped || d1 - d0 != c.direct || s1 - s0 != c.split {
 			fail("FAIL gs_hw scale %d, direct %s: snapped %v, in place %d, splits %d, want %v, %d and %d", scale, c.name, snapped, d1 - d0, s1 - s0, c.snapped, c.direct, c.split)
+		}
+	}
+}
+
+// The TEXFLUSH hold (gs/gpu.odin hw_snap's hold), which the software GS
+// does not model, so it runs here and not in CASES. Each case fills frame
+// page 0 with one colour, reads it into page 8 (rows 64..79), fills page 0
+// with another and reads it into rows 96..111. A box under 64x64 texels (16
+// x 16) holds page 0 from its first read: the second read sees the first
+// colour, and hw_snap counts one page left stale. A TEXFLUSH between lets it
+// go: the second colour. A box of 128 texels across never holds, and a large
+// read after a small one copies the page the small one held. The first read
+// takes hw.snap, the second runs with in-place reads off and on
+// (snap_direct): a held page is no stale page for direct_pays either, so
+// the second read takes hw.snap and sees the same. Small in place lets the
+// first read go in place too: it copies nothing, so nothing is held, and
+// both reads go in place and see local memory as it stands.
+@(private = "file")
+tf_hold :: proc(scale: u32) {
+	Hold :: struct {
+		name:          string,
+		first, second: u64, // read widths in texels
+		flush, held:   bool,
+		place:         bool, // the first read may go in place
+	}
+	cases := [?]Hold {
+		{"small", 16, 16, false, true, false},
+		{"small texflush", 16, 16, true, false, false},
+		{"large", 128, 128, false, false, false},
+		{"small then large", 16, 128, false, false, false},
+		{"small in place", 16, 16, false, true, true},
+	}
+	A, B :: u64(0x80112233), u64(0x80445566)
+	fill :: proc(rgba: u64) {
+		gs.gs_write(0x00, 6) // PRIM: SPRITE
+		gs.gs_write(0x01, rgba)
+		gs.gs_write(0x05, 1 << 32) // XYZ2 (0, 0)
+		gs.gs_write(0x05, 64 << 4 | (32 << 4) << 16 | 1 << 32) // XYZ2 (64, 32)
+	}
+	read :: proc(w, y: u64) {
+		gs.gs_write(0x00, 6 | 1 << 4 | 1 << 8) // PRIM: SPRITE, TME, FST
+		gs.gs_write(0x01, 0x80808080)
+		gs.gs_write(0x03, 8 | 8 << 16) // UV (0.5, 0.5)
+		gs.gs_write(0x05, (y << 4) << 16 | 1 << 32) // XYZ2 (0, y)
+		gs.gs_write(0x03, w << 4 + 8 | (16 << 4 + 8) << 16)
+		gs.gs_write(0x05, w << 4 | ((y + 16) << 4) << 16 | 1 << 32) // XYZ2 (w, y + 16)
+	}
+	was := gs.probe_hw_tf_off(false)
+	defer gs.probe_hw_tf_off(was)
+	dwas := gs.probe_hw_direct_mut(-1)
+	defer gs.probe_hw_direct_mut(dwas)
+	for direct in ([?]int{-1, 0}) {
+		for c in cases {
+			gs.gs_write(0x3f, 0) // TEXFLUSH: no page held from before
+			gs.probe_hw_direct_forget() // no page in snap_only from before
+			earlier_setup()
+			gs.probe_hw_direct_mut(c.place ? direct : -1)
+			d0, _ := gs.probe_hw_direct()
+			fill(A)
+			read(c.first, 64)
+			gs.probe_hw_direct_mut(direct)
+			fill(B)
+			if c.flush {gs.gs_write(0x3f, 0)}
+			k0 := gs.probe_hw_tf_skips()
+			read(c.second, 96)
+			sync()
+			k1 := gs.probe_hw_tf_skips()
+			d1, _ := gs.probe_hw_direct()
+			gs.hw_download()
+			held := c.held && !(c.place && direct == 0)
+			want := u32(held ? A : B)
+			// Small in place with in-place reads on: both reads in place.
+			if c.place && direct == 0 && d1 - d0 != 2 {
+				fail("FAIL gs_hw scale %d, tf hold %s: %d reads in place, want 2", scale, c.name, d1 - d0)
+			}
+			// Every pixel of the second read from page 0: rows 96..111, 0 up
+			// to its width or 64, the fill's width.
+			bad := 0
+			for y in u32(96) ..< 112 {
+				for x in u32(0) ..< u32(min(c.second, 64)) {
+					if gs.vram[gs.addr32(0, 0, 4, x, y)] != want {bad += 1}
+				}
+			}
+			first := gs.vram[gs.addr32(0, 0, 4, 0, 64)]
+			if bad != 0 || first != u32(A) || (k1 - k0 == 1) != held {
+				fail("FAIL gs_hw scale %d, tf hold %s, direct %d: %d pixels not %08x, first read %08x, stale pages %d", scale, c.name, direct, bad, want, first, k1 - k0)
+			}
 		}
 	}
 }

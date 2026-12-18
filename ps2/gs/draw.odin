@@ -146,8 +146,13 @@ write :: proc(reg: u8, v: u64) #no_bounds_check {
 		t^ = t0
 		clut_load(t0)
 	case GS_TRXDIR: xfer_start(u32(v))
+	case 0x3f: tf_gen += 1 // TEXFLUSH
 	}
 }
+
+// TEXFLUSH writes so far: hw_tf_sync (gpu.odin) lets go of the pages hw_snap
+// holds when it moves.
+tf_gen: u32
 
 @(private)
 prim_attrs :: proc() -> u64 {

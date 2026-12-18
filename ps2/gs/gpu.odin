@@ -459,6 +459,13 @@ hw: struct {
 	wblk_on:             Page_Set,
 	dread_blk:           [PAGES]u128,
 	dread:               Page_Set,
+	// tf_held: pages a small texel box copied to hw.snap since the last
+	// TEXFLUSH, which a small box does not copy again until the next one
+	// (hw_snap's hold); tf_seen is tf_gen when tf_held was last cleared,
+	// tf_skips the pages left stale for it.
+	tf_held:             Page_Set,
+	tf_seen:             u32,
+	tf_skips:            u64,
 	dpend_blk:           [PAGES]u128,
 	dpend:               Page_Set,
 	// dsince: pages read in place since hw.snap last copied them. A copy
@@ -1397,6 +1404,23 @@ probe_hw_direct_forget :: proc() {
 	hw.dsince, hw.snap_only = {}, {}
 }
 
+// Test hooks for tests/gs_hw: whether reads ignore the TEXFLUSH hold
+// (tf_off; the old path, every read copied, as the software GS reads), and
+// the pages hw_snap has left stale for it so far.
+probe_hw_tf_off :: proc(off: bool) -> (was: bool) {
+	gst_join(.Probe)
+	was, tf_off = tf_off, off
+	return
+}
+probe_hw_tf_skips :: proc() -> u64 {
+	gst_join(.Probe)
+	return hw.tf_skips
+}
+
+// Test hook: reads take no TEXFLUSH hold (probe_hw_tf_off).
+@(private)
+tf_off: bool
+
 // Test hooks for tests/gs_hw: copies hw_snap hoisted ahead of the open pass
 // and memory barriers recorded so far, and the mutant of the hoist to run
 // (snap_mut).
@@ -1511,9 +1535,10 @@ tex_one_level :: proc(c: ^Ctx) -> (lv: u32, one: bool) {
 // by its second vertex's Q (hw_draw). ok is false where the box bounds
 // nothing: points and lines, a Q of 0 or below (or NaN), a level that
 // differs by pixel, a base off a page's start, a texture not a power of two
-// a side or wider than its buffer.
+// a side or wider than its buffer. small is whether the box, before the
+// widening, is under 64 texels each way (hw_snap's hold).
 @(private)
-tex_box_spans :: proc(c: ^Ctx, kind: u64, spans: ^[128][2]u32) -> (n: int, ok: bool) {
+tex_box_spans :: proc(c: ^Ctx, kind: u64, spans: ^[128][2]u32) -> (n: int, ok, small: bool) {
 	t := &c.tex
 	nv := 0
 	switch kind {
@@ -1542,6 +1567,7 @@ tex_box_spans :: proc(c: ^Ctx, kind: u64, spans: ^[128][2]u32) -> (n: int, ok: b
 	lo, hi = lo / f32(u32(1) << lv), hi / f32(u32(1) << lv)
 	BIG :: f32(1 << 20)
 	if !(lo.x > -BIG && lo.y > -BIG && hi.x < BIG && hi.y < BIG) {return}
+	small = hi.x - lo.x < 64 && hi.y - lo.y < 64
 	// Nearest reads the texel a sample lies in, the sample inside the box;
 	// bilinear the one past it too, and its rounding the one before.
 	b0, b1 := [2]i32{i32(floor_f32(lo.x)) - 1, i32(floor_f32(lo.y)) - 1}, [2]i32{i32(floor_f32(hi.x)) + 1, i32(floor_f32(hi.y)) + 1}
@@ -1560,7 +1586,7 @@ tex_box_spans :: proc(c: ^Ctx, kind: u64, spans: ^[128][2]u32) -> (n: int, ok: b
 	for y in ys[:ny] {
 		for py in u32(y[0]) / ph ..= u32(y[1]) / ph {
 			for x in xs[:nx] {
-				if n == len(spans) {return 0, false}
+				if n == len(spans) {return 0, false, false}
 				px := u32(x[0]) / pw
 				spans[n] = {bp / 32 + py * per_row + px, u32(x[1]) / pw - px + 1}
 				n += 1
@@ -1581,7 +1607,7 @@ tex_box_spans :: proc(c: ^Ctx, kind: u64, spans: ^[128][2]u32) -> (n: int, ok: b
 			}
 		}
 	}
-	return n, true
+	return n, true, small
 }
 
 // The pages from the first of spans to the last, as one span.
@@ -2022,8 +2048,24 @@ spans_meet :: proc(a, b: [2]u32) -> bool {
 // It shares a barrier with the ops before it that it does not meet
 // (hw_op_waits), hoisted or not; its pages go to ops as read, so a later
 // hoisted upload writing a page it reads waits for it.
+//
+// With hold, a page copied since the last TEXFLUSH by a call with hold is
+// not copied again (hw.tf_held): the read sees the page as it was then.
+// The GS manual's rule, paraphrased (there is no manual text at hand to
+// quote): TEXFLUSH invalidates the texture page buffer, and without one
+// only a page already in that buffer may be read stale; every other read
+// sees local memory as it stands. The page buffer holds one page, so hold
+// is for a texel box under 64x64 (tex_box_spans' small), about one page's
+// reach (a PSMCT32 page is 64x32 texels, a PSMT8 one 128x64): a box that
+// small is read from what the buffer holds, while a larger one streams
+// pages through it and reads them fresh. A read in place (snap_direct)
+// copies nothing, so it holds nothing. Card 230R matched this to PCSX2: at
+// Jak II frame 10300 the crane arm and its cable show through the haze
+// with the hold, as on PCSX2, and an exact copy hides them under a smooth
+// halo. A page held keeps its written bits and columns, so a later read
+// without hold copies it.
 @(private)
-hw_snap :: proc(spans: [][2]u32, rbits: u32, blk: bool) {
+hw_snap :: proc(spans: [][2]u32, rbits: u32, blk, hold: bool) {
 	PAGE_BYTES :: VRAM_WORDS * 4 / PAGES
 	layers := hw.scale * hw.scale
 	hw.pw_live = false
@@ -2032,6 +2074,7 @@ hw_snap :: proc(spans: [][2]u32, rbits: u32, blk: bool) {
 		for &b in hw.snap_wbits {b = 0xffffffff}
 		for &b in hw.snap_wblk {b = ~u128(0)}
 	}
+	hw_tf_sync()
 	// Whether the copy can be hoisted.
 	hoist := snap_mut != -1
 	for span in spans {
@@ -2040,6 +2083,7 @@ hw_snap :: proc(spans: [][2]u32, rbits: u32, blk: bool) {
 			rb := blk ? hw.snap_rblk[p] : ~u128(0)
 			if hw.snap_wbits[p] & rbits == 0 || hw.snap_wblk[p] & rb == 0 {continue}
 			bit := u64(1) << (p % 64)
+			if hold && hw.tf_held[p / 64] & bit != 0 {continue}
 			if snap_mut != 1 && hw.wblk_on[p / 64] & bit != 0 && hw.dirty_blk[p] & rb != 0 {hoist = false}
 			if snap_mut != 2 && hw.snap_rd[p / 64] & bit != 0 {hoist = false}
 			if hw.dread[p / 64] & bit != 0 {hoist = false}
@@ -2058,6 +2102,13 @@ hw_snap :: proc(spans: [][2]u32, rbits: u32, blk: bool) {
 			hw.snap_rblk[p] = 0
 			if hw.snap_wbits[p] & rbits == 0 || hw.snap_wblk[p] & rb == 0 {continue}
 			bit := u64(1) << (p % 64)
+			if hold {
+				if hw.tf_held[p / 64] & bit != 0 {
+					hw.tf_skips += 1
+					continue
+				}
+				hw.tf_held[p / 64] |= bit
+			}
 			open := hoist && hw.wblk_on[p / 64] & bit != 0 ? hw.snap_wblk[p] & hw.dirty_blk[p] : 0
 			if open == 0 {hw.snap_wbits[p] = 0}
 			hw.snap_wblk[p] = open
@@ -2108,18 +2159,29 @@ hw_snap :: proc(spans: [][2]u32, rbits: u32, blk: bool) {
 	if hoist {hw.snap_hoists += 1}
 }
 
-// Whether reading spans in place can save a copy: hw_snap(spans, rbits,
-// true) would copy a page (its written bits meet rbits and its written
-// columns those hw.snap_rblk holds), and no page read is in snap_only.
+// A TEXFLUSH since the last call lets go of every page hw.tf_held holds.
 @(private)
-direct_pays :: proc(spans: [][2]u32, rbits: u32) -> bool {
+hw_tf_sync :: proc() {
+	if hw.tf_seen == tf_gen {return}
+	hw.tf_held, hw.tf_seen = {}, tf_gen
+}
+
+// Whether reading spans in place can save a copy: hw_snap(spans, rbits,
+// true, hold) would copy a page (its written bits meet rbits and its
+// written columns those hw.snap_rblk holds, and with hold it is not held),
+// and no page read is in snap_only.
+@(private)
+direct_pays :: proc(spans: [][2]u32, rbits: u32, hold: bool) -> bool {
+	hw_tf_sync()
 	stale := false
 	for span in spans {
 		for i in 0 ..< span[1] {
 			p := (span[0] + i) % PAGES
 			rb := hw.snap_rblk[p]
 			if rb == 0 {continue}
-			if hw.snap_only[p / 64] & (u64(1) << (p % 64)) != 0 {return false}
+			bit := u64(1) << (p % 64)
+			if hw.snap_only[p / 64] & bit != 0 {return false}
+			if hold && hw.tf_held[p / 64] & bit != 0 {continue}
 			stale ||= hw.snap_wbits[p] & rbits != 0 && hw.snap_wblk[p] & rb != 0
 		}
 	}
@@ -2444,9 +2506,11 @@ hw_state :: proc(c: ^Ctx, kind: u64, own: bool) -> u32 {
 				// the in-place one can split the pass. A page in snap_only
 				// sends the read to hw.snap too (direct_pays).
 				box: [128][2]u32 = ---
-				nb, ok := tex_box_spans(c, kind, &box)
+				// A small box holds its pages until TEXFLUSH (hw_snap).
+				nb, ok, small := tex_box_spans(c, kind, &box)
+				hold := ok && small && !tf_off
 				direct := false
-				if ok && direct_mut != -1 && (direct_mut == 4 || direct_pays(box[:nb], tex_rbits(t.psm))) {
+				if ok && direct_mut != -1 && (direct_mut == 4 || direct_pays(box[:nb], tex_rbits(t.psm), hold)) {
 					pb, pok := prim_box(c, kind)
 					direct = !pok || direct_mut == 2 || !prim_meets(c, pb, z[1] != 0, &hw.snap_rblk, nil)
 				}
@@ -2454,10 +2518,10 @@ hw_state :: proc(c: ^Ctx, kind: u64, own: bool) -> u32 {
 					snap_direct(box[:nb])
 				} else {
 					if ok {
-						hw_snap(box[:nb], tex_rbits(t.psm), true)
+						hw_snap(box[:nb], tex_rbits(t.psm), true, hold)
 						for sp in box[:nb] {pages_mark(&hw.snap_rd, sp)}
 					} else {
-						hw_snap(levels[:nl], tex_rbits(t.psm), false)
+						hw_snap(levels[:nl], tex_rbits(t.psm), false, false)
 						for sp in levels[:nl] {pages_mark(&hw.snap_rd, sp)}
 					}
 					f += {.SNAP}
@@ -3047,7 +3111,10 @@ hw_snap_copy :: proc(b: core.Vk_Buf, save: bool) {
 	}
 	hw.barrier_due, hw.op_due = true, false
 	hw.clut_ok = false // the slot's ring copy is of the CLUT before
-	if !save {pages_write({0, PAGES})}
+	if !save {
+		pages_write({0, PAGES})
+		hw.tf_held = {}
+	}
 }
 
 // Host copy of local memory's first sample layer and the CLUT, for state
@@ -3110,4 +3177,5 @@ hw_state_get :: proc(d: []u8, pos: ^int) {
 	hw.barrier_due, hw.op_due = true, false
 	hw.clut_ok = false
 	pages_write({0, PAGES})
+	hw.tf_held = {}
 }
