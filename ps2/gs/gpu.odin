@@ -34,8 +34,14 @@ HW :: true
 @(private)
 hw_out: [6]Hw_Lanes
 
+// Slots in the GPU ring. A third lets the CPU record a frame while the GPU
+// still runs the two before it: card 229 measured jak2 -0.9 ms/f and sotc
+// -1.7 ms/f, for 52 MiB more host-visible memory and up to 2 vblanks more
+// pad-to-GPU latency in GPU-bound stretches.
 @(private)
-VERT_CAP :: 1 << 18 // vertices per slot (20 MiB)
+GS_SLOTS :: 3
+@(private)
+VERT_CAP :: 1 << 18 // vertices per slot (16 MiB)
 @(private)
 STATE_CAP :: 1 << 14
 @(private)
@@ -273,7 +279,7 @@ Dec_Entry :: struct {
 hw: struct {
 	scale:               u32,
 	window:              bool,
-	slots:               [2]Slot,
+	slots:               [GS_SLOTS]Slot,
 	cur:                 int,
 	shown:               int, // slot whose scan holds the last frame hw_frame put out
 	vram:                core.Vk_Buf,
@@ -589,7 +595,7 @@ hw_init :: proc(win: ^sdl.Window, scale: u32) -> bool {
 		hw.fsr_on = false
 	}
 
-	hw.shown = 1
+	hw.shown = GS_SLOTS - 1
 	hw_begin_slot()
 	vk.CmdFillBuffer(hw.slots[0].cmd, hw.vram.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE), 0)
 	vk.CmdFillBuffer(hw.slots[0].cmd, hw.clut_cur.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE), 0)
@@ -696,7 +702,7 @@ hw_begin_slot :: proc() {
 	hw.clip = CLIP_EMPTY
 	hw.state_ok, hw.clut_ok = false, false
 	assert(hw.clut_npend == 0, "gs: CLUT loads left pending past a slot")
-	clear(&hw_cluts) // their copies are in the other slot's ring
+	clear(&hw_cluts) // their copies are in an older slot's ring
 	hw.rendering = false
 	hw.barrier_due, hw.op_due = true, false // orders this slot after the previous one
 }
@@ -1018,13 +1024,13 @@ hw_submit :: proc(wait, signal: vk.Semaphore) {
 	core.vk_submit(s.cmd, s.fence, wait, signal)
 }
 
-// A ring is full: run what the slot holds and go on in the other slot, so
+// A ring is full: run what the slot holds and go on in the next slot, so
 // the CPU waits only for that slot's older work, not for this submit.
 @(private)
 hw_overflow :: proc() {
 	hw_flush_upload()
 	hw_submit(0, 0) // it ends the pass
-	hw.cur ~= 1
+	hw.cur = (hw.cur + 1) % GS_SLOTS
 	hw_begin_slot()
 }
 
@@ -2864,7 +2870,7 @@ hw_frame :: proc(psm, fbp, fbw, dbx, dby: u32, w, h: int) {
 		if r == .ERROR_OUT_OF_DATE_KHR || r == .SUBOPTIMAL_KHR {swap_create()}
 	}
 	hw.shown = hw.cur
-	hw.cur ~= 1
+	hw.cur = (hw.cur + 1) % GS_SLOTS
 	gts.frame += 1
 	hw_begin_slot()
 }
