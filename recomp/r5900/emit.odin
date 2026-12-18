@@ -325,7 +325,7 @@ emit_op :: proc(i: Insn, out: ^[dynamic]string) -> (slow: bool) {
 	case .C_EQ_S: append(out, fmt.tprintf("fcond(fkey(%s) == fkey(%s))", F(fs), F(ft)))
 	case .C_LT_S: append(out, fmt.tprintf("fcond(fkey(%s) < fkey(%s))", F(fs), F(ft)))
 	case .C_LE_S: append(out, fmt.tprintf("fcond(fkey(%s) <= fkey(%s))", F(fs), F(ft)))
-	case .CVT_S_W: append(out, fmt.tprintf("%s = f32(c.f[%d].i)", F(fd), fs))
+	case .CVT_S_W: append(out, fmt.tprintf("%s = fcvts(c.f[%d].i)", F(fd), fs))
 	case .CVT_W_S: append(out, fmt.tprintf("c.f[%d].i = fcvtw(%s)", fd, F(fs)))
 	case .INVALID:
 		append(out, fmt.tprintf("cpu.bad_insn(%s, %s)", hexu(i.pc), hexu(i.w)))

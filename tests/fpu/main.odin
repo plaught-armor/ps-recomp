@@ -238,6 +238,67 @@ slow_ops :: proc(v: Vector, want: ^[cpu.Fpu_Op]u64) {
 	want[op] += 1
 }
 
+// CVT.S.W, word bits to the PS2's single bits: ps2autotests
+// tests/cpu/ee_fpu/convert.expected, its rows with a hex operand.
+@(rodata)
+CVT_S_W := [?][2]u32{
+	{0x00000000, 0x00000000},
+	{0x80000000, 0xcf000000},
+	{0x3f800000, 0x4e7e0000},
+	{0x40000000, 0x4e800000},
+	{0x40400000, 0x4e808000},
+	{0x7fffffff, 0x4effffff},
+	{0xffffffff, 0xbf800000},
+	{0x7f800000, 0x4eff0000},
+	{0xff800000, 0xcb000000},
+	{0x00000005, 0x40a00000},
+	{0x0000ffff, 0x477fff00},
+	{0x4f000000, 0x4e9e0000},
+	{0xcf000000, 0xce440000},
+	{0x4effffff, 0x4e9dffff},
+	{0xceffffff, 0xce440000},
+	{0x3fbeb852, 0x4e7efae1},
+	{0x3fc00000, 0x4e7f0000},
+	{0x3fc147ae, 0x4e7f051e},
+	{0xbfbeb852, 0xce80828f},
+	{0xbfc00000, 0xce808000},
+	{0xbfc147ae, 0xce807d70},
+}
+
+// cpu.cvt_s against CVT_S_W, then against the integer form of round toward
+// zero (the magnitude's bits below its top 24 cleared, then converted) on
+// every power of two, its neighbours and random words. Returns the failures.
+cvt_s_check :: proc() -> (fails: int) {
+	for v in CVT_S_W {
+		got := transmute(u32)cpu.cvt_s(i32(v[0]))
+		if got == v[1] {continue}
+		fmt.eprintfln("FAIL cvt.s.w %08x: PS2 gives %08x, got %08x", v[0], v[1], got)
+		fails += 1
+	}
+	truncated :: proc(w: u32) -> u32 {
+		i := i32(w)
+		m := i < 0 ? u32(-i64(i)) : w
+		sh := u32(0)
+		for m >= 1 << 24 {m, sh = m >> 1, sh + 1} // at most 8 times
+		f := f32(m) * f32(u32(1) << sh) // both exact
+		return transmute(u32)(i < 0 ? -f : f)
+	}
+	words: [dynamic]u32
+	defer delete(words)
+	for b in 0 ..< u32(32) {
+		p := u32(1) << b
+		append(&words, p, p - 1, p + 1, ~p, ~(p - 1), ~(p + 1))
+	}
+	for _ in 0 ..< 200_000 {append(&words, rand.uint32())}
+	for w in words {
+		got, want := transmute(u32)cpu.cvt_s(i32(w)), truncated(w)
+		if got == want {continue}
+		fails += 1
+		if fails < 10 {fmt.eprintfln("FAIL cvt.s.w %08x: truncated gives %08x, got %08x", w, want, got)}
+	}
+	return
+}
+
 // The inline special cases of fpu_add, fpu_sub, fpu_mul and fpu_sqrt
 // against fpu_slow, the model, bits and fcr31 both: every pair of a grid
 // of exponents (0, 1, around 2^+-64, 2^-1 to 2^1, 252 to 255) by mantissas
@@ -354,6 +415,7 @@ main :: proc() {
 		fails += 1
 	}
 	fails += grid()
+	fails += cvt_s_check()
 	// Ascending EE floats: each key must be above the one before.
 	order := [?]u32{0xffffffff, 0xff800000, 0xff7fffff, 0xbf800000, 0x80800000, 0x00000000,
 	                0x00800000, 0x3f800000, 0x7f7fffff, 0x7f800000, 0x7fffffff}

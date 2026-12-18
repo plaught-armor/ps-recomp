@@ -1578,7 +1578,8 @@ float_sqrt_rn :: proc(a: ^Asm) {
 	bind(a, done)
 }
 
-// r = the f32 bits of the i32 in r, rounded to nearest; uses V0.
+// r = the f32 bits of the i32 in r, rounded toward zero as cpu.cvt_s;
+// uses V0.
 int_to_float :: proc(a: ^Asm, r: Reg) {
 	switch a.arch {
 	case .X64_SysV, .X64_Win:

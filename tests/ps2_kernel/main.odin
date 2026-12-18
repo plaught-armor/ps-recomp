@@ -695,12 +695,24 @@ main :: proc() {
 		if id != first {fail("fail: idle loop %d got id %d, want %d", i, id, first)}
 		sys(0x22, u32(id))
 		if ran != i {fail("fail: idler ran before the main thread slept")}
-		sys(0x32) // SleepThread: the alarm wakes us
+		// SleepThread: the alarm wakes us, and it returns our id.
+		if r := sys(0x32); r != i64(main_t.id) {fail("fail: SleepThread woken returned %d, want %d", r, main_t.id)}
 		if ran != i + 1 {fail("fail: idler ran %d times, want %d", ran, i + 1)}
 		if kernel.k.threads[id] != nil {fail("fail: idler %d still allocated", id)}
 		if kernel.k.dead != nil {fail("fail: idler not freed after the main thread resumed")}
 	}
 	fmt.println("ok exit-delete while idle")
+
+	// A wakeup the running thread gets from an interrupt is pending: the
+	// next SleepThread uses it up and returns the id at once.
+	cpu.in_interrupt = true
+	sys(transmute(u32)i32(-0x34), u32(main_t.id)) // iWakeupThread(main)
+	cpu.in_interrupt = false
+	if main_t.wakeups != 1 {fail("fail: iWakeupThread of the running thread left %d wakeups, want 1", main_t.wakeups)}
+	if r := sys(0x32); r != i64(main_t.id) || main_t.wakeups != 0 {
+		fail("fail: SleepThread with a wakeup pending returned %d (wakeups %d), want %d", r, main_t.wakeups, main_t.id)
+	}
+	fmt.println("ok SleepThread returns the id")
 
 	// _print: the format in a0, then a1-a3 and t0-t3.
 	FMT :: PARAM + 0x100

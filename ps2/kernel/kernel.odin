@@ -710,11 +710,14 @@ refer_thread :: proc(id: i32, info: u32) -> i64 {
 	return i64(t.status)
 }
 
+// SleepThread returns the thread's id, whether a pending wakeup lets it
+// return at once or a WakeupThread ends the sleep (ps2autotests
+// kernel/ee/thread/sleep.expected: "thread id" both ways).
 sleep_thread :: proc() -> i64 {
 	t := k.current
 	if t.wakeups > 0 {
 		t.wakeups -= 1
-		return KE_OK
+		return i64(t.id)
 	}
 	block(t, .Sleep, 0)
 	return i64(t.wait_result)
@@ -724,7 +727,7 @@ wakeup_thread :: proc(id: i32) -> i64 {
 	t := thread(id)
 	if t == nil || t == k.current && !cpu.in_interrupt {return KE_ERROR}
 	if t.wait == .Sleep {
-		wake(t, KE_OK)
+		wake(t, t.id) // sleep_thread's result
 		reschedule()
 	} else {
 		t.wakeups += 1

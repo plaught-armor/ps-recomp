@@ -11,10 +11,10 @@
 // from random registers (edge bytes for saturation, special floats) and must
 // leave the whole cpu.state, VU0's registers and the scratchpad as
 // exec_insn leaves them.
-// First FAST_HELPERS' fadd, fsub, fmul, fpdiv, fsqrt, fprsqrt and fcvtw must
-// give cpu.fpu_add, fpu_sub, fpu_mul, fpu_div, fpu_sqrt, fpu_rsqrt and cvt_w's
-// bits on a grid of floats and random ones near the ends of the exponent
-// range. The seed is fixed, so a run is reproducible. Words emit_op leaves
+// First FAST_HELPERS' fadd, fsub, fmul, fpdiv, fsqrt, fprsqrt, fcvtw and fcvts
+// must give cpu.fpu_add, fpu_sub, fpu_mul, fpu_div, fpu_sqrt, fpu_rsqrt, cvt_w
+// and cvt_s's bits on a grid of floats and random ones near the ends of the
+// exponent range (cvt_s reads each as a word). The seed is fixed, so a run is reproducible. Words emit_op leaves
 // to the interpreter are counted and skipped. cases/ is generated, not
 // checked in.
 //
@@ -43,7 +43,7 @@ COVERED :: Ops{
 	.PSLLH, .PSRLH, .PSRAH, .PAND, .POR, .PXOR, .PNOR, .PCPYLD, .PCPYUD, .PCPYH,
 	.PEXTLB, .PEXTUB, .PEXTLH, .PEXTUH, .PEXTLW, .PEXTUW, .PPACB, .PPACH,
 	.PADDSH, .PADDUW, .PSRAW, .PHMADH, .MADD, .MADDU, .MADD1, .MADDU1, .MTHI1, .MTLO1, .SQRT_S, .RSQRT_S,
-	.MUL_S, .MULA_S, .MADD_S, .DIV_S, .CVT_W_S, .QMTC2, .LQC2, .CFC2, .CTC2, .MFSA, .MTSA, .MTSAB, .MTSAH,
+	.MUL_S, .MULA_S, .MADD_S, .DIV_S, .CVT_W_S, .CVT_S_W, .QMTC2, .LQC2, .CFC2, .CTC2, .MFSA, .MTSA, .MTSAB, .MTSAH,
 	.LWL, .LWR, .LDL, .LDR, .SWL, .SWR, .SDL, .SDR,
 	.QFSRV, .PLZCW, .MFHI1, .MFLO1, .MULT1, .MULTU1, .DIV1, .DIVU1,
 	.MTC0, .ERET, .CFC1, .CTC1, .C_F_S,
@@ -100,6 +100,8 @@ main :: proc() {
 		}
 		// CVT.W.S f[rd] = f[rs]; QMTC2 vf[rd] = rt
 		append(&words, 0x11 << 26 | 0x10 << 21 | r[0] << 11 | r[2] << 6 | 0x24, 0x12 << 26 | 0x05 << 21 | r[1] << 16 | r[2] << 11)
+		// CVT.S.W f[rd] = f[rs]
+		append(&words, 0x11 << 26 | 0x14 << 21 | r[0] << 11 | r[2] << 6 | 0x20)
 		// LQC2 vf[rt] = (base + imm), the harness pointing the base into
 		// the scratchpad; a base of r0 would read below RAM
 		if r[0] != 0 {
@@ -281,6 +283,7 @@ drift :: proc() -> (fails: int) {
 		a := transmute(f32)x
 		same("fsqrt", x, 0, fsqrt(a), cpu.fpu_sqrt(a), &fails)
 		same("fcvtw", x, 0, transmute(f32)fcvtw(a), transmute(f32)cpu.cvt_w(a), &fails)
+		same("fcvts", x, 0, fcvts(i32(x)), cpu.cvt_s(i32(x)), &fails)
 		// the grid pairs all, a random value pairs with its neighbour
 		ys := i < n ? vals[:n] : vals[i - 1:i]
 		for y in ys {

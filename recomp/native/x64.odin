@@ -1279,12 +1279,22 @@ x64_sqrt_near :: proc(a: ^Asm) {
 	near_end(a)
 }
 
+// cpu.cvt_s: through xmm0 and the 64-bit r. Neither convert rounds, so
+// MXCSR's rounding mode plays no part.
 x64_int_to_float :: proc(a: ^Asm, r: Reg) {
 	wide_none(a)
-	emit8(a, 0xf3)
-	op_rr(a, false, 0x0f2a, u8(Vreg.V0), X64_REG[r]) // cvtsi2ss
+	v0, d := u8(Vreg.V0), X64_REG[r]
+	emit8(a, 0xf2)
+	op_rr(a, false, 0x0f2a, v0, d) // cvtsi2sd xmm0, r32
 	emit8(a, 0x66)
-	op_rr(a, false, 0x0f7e, u8(Vreg.V0), X64_REG[r]) // movd back
+	op_rr(a, true, 0x0f7e, v0, d) // movq r, xmm0
+	x64_alu64_imm(a, .And, r, -0x2000_0000)
+	emit8(a, 0x66)
+	op_rr(a, true, 0x0f6e, v0, d) // movq xmm0, r
+	emit8(a, 0xf2)
+	op_rr(a, false, 0x0f5a, v0, v0) // cvtsd2ss
+	emit8(a, 0x66)
+	op_rr(a, false, 0x0f7e, v0, d) // movd r32, xmm0
 }
 
 x64_float_to_int :: proc(a: ^Asm, r: Reg) {

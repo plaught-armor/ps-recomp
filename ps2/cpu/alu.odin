@@ -393,6 +393,15 @@ fcond :: #force_inline proc(t: bool) {
 	if t {state.fcr31 |= FCR31_C} else {state.fcr31 &~= FCR31_C}
 }
 
+// CVT.S.W rounds toward zero: an i32 with more than 24 significant bits
+// loses its low bits (ps2autotests cpu/ee_fpu convert.expected: 7fffffff
+// gives 4effffff, not 4f000000). The i32 is exact in an f64; with the low
+// 29 of its 52 mantissa bits cleared it has at most 24 significant bits, so
+// the f32 conversion is exact whatever the host rounding mode.
+cvt_s :: #force_inline proc "contextless" (i: i32) -> f32 {
+	return f32(transmute(f64)(transmute(u64)f64(i) & 0xffff_ffff_e000_0000))
+}
+
 cvt_w :: proc(x: f32) -> i32 {
 	u := transmute(u32)x
 	if u & 0x7f800000 >= 0x4f000000 { // |x| >= 2^31

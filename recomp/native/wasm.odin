@@ -918,9 +918,13 @@ wasm_float_sqrt :: proc(a: ^Asm, r: Reg) {
 	wa_set(a, wa_reg(r))
 }
 
+// cpu.cvt_s: f64.convert_i32_s, the low 29 mantissa bits cleared,
+// f32.demote_f64.
 wasm_int_to_float :: proc(a: ^Asm, r: Reg) {
 	wa_get(a, wa_reg(r))
-	emit8(a, F32_CONVERT_S, I32_REINTERPRET)
+	emit8(a, 0xb7, 0xbd) // f64.convert_i32_s, i64.reinterpret_f64
+	wa_i64(a, -0x2000_0000)
+	emit8(a, I64_AND, 0xbf, 0xb6, I32_REINTERPRET) // f64.reinterpret_i64, f32.demote_f64
 	wa_set(a, wa_reg(r))
 }
 

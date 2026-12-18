@@ -710,6 +710,11 @@ fprsqrt :: #force_inline proc "contextless" (a, b: f32) -> f32 {
 	return fpdiv(a, fsqrt(b))
 }
 
+// cpu.cvt_s.
+fcvts :: #force_inline proc "contextless" (i: i32) -> f32 {
+	return f32(transmute(f64)(transmute(u64)f64(i) & 0xffff_ffff_e000_0000))
+}
+
 // cpu.cvt_w.
 fcvtw :: #force_inline proc "contextless" (x: f32) -> i32 {
 	u := transmute(u32)x

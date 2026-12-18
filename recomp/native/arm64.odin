@@ -364,9 +364,14 @@ a64_float_sqrt :: proc(a: ^Asm, r: Reg) {
 	emit32(a, 0x1e260000 | v0 << 5 | d) // fmov wr, s0
 }
 
+// cpu.cvt_s: through d0 and xr.
 a64_int_to_float :: proc(a: ^Asm, r: Reg) {
 	d, v0 := A64_REG[r], u32(Vreg.V0)
-	emit32(a, 0x1e220000 | d << 5 | v0) // scvtf s0, wr
+	emit32(a, 0x1e620000 | d << 5 | v0) // scvtf d0, wr
+	emit32(a, 0x9e660000 | v0 << 5 | d) // fmov xr, d0
+	emit32(a, 0x92638800 | d << 5 | d) // and xr, xr, #0xffffffffe0000000
+	emit32(a, 0x9e670000 | d << 5 | v0) // fmov d0, xr
+	emit32(a, 0x1e624000 | v0 << 5 | v0) // fcvt s0, d0
 	emit32(a, 0x1e260000 | v0 << 5 | d) // fmov wr, s0
 }
 

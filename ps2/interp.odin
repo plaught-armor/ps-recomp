@@ -430,7 +430,7 @@ exec_base :: proc(i: r5900.Insn) #no_bounds_check {
 	case .C_EQ_S: cpu.fcond(cpu.fkey(f[fs].f) == cpu.fkey(f[ft].f))
 	case .C_LT_S: cpu.fcond(cpu.fkey(f[fs].f) < cpu.fkey(f[ft].f))
 	case .C_LE_S: cpu.fcond(cpu.fkey(f[fs].f) <= cpu.fkey(f[ft].f))
-	case .CVT_S_W: f[fd].f = f32(f[fs].i)
+	case .CVT_S_W: f[fd].f = cpu.cvt_s(f[fs].i)
 	case .CVT_W_S: f[fd].i = cpu.cvt_w(f[fs].f)
 	case .SYSCALL: kernel.syscall(i.pc)
 	case .BREAK:   cpu.brk(i.pc, i.w)
