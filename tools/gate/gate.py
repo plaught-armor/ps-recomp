@@ -35,6 +35,13 @@ early to hold before, or a run that went on through its stop) boots alone in pha
 does every noise rerun. --time-rows FILE reads the timing rows of FILE (games.tsv's format)
 in place of games.tsv's.
 
+A game whose games.tsv state column names a presented frame starts its runs (gate and
+timing) from a save state there instead of booting: a FLAT build of the base saves it once
+into tmp/gate/states/ (built and run only when the state is missing or its key, the state
+format, the row's state and press, the disc and the seed files, changed). When either side
+does not load it, that game boots on both sides and result.md's start row says why;
+--no-states boots every game.
+
 Phase 1 runs at most one game run per 2 slot cpus at once, less the test jobs while the side
 checks run, and no more than RAM holds: a run counts --run-mib until it ends, a held run the
 RSS it holds at.
@@ -69,6 +76,7 @@ TOOL = os.path.dirname(os.path.abspath(__file__))
 SLOT = "4-7,12-15"  # the CPUs ps-recomp builds and runs may use
 RUN_TIMEOUT_S = 900
 PACE_LEAD = 300  # a timing run is unpaced (PS_PACE_FROM) until this many vblanks before its window
+STATE_TIMEOUT_S = 3600  # a FLAT save run: a FLAT build runs a game at a fraction of native speed
 RESERVE_MIB = 4096  # memory left free when sizing phase 1
 CACHE_KEEP = 4  # base shas kept in tmp/gate/cache
 CHECK_DIRS = {"ps2", "gs", "host", "core", "recomp", "play"}  # a change here gets the wasm checks
@@ -114,12 +122,16 @@ def read_games(path=os.path.join(TOOL, "games.tsv")):
     for line in open(path):
         if line.startswith("#") or not line.strip():
             continue
-        name, frames, shots, hash_frame, pace, gpu, timing, press = line.rstrip("\n").split("\t")
+        cols = line.rstrip("\n").split("\t")
+        name, frames, shots, hash_frame, pace, gpu, timing, press = cols[:8]
+        # The state column came later: a --time-rows file without it boots.
+        state = cols[8] if len(cols) > 8 else "boot"
         games[name] = {
             "name": name, "frames": int(frames), "shots": [int(s) for s in shots.split(",")],
             "hash": int(hash_frame),
             "pace": int(pace), "gpu_cap": gpu, "timing": timing == "yes",
             "press": open(os.path.join(TOOL, "press", press)).read().strip(),
+            "state": None if state == "boot" else int(state),
         }
     return games
 
@@ -152,7 +164,7 @@ def mem_available_mib():
 
 # Builds
 
-def build(tree, out_bin, logpath, sha, local):
+def build(tree, out_bin, logpath, sha, local, defines=()):
     slot_wait(local)
     # COMMIT is the full hash: a short one of digits only would parse as an integer.
     t = time.monotonic()
@@ -160,7 +172,7 @@ def build(tree, out_bin, logpath, sha, local):
             "-E", f"PATH={os.environ['PATH']}", "-E", f"HOME={os.environ['HOME']}",
             "-p", "MemoryMax=12G", "-p", "MemorySwapMax=0", "-p", f"AllowedCPUs={SLOT}",
             shutil.which("odin") or "odin", "build", "play", "-collection:ps=.", "-o:speed", "-thread-count:8",
-            f"-define:COMMIT={sha}", f"-out:{out_bin}"]
+            f"-define:COMMIT={sha}", *defines, f"-out:{out_bin}"]
     with open(logpath, "w") as f:
         rc = subprocess.run(argv, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
     ok = rc == 0 and os.path.exists(out_bin)
@@ -181,9 +193,8 @@ def build_key(sha):
     return digest(sha, os.path.realpath(odin), version.strip(), inspect.getsource(build), SLOT)
 
 
-def p1_key(bkey, g, local, n, opt):
-    """The key of a base phase 1 run: the build, the games.tsv row (press bytes included), the
-    disc image, the seed dir's files, the run's env (the gate's own PS_ vars too) and its guard."""
+def game_inputs(local, n):
+    """What a run of game n reads besides its row: the disc image and the seed dir's files."""
     iso = local[f"{n}.iso"]
     seed = local.get(f"{n}.seed")
     files = []
@@ -195,9 +206,16 @@ def p1_key(bkey, g, local, n, opt):
                 st = os.lstat(p)
                 files.append([os.path.relpath(p, seed), st.st_size, st.st_mtime_ns])
     st = os.stat(iso)
+    return [iso, st.st_size, st.st_mtime_ns], seed, files
+
+
+def p1_key(bkey, g, local, n, opt, state_key):
+    """The key of a base phase 1 run: the build, the games.tsv row (press bytes included), the
+    disc image, the seed dir's files, the state it loads ('boot' when none), the run's env (the
+    gate's own PS_ vars too) and its guard."""
     env = {k: v for k, v in os.environ.items() if k.startswith("PS_") or k == "STATS"}
     env.update(run_env(g, "DATA", "DIR", "gate"))
-    return digest(bkey, g, [iso, st.st_size, st.st_mtime_ns], seed, files, env, opt.cpu_cap, RUN_TIMEOUT_S)
+    return digest(bkey, g, *game_inputs(local, n), state_key, env, opt.cpu_cap, RUN_TIMEOUT_S)
 
 
 def cache_dir(cache, sha, kind, key):
@@ -247,6 +265,123 @@ def p1_cached(d, run_dir):
         return None
     shutil.copytree(d, run_dir)
     return json.load(open(os.path.join(run_dir, "result.json")))
+
+
+# Save states (tmp/gate/states/): a game whose row names a state frame starts its runs from a
+# state that a FLAT build of the base saved at that presented frame, made once and kept until
+# its key changes. A native build loads a FLAT build's state (state_cross).
+
+def state_format(tree):
+    """The STATE_FORMAT of tree's core/state_file.odin; None when it names none."""
+    text = open(os.path.join(tree, "core", "state_file.odin")).read()
+    m = re.search(r"^STATE_FORMAT :: u32\((\d+)\)", text, re.M)
+    return int(m.group(1)) if m else None
+
+
+def state_limit(g):
+    """The vblank a state must be saved before: the first shot, or for a timing game the vblank
+    its timing runs hold at (pace_from - 1), as PS_STOP_AT stops at that vblank only."""
+    return pace_from(g) - 1 if g["timing"] else g["shots"][0]
+
+
+def state_file(g, n, local, fmt, states):
+    """Game n's state file, its key (the state frame, the press bytes, the disc, the seed dir's
+    files and the format) and its stored meta; the meta is None when the file is missing or
+    was saved under another key."""
+    key = digest(g["state"], g["press"], *game_inputs(local, n), fmt)
+    path = os.path.join(states, f"{n}-{fmt}.state")
+    meta_path = os.path.join(states, f"{n}-{fmt}.json")
+    meta = None
+    if os.path.exists(path) and os.path.exists(meta_path):
+        meta = json.load(open(meta_path))
+        if meta.get("key") != key:
+            meta = None
+    return path, meta_path, key, meta
+
+
+def state_ready(g, n, local, fmt, states):
+    """Game n's state as its runs take it: {'path', 'key', 'frame', 'vblank'}, {'why'} when
+    the one saved is too late to load, or None when there is none for its key yet."""
+    path, _, key, meta = state_file(g, n, local, fmt, states)
+    if meta is None:
+        return None
+    v = meta["vblank"]
+    if v is not None and v >= state_limit(g):
+        return {"why": f"saved at vblank {v}, not before vblank {state_limit(g)}"}
+    return {"path": path, "key": key, "frame": meta["frame"], "vblank": v}
+
+
+def state_cache_key(st):
+    """The part of a base run's cache key that its state sets: from a state_ready result, the
+    state's key and file stamp (a state saved afresh is another), or 'boot' when it has none."""
+    if not st or "path" not in st:
+        return "boot"
+    s = os.stat(st["path"])
+    return f"{st['key']}-{s.st_size}-{s.st_mtime_ns}"
+
+
+def ensure_state(g, n, local, fmt, states, flat, flat_bin, lanes, out):
+    """state_ready, saving the state first (save_state, in one of phase 1's lanes) when there
+    is none for its key. flat is a future of whether the FLAT build of flat_bin passed.
+    Returns state_ready's result, or {'why'} when no state was saved."""
+    st = state_ready(g, n, local, fmt, states)
+    if st is not None:
+        return st
+    if not flat.result():
+        return {"why": "the FLAT build failed"}
+    path, meta_path, key, _ = state_file(g, n, local, fmt, states)
+    lanes.take()
+    try:
+        meta = save_state(g, n, local, flat_bin, path, os.path.join(out, "states", n))
+    finally:
+        lanes.give()
+    if "why" in meta:
+        return meta
+    meta.update(key=key, frame=g["state"])
+    json.dump(meta, open(meta_path + ".tmp", "w"))
+    os.replace(meta_path + ".tmp", meta_path)
+    return state_ready(g, n, local, fmt, states)
+
+
+def save_state(g, n, local, flat_bin, path, run_dir):
+    """Saves game n's state with the FLAT build at the row's state frame, in a run that ends at
+    the first shot's vblank. Returns {'vblank'} (None when the build's save line does not
+    say it), or {'why'} when no state was saved."""
+    os.makedirs(run_dir)
+    data = os.path.join(run_dir, "data")
+    seed = local.get(f"{n}.seed")
+    if seed:
+        shutil.copytree(seed, data, symlinks=True)
+    else:
+        os.makedirs(data)
+    tmp = path + ".tmp"
+    env = dict(os.environ, PS_PRESS=g["press"], PS_DATA=data, PS_HEADLESS="1", SDL_AUDIODRIVER="dummy",
+               PS_FRAMES=str(g["shots"][0]), PS_PACE="0", PS_SCALE="1", PS_STATE=f"{g['state']},-1,{tmp}")
+    argv = ["timeout", "-k", "15", str(STATE_TIMEOUT_S), "taskset", "-c", SLOT, "systemd-run", "--user",
+            "--scope", "-q", "-p", "MemoryMax=8G", "nice", "-n", "19", flat_bin, local[f"{n}.iso"]]
+    t0 = time.monotonic()
+    logpath = os.path.join(run_dir, "n.log")
+    with open(logpath, "w") as logf:
+        rc = subprocess.run(argv, cwd=run_dir, env=env, stdout=logf, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL).returncode
+    shutil.rmtree(data)
+    m = re.search(r"^state: saved .* at frame \d+(?: \(vblank (\d+)\))?", open(logpath, errors="replace").read(), re.M)
+    if rc != 0 or not m or not os.path.exists(tmp):
+        why = f"the FLAT save run exited {rc}" + ("" if m else f", no save by vblank {g['shots'][0]}")
+        say(f"state {n}: {why} (see {logpath})")
+        return {"why": f"{why}, see {logpath}"}
+    os.replace(tmp, path)
+    v = int(m.group(1)) if m.group(1) else None
+    say(f"state {n}: saved at frame {g['state']} (vblank {v}) in {time.monotonic() - t0:.0f}s, {os.path.getsize(path) >> 20} MiB")
+    return {"vblank": v}
+
+
+def load_outcome(text):
+    """'loaded' when a run's log says its state loaded, else why it did not."""
+    if re.search(r"^state: loaded ", text, re.M):
+        return "loaded"
+    m = re.search(r"^state: (?:.* not loaded: |cannot read .*: )(.*)$", text, re.M)
+    return m.group(1) if m else "no state line in the log"
 
 
 def done(value):
@@ -385,21 +520,26 @@ class Lanes:
             self.cv.notify_all()
 
 
-def gate_task(lanes, *args):
+def gate_task(lanes, state_f, *args):
+    """run_game in one of phase 1's lanes, from the state state_f gives (ensure_state; None,
+    or a result with no path, boots)."""
+    state = state_f.result().get("path") if state_f else None
     lanes.take()
     try:
-        return run_game(*args)
+        return run_game(*args, state=state)
     finally:
         lanes.give()
 
 
-def boot_task(lanes, g, binary, iso, seed, run_dir, opt, stop_at, hold_s):
-    """A timing run's boot in phase 1's pool: started with PS_STOP_AT, it holds there, its
-    lane freed and its RSS counted held. Returns the run and whether it held."""
+def boot_task(lanes, state_f, g, binary, iso, seed, run_dir, opt, stop_at, hold_s):
+    """A timing run's boot in phase 1's pool, from the state state_f gives as gate_task does:
+    started with PS_STOP_AT, it holds there, its lane freed and its RSS counted held. Returns
+    the run and whether it held."""
+    state = state_f.result().get("path") if state_f else None
     lanes.take()
     held, mib = False, 0
     try:
-        run = start_run(g, binary, iso, seed, run_dir, "time", opt, stop_at, hold_s)
+        run = start_run(g, binary, iso, seed, run_dir, "time", opt, stop_at, hold_s, state)
         held = wait_stopped(run)
         mib = rss_mib(run["pid"]) if held else 0
         return run, held
@@ -427,15 +567,41 @@ def kill_held(booted):
         shutil.rmtree(run["data"], ignore_errors=True)
 
 
-def time_game(g, bins, local, n, out, opt, booted):
-    """The timing runs of game g in time_order, each timed alone. A run phase 1 booted and held
-    goes on from its stop (SIGCONT); one it booted that went on through its stop (beside other
-    runs) is run again alone, and so is every run of a game phase 1 did not boot (booted holds
-    none of its runs)."""
+def time_game(g, bins, local, n, out, opt, booted, state):
+    """The timing runs of game g in time_order, each timed alone, from the state file state
+    (None boots). A run phase 1 booted and held goes on from its stop (SIGCONT); one it booted
+    that went on through its stop (beside other runs) is run again alone, and so is every run
+    of a game phase 1 did not boot (booted holds none of its runs). When a held run did not
+    load the state, every run of the game boots alone. Returns the runs per side and why the
+    game booted (None when it loaded the state, or had none)."""
+    mine = {k: f for k, f in booted.items() if k[0] == n}
+    try:
+        if state:
+            for (_, side, _), f in mine.items():
+                run = f.result()[0]
+                o = load_outcome(open(os.path.join(run["dir"], "n.log"), errors="replace").read())
+                if o != "loaded":
+                    raise Refused(f"{side} refused the state ({o})")
+        return time_runs(g, bins, local, n, out, opt, mine, state), None
+    except Refused as e:
+        why = str(e)
+    say(f"timing {n}: every run boots alone, {why}")
+    kill_held(mine)
+    for side in ("base", "branch"):
+        for d in glob.glob(os.path.join(out, "p2", f"{n}-{side}*")):
+            os.rename(d, d + "-refused")
+    return time_runs(g, bins, local, n, out, opt, {}, None), why
+
+
+class Refused(Exception):
+    """A timing run that did not load its state; the message says which side and why."""
+
+
+def time_runs(g, bins, local, n, out, opt, booted, state):
+    """time_game's runs; raises Refused when one did not load the state."""
     stop_at = pace_from(g) - 1
     out_c = {"base": [], "branch": []}
     for side, r in time_order(opt):
-        iso, seed = local[f"{n}.iso"], local.get(f"{n}.seed")
         f = booted.get((n, side, r))
         first = None
         if f:
@@ -448,12 +614,21 @@ def time_game(g, bins, local, n, out, opt, booted):
                 say(f"timing {n}-{side}{r}: ran through vblank {stop_at} unheld, run again alone")
                 first = None
         if first is None:
-            first = run_game(g, bins[side], iso, seed, os.path.join(out, "p2", f"{n}-{side}{r}-alone"), "time", opt)["cpu"]
-        out_c[side].append(time_run(g, bins[side], local, n, side, r, out, opt, first))
+            first = time_alone(g, bins[side], local, n, side, os.path.join(out, "p2", f"{n}-{side}{r}-alone"), opt, state)
+        out_c[side].append(time_run(g, bins[side], local, n, side, r, out, opt, first, state))
     return out_c
 
 
-def time_run(g, binary, local, n, side, r, out, opt, first):
+def time_alone(g, binary, local, n, side, run_dir, opt, state):
+    """One timing run of game g booted alone, its CPU window; raises Refused when it did not
+    load its state."""
+    res = run_game(g, binary, local[f"{n}.iso"], local.get(f"{n}.seed"), run_dir, "time", opt, state)
+    if state and res["state"] != "loaded":
+        raise Refused(f"{side} refused the state ({res['state']})")
+    return res["cpu"]
+
+
+def time_run(g, binary, local, n, side, r, out, opt, first, state):
     """One timing run, first its held boot's CPU window; a run whose window saw other processes
     busy past the caps is run again (one fresh boot at a time), up to --noise-retries times, and
     the last one is kept (marked noisy) when none was quiet."""
@@ -461,7 +636,7 @@ def time_run(g, binary, local, n, side, r, out, opt, first):
     for k in range(opt.noise_retries + 1):
         if k:
             d = os.path.join(out, "p2", f"{n}-{side}{r}-retry{k}")
-            c = run_game(g, binary, local[f"{n}.iso"], local.get(f"{n}.seed"), d, "time", opt)["cpu"]
+            c = time_alone(g, binary, local, n, side, d, opt, state)
         if not c.get("frames"):
             say(f"timing {n}-{side}{r}: no window")
             return c
@@ -490,15 +665,16 @@ def run_env(g, data, run_dir, mode):
     return env
 
 
-def run_game(g, binary, iso, seed, run_dir, mode, opt):
+def run_game(g, binary, iso, seed, run_dir, mode, opt, state=None):
     """One run of game g; mode 'gate' (stats on, hash-frame hashes) or 'time' (PS_STATS=0, CPU window)."""
-    return finish_run(start_run(g, binary, iso, seed, run_dir, mode, opt))
+    return finish_run(start_run(g, binary, iso, seed, run_dir, mode, opt, state=state))
 
 
-def start_run(g, binary, iso, seed, run_dir, mode, opt, stop_at=0, hold_s=0):
+def start_run(g, binary, iso, seed, run_dir, mode, opt, stop_at=0, hold_s=0, state=None):
     """Starts one run of game g (see run_game) with its guard. With stop_at the run stops itself
     at that vblank (PS_STOP_AT, state T) until a SIGCONT, and its timeout and guard leave up to
-    hold_s seconds of that out."""
+    hold_s seconds of that out. With state (a state file's path) it loads that state at its
+    first presented frame (PS_STATE=-1,1,<state>) and goes on from there."""
     os.makedirs(run_dir)
     data = os.path.join(run_dir, "data")
     if seed:
@@ -513,6 +689,9 @@ def start_run(g, binary, iso, seed, run_dir, mode, opt, stop_at=0, hold_s=0):
         os.makedirs(os.path.join(run_dir, "dump"))
     if stop_at > 0:
         env["PS_STOP_AT"] = str(stop_at)
+    env.pop("PS_STATE", None)
+    if state:
+        env["PS_STATE"] = f"-1,1,{state}"
     argv = ["timeout", "-k", "15", str(RUN_TIMEOUT_S + hold_s), "taskset", "-c", SLOT, "systemd-run", "--user",
             "--scope", "-q", "-p", "MemoryMax=8G", "nice", "-n", "19", binary, iso]
     t0 = time.time()
@@ -524,7 +703,8 @@ def start_run(g, binary, iso, seed, run_dir, mode, opt, stop_at=0, hold_s=0):
         guard = subprocess.Popen([sys.executable, "-I", os.path.join(TOOL, "guard.py"), str(pid),
                                   os.path.join(run_dir, "guard.log"), g["gpu_cap"], str(opt.cpu_cap), "15",
                                   str(RUN_TIMEOUT_S), str(hold_s)], stdin=subprocess.DEVNULL)
-    return {"g": g, "mode": mode, "dir": run_dir, "data": data, "p": p, "pid": pid, "guard": guard, "t0": t0}
+    return {"g": g, "mode": mode, "dir": run_dir, "data": data, "p": p, "pid": pid, "guard": guard, "t0": t0,
+            "state": state}
 
 
 def proc_state(pid):
@@ -573,6 +753,7 @@ def finish_run(run):
     res.update(rc=rc, guard=guard_rc, wall_s=time.time() - t0, cpu=cpu)
     text = open(os.path.join(run_dir, "n.log"), errors="replace").read()
     res["fatal"] = len(re.findall(r"^.*(?:fatal|unmapped).*$", text, re.M))
+    res["state"] = load_outcome(text) if run["state"] else None
     res["shots"] = sorted(int(os.path.basename(s)[5:-4]) for s in glob.glob(os.path.join(run_dir, "shot_*.ppm")))
     hashes = os.path.join(run_dir, "dump", "hashes.tsv")
     res["hashes"] = open(hashes).read() if os.path.exists(hashes) else None
@@ -587,7 +768,8 @@ def finish_run(run):
     for p in glob.glob(os.path.join(run_dir, "dump", "*")):
         if not p.endswith("hashes.tsv"):
             os.remove(p) if os.path.isfile(p) else shutil.rmtree(p)
-    say(f"run {res['run']}: rc {rc} guard {guard_rc} shots {len(res['shots'])} fatal {res['fatal']} in {res['wall_s']:.0f}s")
+    say(f"run {res['run']}: rc {rc} guard {guard_rc} shots {len(res['shots'])} fatal {res['fatal']} in {res['wall_s']:.0f}s"
+        + (f", state {res['state']}" if res["state"] else ""))
     return res
 
 
@@ -799,6 +981,9 @@ def main():
     ap.add_argument("--cache", action=argparse.BooleanOptionalAction, default=True,
                     help="reuse the base binary and base phase 1 results of tmp/gate/cache (--no-cache runs them"
                          " afresh, and stores the new ones)")
+    ap.add_argument("--states", action=argparse.BooleanOptionalAction, default=True,
+                    help="start each game whose row names a state frame from its save state (--no-states boots"
+                         " every game)")
     ap.add_argument("--time-rows", metavar="FILE",
                     help="--time reads its games' rows from FILE (games.tsv's format; a press file name may be"
                          " an absolute path) in place of games.tsv, each game named as in local.tsv")
@@ -814,6 +999,9 @@ def main():
             sys.exit(f"gate: --time: no game {name} in {opt.time_rows or 'games.tsv'}")
         if not time_games[name]["timing"]:
             sys.exit(f"gate: --time: {name} is not marked timing")
+        # One state file per game: its two rows must save the same state.
+        if name in names and any(games[name][k] != time_games[name][k] for k in ("state", "press", "shots")):
+            sys.exit(f"gate: --time-rows: {name}'s state, press or shots differ from games.tsv's")
     repo = os.path.dirname(os.path.abspath(git("rev-parse", "--git-common-dir", cwd=TOOL)))
     local = read_local(repo)
     for name in names + timed:
@@ -837,14 +1025,29 @@ def main():
             trees[side] = os.path.join(out, f"src-{side}")
             git("worktree", "add", "--detach", "--quiet", trees[side], shas[side], cwd=repo)
         bins, built = {}, {}
-        # Both builds at once in the slot (a cached base takes no build).
-        with ThreadPoolExecutor(2) as build_pool:
+        # The games that start from a state, each with the row its state is saved by.
+        fmt = state_format(trees["base"])
+        state_rows = {} if not opt.states or fmt is None else {
+            n: (time_games[n] if n in timed else games[n]) for n in dict.fromkeys(names + timed)
+            if (time_games[n] if n in timed else games[n])["state"] is not None}
+        states = os.path.join(repo, "tmp", "gate", "states")
+        os.makedirs(states, exist_ok=True)
+        flat_bin = os.path.join(out, "flat", "play")
+        need_flat = any(state_ready(g, n, local, fmt, states) is None for n, g in state_rows.items())
+        # The builds at once in the slot (a cached base takes no build; the FLAT build of the
+        # base only when a state is to be saved).
+        with ThreadPoolExecutor(3) as build_pool:
             for side in ("base", "branch"):
                 os.makedirs(os.path.join(out, side))
                 bins[side] = os.path.join(out, side, "play")
                 args = (trees[side], bins[side], os.path.join(out, side, "build.log"), shas[side], local)
                 built[side] = (build_pool.submit(build_base, *args, cache, opt) if side == "base"
                                else build_pool.submit(build, *args))
+            flat = done(False)
+            if need_flat:
+                os.makedirs(os.path.dirname(flat_bin))
+                flat = build_pool.submit(build, trees["base"], flat_bin, os.path.join(out, "flat", "build.log"),
+                                         shas["base"], local, ("-define:PS_FLAT=true",))
         for side in ("base", "branch"):
             if not built[side].result():
                 say(f"GATE FAIL: the {side} build failed (see {out}/{side}/build.log)")
@@ -852,7 +1055,6 @@ def main():
                 return 1
         t_build = time.monotonic() - t_start
         bkey = build_key(shas["base"])
-        keys = {n: p1_key(bkey, games[n], local, n, opt) for n in names}
         files = changed_files(trees["branch"], shas["base"])
         # The width is the slot's cpus, 2 per run, less the test jobs while the side checks
         # run; RAM bounds it as Lanes counts. Say what set it.
@@ -877,37 +1079,62 @@ def main():
         hold_s = RUN_TIMEOUT_S * (2 * len(names) + len(boots) * (opt.noise_retries + 2))
         # Longest first; phase 1 runs and boots go unpaced, so the vblanks to the run's end or
         # stop stand in for its length.
-        tasks = [(games[n]["frames"], n, side, 0) for n in names for side in ("base", "branch")]
-        tasks += [(pace_from(time_games[n]) - 1, n, side, r) for n, side, r in boots]
+        # A state there now starts its runs from its vblank; one still to save counts as a boot.
+        ready = {n: state_ready(g, n, local, fmt, states) for n, g in state_rows.items()}
+        start = {n: (st or {}).get("vblank") or 0 for n, st in ready.items()}
+        tasks = [(games[n]["frames"] - start.get(n, 0), n, side, 0) for n in names for side in ("base", "branch")]
+        tasks += [(pace_from(time_games[n]) - 1 - start.get(n, 0), n, side, r) for n, side, r in boots]
         tasks.sort(key=lambda t: -t[0])
         lanes = Lanes(width, budget, opt.run_mib)
-        runs = {}
-        with ThreadPoolExecutor(1) as side_pool, ThreadPoolExecutor(max(full, width)) as pool:
+        runs, dirs, hits = {}, {}, set()
+
+        def submit_p1(n, side, state_f, skey, suffix=""):
+            """A phase 1 run of game n, or the base's cached result for the state key skey ('boot'
+            when it boots; None when its state is still to be saved, which no cache entry has)."""
+            d = dirs[(n, side)] = os.path.join(out, "p1", f"{n}-{side}{suffix}")
+            if side == "base" and opt.cache and skey:
+                key = p1_key(bkey, games[n], local, n, opt, skey)
+                hit = p1_cached(cache_dir(cache, shas["base"], "p1", key), d)
+                if hit:
+                    say(f"base p1 cached: {n} {key}")
+                    hits.add(n)
+                    return done(hit)
+            if side == "base":
+                hits.discard(n)
+            return pool.submit(gate_task, lanes, state_f, games[n], bins[side], local[f"{n}.iso"],
+                               local.get(f"{n}.seed"), d, "gate", opt)
+
+        with ThreadPoolExecutor(1) as side_pool, ThreadPoolExecutor(max(1, len(state_rows))) as state_pool, \
+                ThreadPoolExecutor(max(full, width, len(tasks))) as pool:
             side_f = side_pool.submit(side_checks, trees["branch"], shas["base"], out, opt, local, files)
             side_f.add_done_callback(lambda _: lanes.widen(min(full, by_ram)))
-            hits = set()
+            state_fs = {n: state_pool.submit(ensure_state, g, n, local, fmt, states, flat, flat_bin, lanes, out)
+                        for n, g in state_rows.items()}
             for length, n, side, r in tasks:
                 if r:
                     g = time_games[n]
-                    booted[(n, side, r)] = pool.submit(boot_task, lanes, g, bins[side], local[f"{n}.iso"],
-                                                       local.get(f"{n}.seed"), os.path.join(out, "p2", f"{n}-{side}{r}"),
-                                                       opt, length, hold_s)
+                    booted[(n, side, r)] = pool.submit(boot_task, lanes, state_fs.get(n), g, bins[side],
+                                                       local[f"{n}.iso"], local.get(f"{n}.seed"),
+                                                       os.path.join(out, "p2", f"{n}-{side}{r}"), opt,
+                                                       pace_from(g) - 1, hold_s)
                     continue
-                d = os.path.join(out, "p1", f"{n}-{side}")
-                hit = None
-                if side == "base" and opt.cache:
-                    hit = p1_cached(cache_dir(cache, shas["base"], "p1", keys[n]), d)
-                if hit:
-                    say(f"base p1 cached: {n} {keys[n]}")
-                    hits.add(n)
-                    runs[(n, side)] = done(hit)
-                else:
-                    runs[(n, side)] = pool.submit(gate_task, lanes, games[n], bins[side], local[f"{n}.iso"],
-                                                  local.get(f"{n}.seed"), d, "gate", opt)
-            results = {}
-            for k, f in runs.items():
-                results[k] = f.result()
-                results[k]["dir"] = os.path.join(out, "p1", f"{k[0]}-{k[1]}")
+                skey = state_cache_key(ready[n]) if ready.get(n) else ("boot" if n not in ready else None)
+                runs[(n, side)] = submit_p1(n, side, state_fs.get(n), skey)
+            results = {k: f.result() for k, f in runs.items()}
+            # A state either side refused: both sides of that game boot, never one side alone.
+            notes, refused = {}, []
+            for n in names:
+                st = state_fs[n].result() if n in state_fs else None
+                notes[n] = state_note(games[n], opt, fmt, st, results[(n, "base")], results[(n, "branch")])
+                if notes[n] and notes[n].startswith("booted: ") and st and "path" in st:
+                    refused.append(n)
+            for n in refused:
+                say(f"phase 1 {n}: {notes[n]}; both sides boot")
+                for side in ("base", "branch"):
+                    runs[(n, side)] = submit_p1(n, side, None, "boot", "-boot")
+            results.update({(n, side): runs[(n, side)].result() for n in refused for side in ("base", "branch")})
+            for k in results:
+                results[k]["dir"] = dirs[k]
             side_rows = side_f.result()
             for f in booted.values():
                 f.result()
@@ -919,24 +1146,31 @@ def main():
             b = results[(n, "base")]
             # Only a clean base run is kept: a failure may be the machine's, not the build's.
             if n not in hits and b["rc"] == 0 and b["guard"] == 0:
+                skey = state_cache_key(state_fs[n].result()) if b["state"] == "loaded" else "boot"
                 shots = glob.glob(os.path.join(b["dir"], "shot_*.ppm"))
-                cache_put(shots, cache_dir(cache, shas["base"], "p1", keys[n]), {k: v for k, v in b.items() if k != "dir"})
+                cache_put(shots, cache_dir(cache, shas["base"], "p1", p1_key(bkey, games[n], local, n, opt, skey)),
+                          {k: v for k, v in b.items() if k != "dir"})
         cache_prune(cache)
         per_game = {n: compare(games[n], results[(n, "base")], results[(n, "branch")]) for n in names}
         p1_ok = all(r[3] for rows in per_game.values() for r in rows) and all(r[2] for r in side_rows)
-        timing = {}
+        timing, tnotes = {}, {}
         t2 = time.monotonic()
         if p1_ok and timed:
             slot_wait(local)
             say(f"phase 2: {len(timed)} games x {opt.repeats} pairs, one window at a time")
             for n in timed:
-                timing[n] = time_game(time_games[n], bins, local, n, out, opt, booted)
+                st = state_fs[n].result() if n in state_fs else {}
+                timing[n], why = time_game(time_games[n], bins, local, n, out, opt, booted, st.get("path"))
+                v = 0 if why or "path" not in st else st["vblank"]
+                tnotes[n] = (f"booted: {why}" if why else None,
+                             f"from vblank {v} unpaced to {pace_from(time_games[n])}, paced to {time_games[n]['shots'][0]}")
         elif timed:
             say("phase 2 skipped: phase 1 did not pass")
         t_p2 = time.monotonic() - t2
         verdict = "PASS" if p1_ok else "FAIL"
         walls = {"build": t_build, "phase 1": t_p1, "phase 2": t_p2, "all": time.monotonic() - t_start}
-        write_result(out, gid, opt, shas, names, per_game, side_rows, timing, verdict, t_start, results, walls)
+        write_result(out, gid, opt, shas, names, per_game, side_rows, timing, verdict, t_start, results, walls,
+                     notes, tnotes)
         return 0 if p1_ok else 1
     finally:
         kill_held(booted)
@@ -971,25 +1205,55 @@ def timing_rows(t):
     return L
 
 
-def write_result(out, gid, opt, shas, names, per_game, side_rows, timing, verdict, t_start, results=None, walls=None):
+def state_note(g, opt, fmt, st, b, r):
+    """How game g's phase 1 runs started, for result.md: None when its row names no state, else
+    'state: ...' when both sides loaded it and 'booted: ...' with the reason when they did not."""
+    if g["state"] is None:
+        return None
+    if not opt.states:
+        return "booted: --no-states"
+    if fmt is None:
+        return "booted: the base's core/state_file.odin names no STATE_FORMAT"
+    if "path" not in st:
+        return f"booted: no state ({st['why']})"
+    why = [f"{side} refused the state ({x['state']})" for side, x in (("base", b), ("branch", r))
+           if x["state"] != "loaded"]
+    if why:
+        return "booted: " + ", ".join(why)
+    return f"state: {os.path.basename(st['path'])}, frame {st['frame']} (vblank {st['vblank']}), loaded by both sides"
+
+
+def timing_notes(tn):
+    """A timing game's rows on how its runs started (time_game's why) and its untimed warmup."""
+    if not tn:
+        return []
+    booted, warmup = tn
+    return ([f"| timing start | {booted} | | |"] if booted else []) + [f"| timing warmup (not timed) | {warmup} | | |"]
+
+
+def write_result(out, gid, opt, shas, names, per_game, side_rows, timing, verdict, t_start, results=None, walls=None,
+                 notes=None, tnotes=None):
+    notes, tnotes = notes or {}, tnotes or {}
     L = [f"# gate {gid}", "", f"base {opt.base} {shas['base'][:7]}, branch {opt.branch} {shas['branch'][:7]}", ""]
     for n in names:
         if n not in per_game:
             continue
         b, r = results[(n, "base")], results[(n, "branch")]
         L += [f"## {n}", "", "| gate | base | branch | verdict |", "|---|---|---|---|"]
+        if notes.get(n):
+            L.append(f"| start | {notes[n]} | | |")
         L += [f"| {g} | {x} | {y} | {'PASS' if ok else 'FAIL'} |" for g, x, y, ok in per_game[n]]
         L += [f"| native blob bytes | {delta(b['blob'], r['blob'])} | | |",
               f"| learned EE bytes | {delta(b['learned'], r['learned'])} | | |",
               f"| RSS hwm MiB | {delta(b['hwm'], r['hwm'])} | | |",
               f"| convert s | {delta(b['convert_s'], r['convert_s'], digits=1)} | | |"]
         if n in timing:
-            L += timing_rows(timing[n])
+            L += timing_notes(tnotes.get(n)) + timing_rows(timing[n])
         L.append("")
     for n in [n for n in timing if n not in per_game]:
         # A --time-rows game that phase 1 did not run.
         L += [f"## {n} (timing only)", "", "| gate | base | branch | verdict |", "|---|---|---|---|"]
-        L += timing_rows(timing[n]) + [""]
+        L += timing_notes(tnotes.get(n)) + timing_rows(timing[n]) + [""]
     if side_rows:
         L += ["## checks", "", "| check | note | verdict |", "|---|---|---|"]
         L += [f"| {c} | {note} | {'PASS' if ok else 'FAIL'} |" for c, note, ok in side_rows]

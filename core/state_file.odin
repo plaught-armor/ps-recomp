@@ -342,7 +342,8 @@ state_save :: proc(path: string) {
 		fmt.eprintfln("state: cannot write %s: %v", path, err)
 		return
 	}
-	fmt.eprintfln("state: saved %s at frame %d, %d KiB in %.2f ms", path, state_frame, len(d) >> 10,
+	// The vblank too: FRAMES and shots count vblanks, PS_STATE presented frames.
+	fmt.eprintfln("state: saved %s at frame %d (vblank %d), %d KiB in %.2f ms", path, state_frame, vblank, len(d) >> 10,
 		time.duration_milliseconds(time.tick_since(t)))
 }
 

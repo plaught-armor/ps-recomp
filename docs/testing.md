@@ -749,7 +749,16 @@ goes to `tmp/gate/<id>/result.md`. The base binary and each base phase 1
 run that exited clean are cached under `tmp/gate/cache/<base sha>/`, keyed by
 everything that sets them (toolchain, build recipe, the game's row, disc,
 seed files and run env); timing never is. `--no-cache` runs them afresh, and
-only the newest 4 base shas are kept. Both builds run at once. The exit code is 0 only when every
+only the newest 4 base shas are kept. Both builds run at once.
+A game whose `state` column names a presented frame starts every run, the
+timing runs too, from a state a FLAT build of the base saved there
+(`tmp/gate/states/<game>-<format>.state`, saved once and again only when
+the state format, the row's state or press, the disc or the seed changes; the
+FLAT build runs only then). A timing run's unpaced span from the state to
+`PS_PACE_FROM` is a warmup row in the result, never timed. When either side
+does not load the state (a refusal, a format the build does not read, no
+state saved before the first shot), both sides of that game boot and the
+result's `start` row says why; `--no-states` boots every game. The exit code is 0 only when every
 phase 1 gate passes. Disc paths and seed data come from
 `tools/gate/local.tsv` (see `local.example.tsv`), which stays
 uncommitted. `--help` lists the options.

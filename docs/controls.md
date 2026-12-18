@@ -50,8 +50,10 @@ On PS1, the left and right mouse buttons are also Cross and Circle.
 
 A slot is `<data dir>/states/<serial>-<slot>.state`. Each save or load
 prints its path and time to stderr. `PS_STATE=-1,<frame>,<file>` loads a
-state file at that frame. A native build prints `state files need the FLAT
-build (S6)`. Netplay turns the keys off.
+state file at that frame. A native build loads a FLAT build's state file
+(its load line says `(a FLAT build's)`) but saves none: F5 prints
+`state: saving needs the FLAT build (S6); F9 loads its files`. Netplay
+turns the keys off.
 
 A key the game's layout already uses for a button (such as P) keeps that
 button instead.
