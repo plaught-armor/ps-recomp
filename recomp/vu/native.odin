@@ -2508,6 +2508,8 @@ Wide_Rw :: struct {
 	write: u32, // 0xff none
 	lanes: u8,
 	i:     bool,
+	// Full mode only (wide2_plan): Q and clip as read and written.
+	q_read, q_write, clip_read, clip_write: bool,
 }
 
 @(private = "file")
@@ -2523,15 +2525,23 @@ wide_write :: proc(rw: ^Wide_Rw, r, lanes: u32) {
 
 // What upper op uw reads and writes, or why a batch cannot run it.
 @(private = "file")
-wide_upper :: proc(uw: u32) -> (rw: Wide_Rw, why: Wide_Refuse) {
+// With full (wide2_plan) the Q forms read Q and CLIP reads fs.xyz and
+// ft.w into clip.
+wide_upper :: proc(uw: u32, full := false) -> (rw: Wide_Rw, why: Wide_Refuse) {
 	rw.write = 0xff
 	dest, ft, fs, fd, bc := (uw >> 21) & 15, (uw >> 16) & 31, (uw >> 11) & 31, (uw >> 6) & 31, uw & 3
 	fn := uw & 63
 	special := fn >= 0x3c
 	key := ((uw >> 4) & 0x7c) | bc if special else fn
-	if (!special && fn >= 0x30) || (special && key >= 0x30) || upper_reads_q(uw) {return rw, .Upper}
+	q := upper_reads_q(uw)
+	if (!special && fn >= 0x30) || (special && key >= 0x30) || (q && !full) {return rw, .Upper}
 	switch {
 	case special && key == 0x2f: return // NOP
+	case full && special && key == 0x1f: // CLIP
+		rw.reads[fs] |= 0xe
+		rw.reads[ft] |= 1
+		rw.clip_read, rw.clip_write = true, true
+		return
 	case special && (key == 0x1f || key == 0x2b): return rw, .Upper // CLIP
 	case special && ((key >= 0x10 && key <= 0x17) || key == 0x1d): // ITOF, FTOI, ABS
 		rw.reads[fs] |= u8(dest)
@@ -2542,6 +2552,7 @@ wide_upper :: proc(uw: u32) -> (rw: Wide_Rw, why: Wide_Refuse) {
 	lanes := u32(0xe) if op else dest
 	rw.reads[fs] |= u8(15 if op else dest)
 	switch {
+	case q: rw.q_read = true
 	case key <= 0x1b: rw.reads[ft] |= u8(8 >> bc) // the bc forms
 	case key == 0x1d || key == 0x1e || key == 0x1f || key == 0x22 || key == 0x23 || key == 0x26 || key == 0x27: rw.i = true // the I forms
 	case: rw.reads[ft] |= u8(15 if op else dest)
@@ -2573,9 +2584,10 @@ Wide_Mem :: struct {
 }
 
 // What lower op lw reads and writes, with its VIs followed in v, or why a
-// batch cannot run it. As micro_lower and lq_sq skip ops.
+// batch cannot run it. As micro_lower and lq_sq skip ops. With full
+// (wide2_plan) also DIV, SQRT, RSQRT, WAITQ, MFIR and the FC ops but FCSET.
 @(private = "file")
-wide_lower :: proc(lw: u32, v: ^Wide_Vi) -> (rw: Wide_Rw, mem: Wide_Mem, why: Wide_Refuse) {
+wide_lower :: proc(lw: u32, v: ^Wide_Vi, full := false) -> (rw: Wide_Rw, mem: Wide_Mem, why: Wide_Refuse) {
 	rw.write = 0xff
 	dest := (lw >> 21) & 15
 	ft, fs, fd := (lw >> 16) & 31, (lw >> 11) & 31, (lw >> 6) & 31
@@ -2592,6 +2604,12 @@ wide_lower :: proc(lw: u32, v: ^Wide_Vi) -> (rw: Wide_Rw, mem: Wide_Mem, why: Wi
 		return .None
 	}
 	switch lw >> 25 {
+	case 0x10, 0x12, 0x13, 0x1c: // FCEQ, FCAND, FCOR, FCGET
+		if !full {return rw, {}, .Lower}
+		rw.clip_read = true
+		r := it if lw >> 25 == 0x1c else 1
+		if r != 0 {why = vi_write(v, r, {WIDE_UNKNOWN, 0})}
+		return
 	case 0x00: // LQ
 		if ft == 0 || dest == 0 {return}
 		mem = access(v, .Load, is, imm11, dest)
@@ -2631,6 +2649,19 @@ wide_lower :: proc(lw: u32, v: ^Wide_Vi) -> (rw: Wide_Rw, mem: Wide_Mem, why: Wi
 				why = vi_write(v, fd, s)
 			case: why = .Lower
 			}
+			return
+		}
+		switch {
+		case full && key >= 0x38 && key <= 0x3a: // DIV, SQRT, RSQRT
+			fsf, ftf := (lw >> 21) & 3, (lw >> 23) & 3
+			if key != 0x39 {rw.reads[fs] |= u8(8 >> fsf)}
+			rw.reads[ft] |= u8(8 >> ftf)
+			rw.q_write = true
+			return
+		case full && key == 0x3b: return // WAITQ
+		case full && key == 0x3d: // MFIR
+			wide_vi_read(v, is)
+			if ft != 0 {wide_write(&rw, ft, dest)}
 			return
 		}
 		switch key {
