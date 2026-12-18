@@ -345,6 +345,30 @@ def vucap_promote():
             say(f"vucap: kept {rel} ({size} bytes)")
 
 
+def pre_convert(rows, binaries, local, out, width, opt):
+    """Converts each game of rows (name -> games.tsv row) once per binary that has no stored blob
+    for it, width at a time, with a one-vblank run: play converts before its first vblank, and
+    finish_run stores the blob (conv_put). Phase 1 runs and timing boots, which start together,
+    then all copy it in, where each would convert it again."""
+    jobs = [(n, g, side, b) for n, g in rows.items() for side, b in binaries.items()
+            if CONV.get(b) and not os.path.isdir(conv_dir(b, n, local[f"{n}.iso"], local.get(f"{n}.seed")))]
+    if not jobs:
+        return
+    t0 = time.monotonic()
+
+    def one(job):
+        n, g, side, b = job
+        d = os.path.join(out, "conv-runs", f"{n}-{side}")
+        res = run_game(dict(g, frames=1, shots=[1]), b, local[f"{n}.iso"], local.get(f"{n}.seed"), d, "conv", opt)
+        shutil.rmtree(d, ignore_errors=True)
+        return res["rc"]
+
+    with ThreadPoolExecutor(width) as pool:
+        bad = [f"{j[0]}-{j[2]}" for j, rc in zip(jobs, pool.map(one, jobs)) if rc != 0]
+    say(f"convert: {len(jobs)} game builds in {time.monotonic() - t0:.0f}s"
+        + (f"; failed {' '.join(bad)} (their runs convert alone)" if bad else ""))
+
+
 def build_base(tree, out_bin, logpath, sha, local, odin, cache, opt):
     """build(), or the cached binary of the same key."""
     key = build_key(sha, odin)
@@ -1198,6 +1222,8 @@ def main():
             say(f"phase 2: {', '.join(sorted(no_hold))} has no PS_STOP_AT, runs boot one at a time")
         boots = [] if no_hold else [(n, side, r) for n in timed if pace_from(time_games[n]) > 1
                                      for side, r in time_order(opt)]
+        pre_convert({n: games.get(n) or time_games[n] for n in dict.fromkeys(names + timed)},
+                    bins, local, out, width, opt)
         say(f"phase 1: {2 * len(names)} runs and {len(boots)} timing boots, {width} at once, {min(full, by_ram)} after the"
             f" side checks (set by {limit}: cpus {by_cpu}, RAM {by_ram}); {len(files)} files changed")
         t1 = time.monotonic()
