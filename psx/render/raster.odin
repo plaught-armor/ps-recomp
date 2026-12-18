@@ -681,12 +681,12 @@ clut_keep :: proc(dx, dy, w, h: i32) -> bool {
 	for list in lists {
 		for &d in list {
 			m := &d.m
-			if !m.textured || d.env.st.tp >= 2 || m.clut_keep != 0 {
+			if !m.textured || d.env.st.tp >= 2 || m.clut != raw_data(vram[vram_row(m.clut_y):]) {
 				continue
 			}
 			for y, i in rows[:n] {
 				if m.clut_y & (VRAM_H - 1) == y {
-					m.clut_keep = u8(at + i + 1)
+					m.clut = raw_data(raster.keeps[at + i][:])
 					break
 				}
 			}

@@ -547,12 +547,12 @@ Prim_Mode :: struct {
 	// decal lying on another.
 	world:      bool,
 	decal:      bool,
-	// A copy of its CLUT's row to read in place of VRAM's (index + 1 in
-	// raster.keeps; 0 none): kept when a move rewrote the row while the draw
-	// was queued (clut_keep).
-	clut_keep:  u8,
 	clut_x:     i32,
 	clut_y:     i32,
+	// The CLUT's row: VRAM's row clut_y, or a copy of it in raster.keeps,
+	// kept when a move rewrote the row while the draw was queued
+	// (clut_keep).
+	clut:       [^]u16,
 }
 
 vram_at :: #force_inline proc(x, y: i32) -> ^u16 #no_bounds_check {
@@ -607,7 +607,7 @@ texel_map :: #force_inline proc(st: ^Draw_State, m: ^Prim_Mode) -> Texel_Map {
 		tex_x = st.tex_x,
 		tex_y = st.tex_y,
 		tp = st.tp,
-		clut = m.clut_keep > 0 ? raw_data(raster.keeps[m.clut_keep - 1][:]) : raw_data(vram[vram_row(m.clut_y):]),
+		clut = m.clut,
 		clut_x = m.clut_x,
 		src = m.from_wide ? raw_data(wide.t.pix) : raw_data(vram[:]),
 	}
@@ -2334,6 +2334,7 @@ read_vertex :: proc(words: []u32, i: ^int, color: u32, textured: bool, m: ^Prim_
 			hi := uv >> 16
 			m.clut_x = i32(hi & 0x3f) * 16
 			m.clut_y = i32((hi >> 6) & 0x1ff)
+			m.clut = raw_data(vram[vram_row(m.clut_y):])
 		}
 	}
 	return v
@@ -2616,6 +2617,7 @@ exec_rect :: proc(words: []u32) {
 		v = i32((uv >> 8) & 0xff)
 		m.clut_x = i32((uv >> 16) & 0x3f) * 16
 		m.clut_y = i32((uv >> 22) & 0x1ff)
+		m.clut = raw_data(vram[vram_row(m.clut_y):])
 		if m.raw {
 			r, g, b = 0x80, 0x80, 0x80
 		}
