@@ -103,6 +103,8 @@ VU_NORM :: 448
 VU_23, VU_ONE, VU_MASK29, VU_ABS64, VU_TINY64 :: 464, 480, 496, 512, 528
 @(private = "file")
 VU_ITOF_BIAS, VU_ITOF_EDGE :: 544, 560 // ITOF's lane range test in a round_zero function
+@(private = "file")
+VU_CUT :: 576 // 0xffffff00: add_cut_rz's mask shifted by the field difference
 
 // The offsets of vi and the other registers from vf in vu.Vu, which
 // ps2/native.odin asserts: they are reached through import vf, which a
@@ -321,6 +323,10 @@ lane_signs :: proc(a: ^native.Asm, dest: u32) -> u32 {
 // The ternlog function of a sign put back: dst & mask | b, mask the sign
 // bits (vec_tern).
 TERN_SIGN_OR :: 0xec
+
+// The ternlog function of a mask that keeps the sign bits: dst & (b | c),
+// c the sign bits (vec_tern).
+TERN_AND_OR :: 0xe0
 
 // The kreg register holding the vu.k field at off with AVX-512, else -1:
 // the AVX-512 forms take it only there.
@@ -1672,30 +1678,16 @@ add_body :: proc(a: ^native.Asm, rz: bool) {
 // product) makes V1's C FMAX (minps): |x| + FMAX rounds to a multiple of
 // 2^104 or saturates, and inf + the cut V1 is inf as before. The cut sum
 // is ps2/vu ps2_add's, as add_body's int cut (tests/vu_native ADD_CUT).
-// With AVX-512 and the largest-finite and sign masks in kregs, 20 ops:
-// the compares write mask registers, the and with a compare and the min
-// take them as zeroing masks, and each sign goes back in by one ternlog.
+// With AVX2, add_cut_mask's 15 ops instead (14 with AVX-512).
 @(private = "file")
 add_cut_rz :: proc(a: ^native.Asm) {
+	if native.vec_has_op3(a, .Subu16) && a.isa >= .AVX2 {
+		add_cut_mask(a)
+		return
+	}
 	// V2 = V0's field, V3 = V1's; V4 = V0's C (V1's field where larger)
 	native.vec_op_field3(a, .Andf, .V2, .V0, .V4, VU_EXP, K)
 	native.vec_op_field3(a, .Andf, .V3, .V1, .V4, VU_EXP, K)
-	if max, sign := evex_kreg(a, VU_MAX), evex_kreg(a, VU_SIGN); max >= 0 && sign >= 0 {
-		native.vec_cmp_k(a, 1, .Gt32, .V3, int(native.Vreg.V2))
-		native.vec_op_kz(a, .And, .V4, .V3, int(native.Vreg.V3), 1)
-		native.vec_cmp_k(a, 2, .Gt32, .V2, int(native.Vreg.V3))
-		native.vec_op_kz(a, .Min32p, .V2, .V2, max, 2)
-		native.vec_op_field3(a, .Andf, .V3, .V0, .V1, VU_ABS, K)
-		native.vec_op(a, .Fadd, .V3, .V4)
-		native.vec_op(a, .Fsub, .V3, .V4)
-		native.vec_tern(a, .V0, .V3, sign, TERN_SIGN_OR)
-		native.vec_op_field3(a, .Andf, .V4, .V1, .V3, VU_ABS, K)
-		native.vec_op(a, .Fadd, .V4, .V2)
-		native.vec_op(a, .Fsub, .V4, .V2)
-		native.vec_tern(a, .V1, .V4, sign, TERN_SIGN_OR)
-		native.vec_op(a, .Fadd, .V0, .V1)
-		return
-	}
 	native.vec_op3(a, .Gt32, .V4, .V3, .V2)
 	native.vec_op(a, .And, .V4, .V3)
 	// V2 = V1's C: V0's field where larger, FMAX at most
@@ -1714,6 +1706,45 @@ add_cut_rz :: proc(a: ^native.Asm) {
 	native.vec_op(a, .Fsub, .V4, .V2)
 	native.vec_op_field(a, .Andf, .V1, .V3, VU_SIGN, K)
 	native.vec_op(a, .Or, .V1, .V4)
+	native.vec_op(a, .Fadd, .V0, .V1)
+}
+
+// add_cut_rz's cut by integer masks, the same sums (tests/vu_native
+// ADD_CUT, and card 239's harness against the blob's old routine on 545M
+// pairs in both MXCSR modes): d = how far x's field is below the other's
+// (0 where not below), from a saturating subtract of the high halfwords,
+// where the fields sit, then >> 23; x keeps its sign and the bits of
+// (0xffffff00 << d) >> 8 (arithmetic): all of them for d 0, the low d
+// mantissa bits gone for d 1-23, none of the magnitude past 23
+// (vpsllvd gives 0 from a count of 32). The adds' cut was that too, the
+// last mantissa bit of the C it added being d bits up. An infinite V0
+// cuts V1 to its sign, which inf + V1 does not see. 16 ops, a ternlog for
+// each sign's or and and with AVX-512 and the sign mask in a kreg, 14 ops.
+// The shift's 0xffffff00 is loaded (VU_CUT), as no kreg is free for it.
+@(private = "file")
+add_cut_mask :: proc(a: ^native.Asm) {
+	// V2 = V0's field, V3 = V1's; V4 = V0's d, V2 = V1's
+	native.vec_op_field3(a, .Andf, .V2, .V0, .V4, VU_EXP, K)
+	native.vec_op_field3(a, .Andf, .V3, .V1, .V4, VU_EXP, K)
+	native.vec_op3(a, .Subu16, .V4, .V3, .V2)
+	native.vec_op(a, .Subu16, .V2, .V3)
+	native.vec_shift32(a, .Shr, .V4, 23)
+	native.vec_shift32(a, .Shr, .V2, 23)
+	// V4, V2 = the masks of V0's and V1's magnitude bits kept
+	native.vec_load(a, .V3, VU_CUT, K)
+	native.vec_shlv32(a, .V4, .V3, .V4)
+	native.vec_shlv32(a, .V2, .V3, .V2)
+	native.vec_shift32(a, .Sar, .V4, 8)
+	native.vec_shift32(a, .Sar, .V2, 8)
+	if sign := evex_kreg(a, VU_SIGN); sign >= 0 {
+		native.vec_tern(a, .V0, .V4, sign, TERN_AND_OR)
+		native.vec_tern(a, .V1, .V2, sign, TERN_AND_OR)
+	} else {
+		native.vec_op_field3(a, .Or, .V4, .V4, .V3, VU_SIGN, K)
+		native.vec_op_field3(a, .Or, .V2, .V2, .V3, VU_SIGN, K)
+		native.vec_op(a, .And, .V0, .V4)
+		native.vec_op(a, .And, .V1, .V2)
+	}
 	native.vec_op(a, .Fadd, .V0, .V1)
 }
 

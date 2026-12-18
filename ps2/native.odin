@@ -235,7 +235,7 @@ exec_op :: proc(pc, w, op: u32) {
 // an unaligned one.
 @(private = "file")
 Vu_K :: struct #align (16) {
-	k: [5 + 16 + 15][4]u32,
+	k: [5 + 16 + 16][4]u32,
 }
 @(private = "file")
 vu_k: Vu_K
@@ -266,6 +266,7 @@ native_imports :: proc(types: ^map[string]typeid = nil) -> map[string]u64 {
 	vu_k.k[33] = {0, 0x38100000, 0, 0x38100000}
 	vu_k.k[34] = {0x81000000, 0x81000000, 0x81000000, 0x81000000}
 	vu_k.k[35] = {0x81ffffff, 0x81ffffff, 0x81ffffff, 0x81ffffff}
+	vu_k.k[36] = {0xffffff00, 0xffffff00, 0xffffff00, 0xffffff00}
 	m["mem.ram"] = p(mem.ram_base)
 	m["mem.code_pages"] = p(&mem.code_pages)
 	m["mem.spr"] = p(mem.spr)

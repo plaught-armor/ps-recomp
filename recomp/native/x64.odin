@@ -1327,6 +1327,7 @@ OPS3 := #partial [Vop]u32 {
 	.Orf    = 0x0f56, // orps
 	.Xorf   = 0x0f57, // xorps
 	.Min32p = 0x0f5d, // minps
+	.Subu16 = 0x0fd9, // psubusw
 }
 @(private = "file")
 OPS3_PS :: bit_set[Vop]{.Fadd, .Fsub, .Fmul, .Fdiv, .Andf, .Orf, .Xorf, .Min32p}
@@ -1340,6 +1341,12 @@ x64_has_op3 :: proc(a: ^Asm, op: Vop) -> bool {
 // dst = x op y in one VEX op (x64_has_op3).
 x64_vec_op3 :: proc(a: ^Asm, op: Vop, dst, x, y: Vreg) {
 	vop(a, 0 if op in OPS3_PS else 1, OPS3[op], u8(dst), u8(y), nds = int(x), force = true)
+}
+
+// vpsllvd dst, x, y: each 32-bit lane of x shifted left by y's (0 where 32
+// or more).
+x64_vec_shlv32 :: proc(a: ^Asm, dst, x, y: Vreg) {
+	vop(a, 1, 0x0f3847, u8(dst), u8(y), nds = int(x), force = true)
 }
 
 // vblendps dst, x, y, lanes: the 4 bits for each 128-bit half.

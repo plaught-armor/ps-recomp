@@ -1461,6 +1461,13 @@ vec_blend32 :: proc(a: ^Asm, dst, x, y: Vreg, lanes: u8) {
 	x64_vec_blend32(a, dst, x, y, lanes)
 }
 
+// dst = each 32-bit lane of x shifted left by y's lane, 0 for a count of 32
+// or more: one VEX vpsllvd, so only on x86-64 with AVX2. dst may be y.
+vec_shlv32 :: proc(a: ^Asm, dst, x, y: Vreg) {
+	assert((a.arch == .X64_SysV || a.arch == .X64_Win) && a.isa >= .AVX2, "native: vec_shlv32 without AVX2")
+	x64_vec_shlv32(a, dst, x, y)
+}
+
 // Whether vec_op3 and vec_op_field3 make op one VEX op: x86-64 with AVX2.
 vec_has_op3 :: proc(a: ^Asm, op: Vop) -> bool {
 	return (a.arch == .X64_SysV || a.arch == .X64_Win) && x64_has_op3(a, op)
