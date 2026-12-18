@@ -75,3 +75,15 @@ Gpu_Census :: struct {
 	fence_ns, read_ns, screen_ns, gst_ns: u64,
 }
 gpu_census: Gpu_Census
+
+// PROBE230 (card 230 census, branch card230p only): totals since the start,
+// the per-frame stats line prints differences. Main: pk_ns, xf_ns, fr. Back
+// thread: the rest (read racily by main; u64 loads do not tear on amd64).
+P230 :: struct {
+	pk_ns, xf_ns, idle_ns, ovf_ns: u64, // pk_ns, xf_ns, idle_ns: TSC ticks
+	pk_n, xf_n: u64, // gst_packed, gst_transfer calls
+	ovf: [8]u64, // upload, clut keep, jobs, verts, states, cluts, screen, other
+	verts, prims, closed, closed_verts, zmis, states, up_words, cluts: u64,
+	fr: [9]u64, // hw_frame: flush scan close acquire record submit present begin total
+}
+p230: P230

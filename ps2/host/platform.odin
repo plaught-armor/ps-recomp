@@ -580,8 +580,33 @@ stats_frame_line :: proc(work: f64, wall, pace: time.Duration) {
 		fmt.eprintf("  gpu %.2f slots %d max %.2f wait fence %.2f read %.2f screen %.2f gst %.2f", gc.gpu_ms - gc0.gpu_ms,
 			gc.slots - gc0.slots, gc.gpu_max, ms(gc.fence_ns, gc0.fence_ns), ms(gc.read_ns, gc0.read_ns),
 			ms(gc.screen_ns, gc0.screen_ns), ms(gc.gst_ns, gc0.gst_ns))
+		when ODIN_ARCH != .wasm32 {p230_line(share)} // PROBE230
 	}
 	fmt.eprintln()
+}
+
+// PROBE230: the card 230 census fields of one stats line, since the last.
+@(private)
+p230_line :: proc(share: f64) {
+	when ODIN_ARCH != .wasm32 {
+		@(static) p0: gs.P230
+		@(static) w0, j0: [gs.Gst_Join]u64
+		@(static) wr0, q0, xb0: u64
+		p, gt := gs.p230, gs.gst_stats
+		defer {p0, w0, j0, wr0, q0, xb0 = p, gt.wait_ns, gt.joins, gt.writes, gt.span_qwords, gt.xfer_bytes}
+		ms :: proc(a, b: u64) -> f64 {return f64(a - b) / 1e6}
+		fmt.eprintf("  p230 vbj %.3f room %.3f rbj %.3f prj %.3f bigj %.3f nrb %d npr %d", ms(gt.wait_ns[.Vblank], w0[.Vblank]),
+			ms(gt.wait_ns[.Room], w0[.Room]), ms(gt.wait_ns[.Readback], w0[.Readback]), ms(gt.wait_ns[.Probe], w0[.Probe]),
+			ms(gt.wait_ns[.Big_Transfer], w0[.Big_Transfer]), gt.joins[.Readback] - j0[.Readback], gt.joins[.Probe] - j0[.Probe])
+		fmt.eprintf("  pk %.3f xf %.3f npk %d nxf %d wr %d pkq %d xfb %d idle %.3f ovfms %.3f ovf", f64(p.pk_ns - p0.pk_ns) * share, f64(p.xf_ns - p0.xf_ns) * share,
+			p.pk_n - p0.pk_n, p.xf_n - p0.xf_n,
+			gt.writes - wr0, gt.span_qwords - q0, gt.xfer_bytes - xb0, f64(p.idle_ns - p0.idle_ns) * share, ms(p.ovf_ns, p0.ovf_ns))
+		for k in 0 ..< len(p.ovf) {fmt.eprintf(" %d", p.ovf[k] - p0.ovf[k])}
+		fmt.eprintf("  verts %d prims %d closed %d cverts %d zmis %d states %d upw %d  fr", p.verts - p0.verts, p.prims - p0.prims,
+			p.closed - p0.closed, p.closed_verts - p0.closed_verts, p.zmis - p0.zmis, p.states - p0.states, p.up_words - p0.up_words)
+		for k in 0 ..< len(p.fr) {fmt.eprintf(" %.3f", ms(p.fr[k], p0.fr[k]))}
+		fmt.eprintf("  ts %d", time.tick_now()._nsec) // MONOTONIC_RAW, for perf -k monotonic_raw windows
+	}
 }
 
 @(private)

@@ -152,6 +152,8 @@ gst_temp :: proc() {
 }
 
 gst_transfer :: proc(data: []u8) #no_bounds_check {
+	t230 := u64(intrinsics.read_cycle_counter()) // PROBE230: TSC ticks, cheap
+	defer {p230.xf_ns += u64(intrinsics.read_cycle_counter()) - t230; p230.xf_n += 1}
 	gst_stats.xfers += 1
 	gst_stats.xfer_bytes += u64(len(data))
 	n := u64((len(data) + 15) / 16) + 1
@@ -175,6 +177,8 @@ gst_q_reset :: proc() {
 // PACKED qwords for the back thread to decode (gs_packed), in entries of at
 // most GST_SPAN qwords.
 gst_packed :: proc(regs: u64, nreg, reg: u32, data: []u8) #no_bounds_check {
+	t230 := u64(intrinsics.read_cycle_counter()) // PROBE230: TSC ticks, cheap
+	defer {p230.pk_ns += u64(intrinsics.read_cycle_counter()) - t230; p230.pk_n += 1}
 	reg, data := reg, data
 	for len(data) >= 16 {
 		n := min(len(data) / 16, GST_SPAN)
@@ -218,11 +222,29 @@ gst_room :: proc(n: u64) {
 }
 
 // Wait for the back end to finish everything pushed so far.
-gst_join :: proc(why: Gst_Join) {
+gst_join :: proc(why: Gst_Join, loc := #caller_location) {
 	gst_stats.joins[why] += 1
 	if !gst_on {return}
 	if gst.ph != gst.pub {gst_flush()}
 	gst_wait(gst.ph, why)
+	if why == .Readback || why == .Probe {p230_loc(loc)} // PROBE230
+}
+
+// PROBE230: the callers of Readback and Probe joins, printed at quit.
+P230_LOCS :: 32
+p230_locs: [P230_LOCS]struct {
+	loc: runtime.Source_Code_Location,
+	n:   u64,
+}
+
+p230_loc :: proc(loc: runtime.Source_Code_Location) {
+	for &e in p230_locs {
+		if e.n == 0 {e.loc = loc}
+		if e.loc == loc {
+			e.n += 1
+			return
+		}
+	}
 }
 
 // Wait until the back thread's tail reaches t.
@@ -272,7 +294,9 @@ gst_run :: proc() {
 		if t == h {
 			w := intrinsics.atomic_load(&gst.wake)
 			intrinsics.atomic_store(&gst.sleeping, 1) // seq_cst: pairs with gst_flush
+			t230 := u64(intrinsics.read_cycle_counter()) // PROBE230: TSC ticks
 			if intrinsics.atomic_load(&gst.head) == t {sync.futex_wait(&gst.wake, u32(w))}
+			p230.idle_ns += u64(intrinsics.read_cycle_counter()) - t230
 			intrinsics.atomic_store(&gst.sleeping, 0)
 			continue
 		}
@@ -344,4 +368,5 @@ gst_print :: proc() {
 	for j in Gst_Join {
 		fmt.eprintfln("gst: join %v %d waited %d wait_ms %.3f", j, s.joins[j], s.waited[j], f64(s.wait_ns[j]) / 1e6)
 	}
+	for e in p230_locs {if e.n != 0 {fmt.eprintfln("p230: join caller %v:%d %s %d", e.loc.file_path, e.loc.line, e.loc.procedure, e.n)}} // PROBE230
 }

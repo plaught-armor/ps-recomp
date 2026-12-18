@@ -16,6 +16,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "core:simd"
+import "core:time"
 import sdl "vendor:sdl2"
 import vk "vendor:vulkan"
 import "ps:core"
@@ -596,6 +597,7 @@ hw_init :: proc(win: ^sdl.Window, scale: u32) -> bool {
 	}
 
 	hw.shown = GS_SLOTS - 1
+	fmt.eprintfln("p230: sizes vert %d state %d", size_of(Hw_Vert), size_of(Hw_State)) // PROBE230
 	hw_begin_slot()
 	vk.CmdFillBuffer(hw.slots[0].cmd, hw.vram.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE), 0)
 	vk.CmdFillBuffer(hw.slots[0].cmd, hw.clut_cur.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE), 0)
@@ -1028,6 +1030,8 @@ hw_submit :: proc(wait, signal: vk.Semaphore) {
 // the CPU waits only for that slot's older work, not for this submit.
 @(private)
 hw_overflow :: proc() {
+	t230 := time.tick_now() // PROBE230
+	defer p230.ovf_ns += u64(time.tick_since(t230))
 	hw_flush_upload()
 	hw_submit(0, 0) // it ends the pass
 	hw.cur = (hw.cur + 1) % GS_SLOTS
@@ -1073,6 +1077,7 @@ hw_upload :: proc(psm, bp, bw, x0, y0, w, start: u32, px: []u32) {
 	for len(px) > 0 {
 		s := &hw.slots[hw.cur]
 		if s.nup == UP_CAP {
+			p230.ovf[0] += 1 // PROBE230
 			hw_overflow()
 			continue
 		}
@@ -1085,6 +1090,7 @@ hw_upload :: proc(psm, bp, bw, x0, y0, w, start: u32, px: []u32) {
 		n := min(len(px), UP_CAP - s.nup)
 		mem.copy(&([^]u32)(s.up.ptr)[s.nup], raw_data(px), n * 4)
 		s.nup += n
+		p230.up_words += u64(n) // PROBE230
 		u.count += u32(n)
 		start += u32(n)
 		px = px[n:]
@@ -1207,7 +1213,7 @@ hw_clut_pend :: proc(e: u32) -> bool {
 @(private)
 hw_clut_dispatch :: proc(cpsm, cbp, cbw, cou, cov: u32, csm2: bool, n, base: u32, keep: bool) {
 	s := &hw.slots[hw.cur]
-	if (keep && s.ncluts == CLUT_CAP) || s.njobs >= JOB_CAP - 1 {hw_overflow()} // one left for hw_submit
+	if (keep && s.ncluts == CLUT_CAP) || s.njobs >= JOB_CAP - 1 {p230.ovf[s.njobs >= JOB_CAP - 1 ? 2 : 1] += 1; hw_overflow()} // one left for hw_submit; PROBE230
 	hw_clut_job(cpsm, cbp, cbw, cou, cov, csm2, n, base, keep)
 }
 
@@ -2220,6 +2226,7 @@ hw_dec :: proc(t: ^Tex, st: ^Hw_State, tex: [2]u32) -> (off, stride: u32) {
 		}
 		mem.copy(&([^]u32)(s.up.ptr)[s.nup], &set, size_of(set))
 		s.nup += PAGES / 32
+		p230.up_words += PAGES / 32 // PROBE230
 	}
 	if !ok {
 		if hw.dec_top + size * layers > DEC_WORDS {
@@ -2475,6 +2482,7 @@ hw_state :: proc(c: ^Ctx, kind: u64, own: bool) -> u32 {
 	hw.state_idx = u32(s.nstates)
 	([^]Hw_State)(s.states.ptr)[s.nstates] = st
 	s.nstates += 1
+	p230.states += 1 // PROBE230
 	hw.fb_pages, hw.z_pages, hw.zr_pages, hw.tex_meet = fb, z, zr, meet
 	// A decoded texture reads hw.dec, a snapped one hw.snap: neither reads
 	// the pages a later primitive writes.
@@ -2636,6 +2644,7 @@ hw_fill :: proc(c: ^Ctx) -> bool {
 hw_draw :: proc(c: ^Ctx, kind: u64) {
 	s := &hw.slots[hw.cur]
 	if s.nverts + 6 > VERT_CAP || s.nstates == STATE_CAP || s.ncluts == CLUT_CAP {
+		p230.ovf[s.nverts + 6 > VERT_CAP ? 3 : s.nstates == STATE_CAP ? 4 : 5] += 1 // PROBE230
 		hw_overflow()
 		s = &hw.slots[hw.cur]
 	}
@@ -2812,6 +2821,13 @@ hw_draw :: proc(c: ^Ctx, kind: u64) {
 	src, dst := ([^]#simd[4]u32)(lanes), ([^]#simd[4]u32)(&([^]Hw_Vert)(s.verts.ptr)[s.nverts])
 	for i in 0 ..< n * len(Hw_Lanes) {intrinsics.volatile_store(&dst[i], intrinsics.volatile_load(&src[i]))}
 	s.nverts += n
+	p230.verts += u64(n) // PROBE230
+	p230.prims += 1
+	if out[0].st_min.x != -max(f32) || out[0].st_max.x != max(f32) || out[0].st_min.y != -max(f32) || out[0].st_max.y != max(f32) {
+		p230.closed += 1
+		p230.closed_verts += u64(n)
+	}
+	for v in out[:n] {if f32(v.zi) != v.zf {p230.zmis += 1}}
 	hw.clip = {min(hw.clip[0], c.sx0), min(hw.clip[1], c.sy0), max(hw.clip[2], c.sx1), max(hw.clip[3], c.sy1)}
 }
 
@@ -2821,7 +2837,10 @@ hw_draw :: proc(c: ^Ctx, kind: u64) {
 // present it in the window, submit, and move to the other slot.
 @(private)
 hw_frame :: proc(psm, fbp, fbw, dbx, dby: u32, w, h: int) {
+	t230 := time.tick_now() // PROBE230
+	t230_0 := t230
 	hw_flush_upload()
+	p230_mark(&t230, 0)
 	s := &hw.slots[hw.cur]
 	sc := int(hw.scale)
 	s.scan_w, s.scan_h = w * sc, h * sc
@@ -2840,9 +2859,11 @@ hw_frame :: proc(psm, fbp, fbw, dbx, dby: u32, w, h: int) {
 		pc := Scan_PC{hw.vram.addr, s.scan.addr, hw.last.addr, hw.pres.addr, psm, fbp, fbw, dbx, dby, u32(s.scan_w), u32(s.scan_h), hw.scale, blend}
 		hw_dispatch(hw.scan, &pc, (u32(s.scan_w) + 7) / 8, (u32(s.scan_h) + 7) / 8)
 	}
+	p230_mark(&t230, 1)
 	hw_close_pass()
 	hw_barrier(s.cmd)
 	hw.barrier_due = false
+	p230_mark(&t230, 2)
 
 	img: u32
 	acquired := false
@@ -2854,9 +2875,12 @@ hw_frame :: proc(psm, fbp, fbw, dbx, dby: u32, w, h: int) {
 			acquired = r == .SUCCESS || r == .SUBOPTIMAL_KHR
 		}
 	}
+	p230_mark(&t230, 3)
 	if acquired {hw_present_record(s, core.vkc.swap_imgs[img])}
+	p230_mark(&t230, 4)
 	if gts.on {gts.open.kinds += {.Present}}
 	hw_submit(acquired ? s.acquire : 0, acquired ? core.vkc.swap_done[img] : 0)
+	p230_mark(&t230, 5)
 	if acquired {
 		info := vk.PresentInfoKHR {
 			sType              = .PRESENT_INFO_KHR,
@@ -2869,10 +2893,20 @@ hw_frame :: proc(psm, fbp, fbw, dbx, dby: u32, w, h: int) {
 		r := vk.QueuePresentKHR(core.vkc.queue, &info)
 		if r == .ERROR_OUT_OF_DATE_KHR || r == .SUBOPTIMAL_KHR {swap_create()}
 	}
+	p230_mark(&t230, 6)
 	hw.shown = hw.cur
 	hw.cur = (hw.cur + 1) % GS_SLOTS
 	gts.frame += 1
 	hw_begin_slot()
+	p230_mark(&t230, 7)
+	p230.fr[8] += u64(time.tick_diff(t230_0, t230))
+}
+
+// PROBE230: the time since t into part k of hw_frame.
+p230_mark :: #force_inline proc(t: ^time.Tick, k: int) {
+	n := time.tick_now()
+	p230.fr[k] += u64(time.tick_diff(t^, n))
+	t^ = n
 }
 
 @(private)
@@ -2982,7 +3016,7 @@ hw_present_record :: proc(s: ^Slot, dst: vk.Image) {
 hw_screen :: proc() -> (px: []u32, w, h: int) {
 	// An overflow since the frame may have moved recording into the shown
 	// slot, whose fence then waits on work not yet submitted.
-	if hw.shown == hw.cur {hw_overflow()}
+	if hw.shown == hw.cur {p230.ovf[6] += 1; hw_overflow()} // PROBE230
 	s := &hw.slots[hw.shown]
 	gts_wait(&s.fence, &gpu_census.screen_ns)
 	if hw.read.buf == 0 {
