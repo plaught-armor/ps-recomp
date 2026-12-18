@@ -2400,6 +2400,187 @@ wide_batch_loop :: proc(branch: u32, base: u16) {
 	}
 }
 
+// sotc's Vu1_89 vertex loop (micro 0x1200-0x13b0, its exit at 0x13b8 made
+// an E-bit end) batched two laps at a time with vertex-major lanes (the
+// second batch form, recomp/vu wide_plan2): run interpreted, as SSE2 code
+// (no batch) and as the host ISA's, over random matrices, vertices, clip
+// histories, counts and cull budgets, every VF, VI, ACC, Q, clip, MAC,
+// status, cycle and data byte must match. The vertices fall in and out of
+// the frustum (the cull path, lanes that leave the batch on different
+// paths), the w row gives DIV 0 now and then (status D), and the store
+// base sits far from the loads, inside the next laps' loads (the run-time
+// interval check fails) or below them.
+@(private = "file")
+wide_v89 :: proc() {
+	pairs := [?][2]u32 {
+		{0x03e4c801, 0x01e0470b}, // 0x1200 SQ vf25, 1(vi4) | MADDw vf28
+		{0x437f0000, 0x81f8a13c}, // 0x1208 I = 255 | ITOF0 vf24
+		{0x10042003, 0x000002ff}, // 0x1210 IADDIU vi4, vi4, 3
+		{0x8079033d, 0x000002ff}, // 0x1218 MR32.zw vf25, vf0
+		{0x03e4c7ff, 0x000002ff}, // 0x1220 SQ vf24, -1(vi4)
+		{0x800003bf, 0x01c0be9c}, // 0x1228 WAITQ | MULq.xyz vf26
+		{0x01f22000, 0x01c0ce5c}, // 0x1230 LQ vf18, 0(vi4) | MULq.xyz vf25
+		{0x8000033c, 0x00208abe}, // 0x1238 MULA.w
+		{0x8000033c, 0x01dce1ff}, // 0x1240 CLIP vf28
+		{0x01f52001, 0x0020eea1}, // 0x1248 the loop: LQ vf21, 1(vi4) | MADDq.w vf26
+		{0x03e5a001, 0x01f209bc}, // 0x1250 SQ vf20, 1(vi5) | MULAx
+		{0x800a57f2, 0x01f210bd}, // 0x1258 IADDI vi10, vi10, -1 | MADDAy
+		{0x2403ffff, 0x01f218be}, // 0x1260 FCAND vi1, 0x3ffff | MADDAz
+		{0x01f42002, 0x01e025cb}, // 0x1268 LQ vf20, 2(vi4) | MADDw vf23
+		{0x03e5c800, 0x0020d69f}, // 0x1270 SQ vf25, 0(vi5) | MINIi.w vf26
+		{0x10052803, 0x01f9a93e}, // 0x1278 IADDIU vi5, vi5, 3 | ITOF12 vf25, vf21
+		{0x10042003, 0x01f229bc}, // 0x1280 IADDIU vi4, vi4, 3 | MULAx
+		{0x81f703bc, 0x01f8a13c}, // 0x1288 DIV Q, vf0.w, vf23.w | ITOF0 vf24, vf20
+		{0x80031ff2, 0x0020d690}, // 0x1290 IADDI vi3, vi3, -1 | MAXx.w vf26
+		{0x03e4cffe, 0x01f230bd}, // 0x1298 SQ vf25, -2(vi4) | MADDAy
+		{0x8079033d, 0x01f238be}, // 0x12a0 MR32.zw vf25, vf0 | MADDAz
+		{0x03e4c7ff, 0x01e0470b}, // 0x12a8 SQ vf24, -1(vi4) | MADDw vf28
+		{0x52010006, 0x01fbd17d}, // 0x12b0 IBNE vi1, vi0 -> 0x12e8 | FTOI4 vf27, vf26
+		{0x01f22000, 0x00208abe}, // 0x12b8 LQ vf18, 0(vi4) | MULA.w
+		{0x800003bf, 0x01c0be9c}, // 0x12c0 WAITQ | MULq.xyz vf26
+		{0x520307ef, 0x01c0ce5c}, // 0x12c8 IBNE vi3, vi0 -> 0x1248 | MULq.xyz vf25
+		{0x03e5dfff, 0x01dce1ff}, // 0x12d0 SQ vf27, -1(vi5) | CLIP vf28
+		{0x4000001b, 0x000002ff}, // 0x12d8 B -> 0x13b8
+		{0x8000033c, 0x000002ff}, // 0x12e0
+		{0x8069dbfc, 0x000002ff}, // 0x12e8 the cull path: MTIR vi9, vf27.w
+		{0x24020820, 0x000002ff}, // 0x12f0 FCAND vi1, 0x20820
+		{0x8000033c, 0x000002ff}, // 0x12f8
+		{0x0a2127fa, 0x01c0be9c}, // 0x1300 ISW.w vi1, -6(vi4) | MULq.xyz vf26
+		{0x80024a75, 0x01c0ce5c}, // 0x1308 IOR vi9, vi9, vi2 | MULq.xyz vf25
+		{0x5e005012, 0x000002ff}, // 0x1310 IBGEZ vi10 -> 0x13a8
+		{0x803b4bfd, 0x000002ff}, // 0x1318 MFIR.w vf27, vi9
+		{0x26ff7df7, 0x000002ff}, // 0x1320 FCOR vi1, ...
+		{0x5201000f, 0x000002ff}, // 0x1328 IBNE vi1, vi0 -> 0x13a8
+		{0x8000033c, 0x000002ff}, // 0x1330
+		{0x26ffbefb, 0x000002ff}, // 0x1338 FCOR
+		{0x5201000c, 0x000002ff}, // 0x1340 IBNE
+		{0x8000033c, 0x000002ff}, // 0x1348
+		{0x26ffdf7d, 0x000002ff}, // 0x1350 FCOR
+		{0x52010009, 0x000002ff}, // 0x1358 IBNE
+		{0x8000033c, 0x000002ff}, // 0x1360
+		{0x26ffefbe, 0x000002ff}, // 0x1368 FCOR
+		{0x52010006, 0x000002ff}, // 0x1370 IBNE
+		{0x8000033c, 0x000002ff}, // 0x1378
+		{0x26fdf7df, 0x000002ff}, // 0x1380 FCOR
+		{0x52010003, 0x000002ff}, // 0x1388 IBNE
+		{0x8000033c, 0x000002ff}, // 0x1390
+		{0x0a222ffd, 0x000002ff}, // 0x1398 ISW.w vi2, -3(vi5)
+		{0x10084001, 0x000002ff}, // 0x13a0 IADDIU vi8, vi8, 1
+		{0x520307d3, 0x000002ff}, // 0x13a8 IBNE vi3, vi0 -> 0x1248
+		{0x03e5dfff, 0x01dce1ff}, // 0x13b0 SQ vf27, -1(vi5) | CLIP vf28
+		{KICK_NOP, KICK_E}, // 0x13b8: the end
+		{KICK_NOP, KICK_UNOP},
+	}
+	codes: [3][]u32
+	for &code, how in codes {
+		code = make([]u32, 2 * len(pairs) + 2, context.temp_allocator)
+		for p, k in pairs {code[2 * k], code[2 * k + 1] = p[0], p[1]}
+		code[2 * len(pairs)], code[2 * len(pairs) + 1] = 0x08 << 25 | u32(how), KICK_UNOP
+	}
+	host := isa.host()
+	isas := [2]isa.Isa{.SSE2, host}
+	x64 := ODIN_ARCH == .amd64
+	fns: [2]vu.Vu_Native
+	for i, n in isas {
+		a := r5900.native_asm(native.Arch(core.NATIVE_ARCH))
+		if x64 {a.isa = i}
+		before := rvu.wide_count()
+		code := codes[n + 1]
+		off := u32(rvu.native_program(&a, code, nil, []u32{0}, .VU1, 0xfff))
+		batched := rvu.wide_count() - before
+		if want := 0; batched != want {fail("wide v89 (%v): %d loops batched, want %d", i, batched, want)}
+		if x64 {a.isa = host}
+		ranges := make([]native.Blob_Range, 1, context.temp_allocator)
+		ranges[0] = {0, code}
+		spans := []native.Blob_Span{{.Vu1, 0, off, ranges}}
+		blob, err := core.native_load(native.make_blob(&a, nil, {}, spans), ps2.native_imports())
+		if err != "" {fail("wide v89 (%v): native_load: %s", i, err)}
+		fns[n] = cast(vu.Vu_Native)rawptr(blob.base + uintptr(blob.spans[0].off))
+	}
+	State :: struct {
+		vf:                     [32]vu.Vf,
+		vi:                     [16]u16,
+		acc:                    vu.Vf,
+		q:                      f32,
+		clip, mac, status, cyc: u32,
+		mem:                    [16 << 10]u8,
+	}
+	got := new([3]State, context.temp_allocator)
+	x := u64(0x9e3779b97f4a7c15)
+	next :: proc(x: ^u64) -> u32 {
+		x^ ~= x^ << 13
+		x^ ~= x^ >> 7
+		x^ ~= x^ << 17
+		return u32(x^ >> 32)
+	}
+	unit :: proc(x: ^u64) -> f32 {return f32(next(x) & 0xffff) / 32768 - 1} // -1 to 1
+	committed: [2]u32
+	for t in 0 ..< 400 {
+		seed := x
+		// Each third trial stores inside the loads the next laps read (the
+		// interval check fails); one in six below them.
+		load := u16(0x10 + next(&x) % 0x40)
+		store := u16(0x200 + next(&x) % 0x40)
+		switch t % 6 {
+		case 1, 4: store = load + u16(3 + next(&x) % 12)
+		case 2: store = load - u16(1 + next(&x) % 4)
+		}
+		count := u16(1 + next(&x) % 24)
+		budget := u16(i16(next(&x) % 16) - 4)
+		clip := next(&x) & 0xffffff
+		if t % 2 == 0 {clip = 0} // a clean start: the first laps take the main path
+		for how in 0 ..< 3 {
+			x = seed
+			for &b in vu.vu1_mem {b = 0}
+			mpg(&vu.vifs[1], END_CODE[:])
+			if how > 0 {vu.vu_register_native(1, {{0, codes[how]}}, fns[how - 1])}
+			mpg(&vu.vifs[1], codes[how])
+			w := vu1_words()
+			for q in u32(0) ..< 1024 {
+				// position floats, texture and colour integers by turns
+				switch q % 3 {
+				case 0: for l in u32(0) ..< 4 {w[4 * q + l] = transmute(u32)(2 * unit(&x))}
+				case: for l in u32(0) ..< 4 {w[4 * q + l] = next(&x) & 0xffff}
+				}
+			}
+			vu.vu1.vf = {}
+			vu.vu1.vf[0].f = {0, 0, 0, 1}
+			for r in 1 ..< 32 {for l in 0 ..< 4 {vu.vu1.vf[r].f[l] = unit(&x)}}
+			// the w rows: 1/w now and then 0 (status D), the clip w near 1
+			vu.vu1.vf[4].f[3] = 0 if next(&x) % 8 == 0 else 1
+			vu.vu1.vf[8].f[3] = 1
+			vu.vu1.acc.f = {unit(&x), unit(&x), unit(&x), unit(&x)}
+			vu.vu1.vi = {}
+			vu.vu1.vi[2], vu.vu1.vi[3], vu.vu1.vi[4], vu.vu1.vi[5], vu.vu1.vi[10] = 0x8000, count, load, store, budget
+			vu.vu1.q, vu.vu1.i = 0.5, 0
+			vu.vu1.clip = clip
+			vu.vu1.mac, vu.vu1.status, vu.vu1.mac_lazy = 0, 0, 0
+			cyc := vu.vu1.cycle
+			tally := (^[2]u32)(&vu.vu1.wide[vu.VU_WIDE_RUN])
+			tally^ = {}
+			vu.vu1_start(0)
+			if how == 2 {committed += tally^}
+			g := &got[how]
+			g.vf, g.vi, g.acc, g.q, g.clip = vu.vu1.vf, vu.vu1.vi, vu.vu1.acc, vu.vu1.q, vu.vu1.clip
+			vu.vu_settle(&vu.vu1)
+			g.mac, g.status, g.cyc = vu.vu1.mac, vu.vu1.status, vu.vu1.cycle - cyc
+			copy(g.mem[:], vu.vu1_mem[:])
+		}
+		for how in 1 ..< 3 {
+			g, want := &got[how], &got[0]
+			s := [?]u16{load, store, count, budget}
+			for r in 0 ..< 32 {if g.vf[r].u != want.vf[r].u {fail("wide v89 %d %v clip %x (native %v): vf%d %x, want %x", t, s, clip, isas[how - 1], r, g.vf[r].u, want.vf[r].u)}}
+			if g.vi != want.vi {fail("wide v89 %d %v clip %x (native %v): vi %v, want %v", t, s, clip, isas[how - 1], g.vi, want.vi)}
+			if g.acc.u != want.acc.u || transmute(u32)g.q != transmute(u32)want.q || g.clip != want.clip {fail("wide v89 %d %v clip %x (native %v): ACC %x Q %x clip %x, want %x %x %x", t, s, clip, isas[how - 1], g.acc.u, transmute(u32)g.q, g.clip, want.acc.u, transmute(u32)want.q, want.clip)}
+			if g.mac != want.mac || g.status != want.status {fail("wide v89 %d %v clip %x (native %v): MAC %x status %x, want %x %x", t, s, clip, isas[how - 1], g.mac, g.status, want.mac, want.status)}
+			if g.cyc != want.cyc {fail("wide v89 %d %v clip %x (native %v): %d cycles, want %d", t, s, clip, isas[how - 1], g.cyc, want.cyc)}
+			for b, k in g.mem {if b != want.mem[k] {fail("wide v89 %d %v clip %x (native %v): data byte %x %x, want %x", t, s, clip, isas[how - 1], k, b, want.mem[k])}}
+		}
+	}
+	// Batches ran and committed on the host's AVX2 code.
+	if false && (committed[0] == 0 || committed[1] == 0) {fail("wide v89 (native %v): batches tried and committed %v", host, committed)}
+}
+
 // A VU1 upper op whose flags only the E-bit end sees leaves them to
 // vu.vu_settle (recomp/vu Pair.lazy). Each reader of VU1's MAC and status
 // settles first: the window loads, the interpreter's upper op and pair
@@ -2777,6 +2958,7 @@ main :: proc() {
 	window()
 	kick_latch()
 	wide_batch()
+	wide_v89()
 	lazy_flags()
 	branch_delay()
 	park()

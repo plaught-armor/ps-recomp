@@ -69,7 +69,7 @@ import vu "vu"
 when ODIN_ARCH == .amd64 {
 	#assert(offset_of(vu.Vu, wide) - offset_of(vu.Vu, vf) == 736 && offset_of(vu.Vu, wide) % 16 == 0)
 }
-#assert(vu.VU_WIDE_SIZE >= 1792)
+#assert(vu.VU_WIDE_SIZE >= 2048)
 
 // bc_cond for native code, which reads a 32-bit result.
 @(private = "file")

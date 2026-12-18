@@ -135,11 +135,23 @@ LAZY_ON, LAZY_STATUS :: 0x100, 0x10
 // j, its value and then its byte address at + 16; and lane 1's load bases
 // the overlap checks read, 16 bits each, at W_CK; status and MAC at W_FL
 // and W_FL + 4; the batches tried and committed, 32 bits each, at W_RUN
-// and W_RUN + 4, which live on between batches. W_END: the area's size.
+// and W_RUN + 4, which live on between batches. A vertex-major batch
+// (wide2_emit) adds: Q, as field 56 (W_QL = 32 * 56), splat in each lane's
+// 16 bytes; the saved lane-1 copies of the shifted fields, 16 bytes each,
+// at W_SV; each lane's clip on entry (W_CLIN), CLIP judgment (W_J) and
+// DIV I and D bits (W_QF), 32 bits each; the lane-1 exit's number at
+// W_EXIT, 0 for none; MAC and status before the B pass at W_SFL + 4 and
+// W_SFL. W_END: the area's size.
 @(private = "file")
 VU_WIDE :: 736
 @(private = "file")
-W_SH, W_I, W_Q, W_CK, W_FL, W_RUN, W_END :: 1120, 1184, 1200, 1712, 1776, 1784, 1792
+W_SH, W_I, W_Q, W_CK, W_FL, W_RUN :: 1120, 1184, 1200, 1712, 1776, 1784
+@(private = "file")
+W_QL, W_SV, W_CLIN, W_J, W_QF, W_EXIT, W_SFL, W_END :: 1792, 1824, 1952, 1960, 1968, 1976, 1980, 2048
+// Q's field number in a batch's remap (W_QL).
+@(private = "file")
+W_QFIELD :: 56
+#assert(W_QL == 32 * W_QFIELD)
 // The stores of an iteration a batch can queue, and its load bases.
 @(private = "file")
 WIDE_STORES, WIDE_BASES :: 8, 32
@@ -195,13 +207,13 @@ clip :: proc(a: ^native.Asm, u: Unit, w: u32) -> bool {
 	done := native.new_label(a)
 	native.mov_imm(a, .LD, 0)
 	// B = |ft.w| + 1: a magnitude above |ft.w| is at or above B.
-	native.imp_load(a, .B, vf, 16 * ft + 12)
+	native.imp_load(a, .B, vf, vf_lane_at(a, ft, 3))
 	native.alu_imm(a, .And, .B, 0x7fffffff)
 	native.br_cmp_imm(a, .Geu, .B, 0x7f800001, done)
 	native.alu_imm(a, .Add, .B, 1)
 	for k in u32(0) ..< 3 {
 		skip := native.new_label(a)
-		native.imp_load(a, .A, vf, 16 * fs + 4 * k)
+		native.imp_load(a, .A, vf, vf_lane_at(a, fs, k))
 		native.mov(a, .C, .A)
 		native.alu_imm(a, .And, .C, 0x7fffffff)
 		native.br_cmp_imm(a, .Geu, .C, 0x7f800001, skip)
@@ -215,6 +227,12 @@ clip :: proc(a: ^native.Asm, u: Unit, w: u32) -> bool {
 		native.bind(a, skip)
 	}
 	native.bind(a, done)
+	// In a batch the lane's judgment waits at W_J for the clip ring's
+	// shift (wide2_emit).
+	if a.wm.vex {
+		native.imp_store(a, vf, .LD, VU_WIDE + W_J + 4 * u32(max(a.wm.lane, 0)))
+		return true
+	}
 	// v.clip = ((v.clip << 6) | f) & 0xffffff
 	native.imp_load(a, .A, IMPORTS[u][.Vf], VU_CLIP)
 	native.alu_imm(a, .Shl, .A, 6)
@@ -237,8 +255,11 @@ clip :: proc(a: ^native.Asm, u: Unit, w: u32) -> bool {
 @(private = "file")
 div :: proc(a: ^native.Asm, u: Unit, w, key: u32, status: bool, q: u32 = VU_Q, merge := true) -> bool {
 	fs, fsf, ft, ftf := (w >> 11) & 31, (w >> 21) & 3, (w >> 16) & 31, (w >> 23) & 3
-	native.imp_load(a, .A, IMPORTS[u][.Vf], 16 * fs + 4 * fsf)
-	native.imp_load(a, .B, IMPORTS[u][.Vf], 16 * ft + 4 * ftf)
+	native.imp_load(a, .A, IMPORTS[u][.Vf], vf_lane_at(a, fs, fsf))
+	native.imp_load(a, .B, IMPORTS[u][.Vf], vf_lane_at(a, ft, ftf))
+	// In a batch (wide2_emit) the lane's I and D bits wait at W_QF and its
+	// Q, splat, in its half of W_QL, for the commit.
+	lane := u32(max(a.wm.lane, 0))
 	if status {
 		// LD = the status bits.
 		flags := native.new_label(a)
@@ -268,10 +289,15 @@ div :: proc(a: ^native.Asm, u: Unit, w, key: u32, status: bool, q: u32 = VU_Q, m
 			native.mov(a, .LD, .C)
 		}
 		native.bind(a, flags)
-		native.imp_store(a, IMPORTS[u][.Vf], .LD, VU_Q_FLAGS)
-		if merge {status_merge(a, u, .LD)}
+		native.imp_store(a, IMPORTS[u][.Vf], .LD, VU_WIDE + W_QF + 4 * lane if a.wm.vex else VU_Q_FLAGS)
+		if merge && !a.wm.vex {status_merge(a, u, .LD)}
 	}
 	quotient(a, key)
+	if a.wm.vex {
+		if !status || q == VU_Q {a.wide_fail = true} // micro mode only
+		for j in u32(0) ..< 4 {native.imp_store(a, IMPORTS[u][.Vf], .A, VU_WIDE + W_QL + 16 * lane + 4 * j)}
+		return true
+	}
 	native.imp_store(a, IMPORTS[u][.Vf], .A, q)
 	if q == VU_Q {native.imp_store(a, IMPORTS[u][.Vf], .A, VU_Q_NEXT)} // as vu0_macro leaves it, drained
 	return true
@@ -302,6 +328,43 @@ vi_at :: proc(a: ^native.Asm, n: u32) -> u32 {
 @(private = "file")
 i_at :: proc(a: ^native.Asm) -> u32 {
 	return VU_WIDE + W_I if a.wm.vex else VU_I
+}
+
+// Where word k of vf[f] is from import vf, for a scalar access: in a batch,
+// a remapped field's copy in the lane's half. Word 0 stays 16 f, which the
+// backend remaps itself (native.Wide_Mode); the copies of fields 5 to 8
+// sit at offsets other remap bits name.
+@(private = "file")
+vf_lane_at :: proc(a: ^native.Asm, f, k: u32) -> u32 {
+	if !a.wm.vex || a.wm.remap & (1 << f) == 0 {return 16 * f + 4 * k}
+	if a.wm.lane < 0 || a.wm.ymm {
+		a.wide_fail = true
+		return 16 * f + 4 * k
+	}
+	if k == 0 {return 16 * f}
+	return VU_WIDE + 32 * f + 16 * u32(a.wm.lane) + 4 * k
+}
+
+// Where the flag tests read clip from (old_clip[2]): in a batch, the
+// lane's clip on entry (W_CLIN), which wide2_emit proves is the one.
+@(private = "file")
+clip_in_at :: proc(a: ^native.Asm) -> u32 {
+	if !a.wm.vex {return VU_OLD[.Clip] + 8}
+	if a.wm.lane < 0 {a.wide_fail = true}
+	return VU_WIDE + W_CLIN + 4 * u32(max(a.wm.lane, 0))
+}
+
+// V1 = Q in every lane, an upper's Q source: in a batch, the lanes' copies
+// (W_QL), remapped as field W_QFIELD.
+@(private = "file")
+q_source :: proc(a: ^native.Asm, u: Unit) {
+	vf := IMPORTS[u][.Vf]
+	if !a.wm.vex {
+		native.vec_splat_load(a, .V1, vf, VU_Q)
+		return
+	}
+	if a.wm.remap & (1 << W_QFIELD) == 0 {a.wide_fail = true}
+	native.vec_load(a, .V1, 16 * W_QFIELD, vf)
 }
 
 // The lane bits of dest in a vec_signs mask: lane 0's and lane 1's in a
@@ -475,7 +538,7 @@ vf_put_gpr :: proc(a: ^native.Asm, u: Unit, ft, dest: u32) {
 // registers when it calls.
 @(private = "file")
 kick_check :: proc(a: ^native.Asm, u: Unit) {
-	if u != .VU1 || !kick_timed {return}
+	if u != .VU1 || !kick_timed || wide_direct {return}
 	vf := IMPORTS[u][.Vf]
 	skip := native.new_label(a)
 	native.imp_load(a, .C, vf, VU_KICK)
@@ -767,7 +830,7 @@ pend_clear :: proc(a: ^native.Asm, u: Unit, bit: u32) {
 // Uses A, B and C, and keeps T.
 @(private = "file")
 land_pending :: proc(a: ^native.Asm, u: Unit, q: bool) {
-	if !(has_q if q else has_p) {return}
+	if !(has_q if q else has_p) || a.wm.vex {return} // a batch keeps its lanes' Q at W_QL
 	m := pair_mid.q if q else pair_mid.p
 	if m & 1 == 0 {return}
 	vf := IMPORTS[u][.Vf]
@@ -1283,7 +1346,7 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 			native.vec_load(a, .V2, 16 * ft, vf)
 			native.vec_shuf32(a, .V1, .V2, u8(bc))
 		case .Q:
-			native.vec_splat_load(a, .V1, IMPORTS[u][.Vf], VU_Q)
+			q_source(a, u)
 		case .I:
 			native.vec_splat_load(a, .V1, IMPORTS[u][.Vf], i_at(a))
 		}
@@ -1352,7 +1415,7 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 			native.vec_load(a, .V2, 16 * ft, vf)
 			native.vec_shuf32(a, .V1, .V2, u8(bc))
 		case .Q:
-			native.vec_splat_load(a, .V1, IMPORTS[u][.Vf], VU_Q)
+			q_source(a, u)
 		case .I:
 			native.vec_splat_load(a, .V1, IMPORTS[u][.Vf], i_at(a))
 		}
@@ -1777,7 +1840,7 @@ isw_put :: proc(a: ^native.Asm, u: Unit, dest: u32) {
 // or vi[r] as a word. false outside a batch. Reads A; uses B and V0.
 @(private = "file")
 wide_queue :: proc(a: ^native.Asm, u: Unit, vec: bool, r: u32) -> bool {
-	if !a.wm.vex {return false}
+	if !a.wm.vex || wide_direct {return false}
 	if a.wm.lane < 0 || wide_stores[a.wm.lane] >= WIDE_STORES {
 		a.wide_fail = true
 		return true
@@ -1800,6 +1863,12 @@ wide_queue :: proc(a: ^native.Asm, u: Unit, vec: bool, r: u32) -> bool {
 // The stores each lane of the batch being emitted has queued (wide_queue).
 @(private = "file")
 wide_stores: [2]u32
+
+// A vertex-major batch (wide2_emit) being emitted: its stores go straight
+// to data memory, in the order its checks proved safe, with no XGKICK
+// pending (checked on entry).
+@(private = "file")
+wide_direct: bool
 
 // vi[it] = A c imm as 0 or 1, for the flag tests. Loses A and C.
 @(private = "file")
@@ -1866,18 +1935,18 @@ micro_lower :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int,
 	// The flag reads see the flags four pairs late (program.odin), in
 	// old_clip[2], old_status[2] and old_mac[2].
 	case 0x10: // FCEQ
-		native.imp_load(a, .A, vf, VU_OLD[.Clip] + 8)
+		native.imp_load(a, .A, vf, clip_in_at(a))
 		native.alu_imm(a, .And, .A, 0xffffff)
 		vi_test(a, u, 1, .Eq, imm24)
 	case 0x11: // FCSET
 		native.mov_imm(a, .A, imm24)
 		native.imp_store(a, vf, .A, VU_CLIP)
 	case 0x12: // FCAND
-		native.imp_load(a, .A, vf, VU_OLD[.Clip] + 8)
+		native.imp_load(a, .A, vf, clip_in_at(a))
 		native.alu_imm(a, .And, .A, imm24)
 		vi_test(a, u, 1, .Ne, 0)
 	case 0x13: // FCOR
-		native.imp_load(a, .A, vf, VU_OLD[.Clip] + 8)
+		native.imp_load(a, .A, vf, clip_in_at(a))
 		native.alu_imm(a, .Or, .A, imm24)
 		native.alu_imm(a, .And, .A, 0xffffff)
 		vi_test(a, u, 1, .Eq, 0xffffff)
@@ -1921,7 +1990,7 @@ micro_lower :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int,
 		}
 	case 0x1c: // FCGET
 		if it == 0 {return}
-		native.imp_load(a, .A, vf, VU_OLD[.Clip] + 8)
+		native.imp_load(a, .A, vf, clip_in_at(a))
 		native.alu_imm(a, .And, .A, 0xfff)
 		vi_put(a, u, it)
 	case 0x40:
@@ -1940,7 +2009,7 @@ micro_lower :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int,
 			div(a, u, lw, key, true, VU_Q_NEXT, false)
 		case 0x3c: // MTIR
 			if it == 0 {return}
-			native.imp_load(a, .A, vf, 16 * fs + 4 * ((lw >> 21) & 3))
+			native.imp_load(a, .A, vf, vf_lane_at(a, fs, (lw >> 21) & 3))
 			vi_put(a, u, it)
 		case 0x3e, 0x3f: // ILWR, ISWR
 			if dest == 0 || (key == 0x3e && it == 0) {return}

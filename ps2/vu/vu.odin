@@ -105,7 +105,7 @@ Vu :: struct {
 }
 
 // Vu.wide's size: as recomp/vu's W_END.
-VU_WIDE_SIZE :: 1792
+VU_WIDE_SIZE :: 2048
 
 // The tallies' offset in Vu.wide: as recomp/vu's W_RUN.
 VU_WIDE_RUN :: 1784
