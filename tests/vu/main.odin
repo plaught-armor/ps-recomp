@@ -2402,16 +2402,19 @@ wide_batch_loop :: proc(branch: u32, base: u16) {
 
 // sotc's Vu1_89 vertex loop (micro 0x1200-0x13b0, its exit at 0x13b8 made
 // an E-bit end) batched two laps at a time with vertex-major lanes (the
-// second batch form, recomp/vu wide_plan2): run interpreted, as SSE2 code
+// second batch form, recomp/vu wide2_plan): run interpreted, as SSE2 code
 // (no batch) and as the host ISA's, over random matrices, vertices, clip
 // histories, counts and cull budgets, every VF, VI, ACC, Q, clip, MAC,
 // status, cycle and data byte must match. The vertices fall in and out of
 // the frustum (the cull path, lanes that leave the batch on different
 // paths), the w row gives DIV 0 now and then (status D), and the store
 // base sits far from the loads, inside the next laps' loads (the run-time
-// interval check fails) or below them.
+// interval check fails) or below them. With tail, the loop without its
+// cull path: the first branch is the branch back (an IBNE on the count,
+// FCAND made a NOP), the batch form with no region.
 @(private = "file")
-wide_v89 :: proc() {
+wide_v89 :: proc(tail := false) {
+	name := "tail" if tail else "v89"
 	pairs := [?][2]u32 {
 		{0x03e4c801, 0x01e0470b}, // 0x1200 SQ vf25, 1(vi4) | MADDw vf28
 		{0x437f0000, 0x81f8a13c}, // 0x1208 I = 255 | ITOF0 vf24
@@ -2471,11 +2474,19 @@ wide_v89 :: proc() {
 		{KICK_NOP, KICK_E}, // 0x13b8: the end
 		{KICK_NOP, KICK_UNOP},
 	}
+	ps := pairs[:]
+	if tail {
+		ps = make([][2]u32, 9 + 15 + 2, context.temp_allocator)
+		copy(ps, pairs[:9 + 15])
+		ps[9 + 3][0] = 0x8000033c // 0x1260: FCAND made a NOP
+		ps[9 + 13][0] = 0x520307f2 // 0x12b0: IBNE vi3, vi0 -> 0x1248
+		ps[9 + 15], ps[9 + 16] = {KICK_NOP, KICK_E}, {KICK_NOP, KICK_UNOP} // 0x12c0: the end
+	}
 	codes: [3][]u32
 	for &code, how in codes {
-		code = make([]u32, 2 * len(pairs) + 2, context.temp_allocator)
-		for p, k in pairs {code[2 * k], code[2 * k + 1] = p[0], p[1]}
-		code[2 * len(pairs)], code[2 * len(pairs) + 1] = 0x08 << 25 | u32(how), KICK_UNOP
+		code = make([]u32, 2 * len(ps) + 2, context.temp_allocator)
+		for p, k in ps {code[2 * k], code[2 * k + 1] = p[0], p[1]}
+		code[2 * len(ps)], code[2 * len(ps) + 1] = 0x08 << 25 | u32(how), KICK_UNOP
 	}
 	host := isa.host()
 	isas := [2]isa.Isa{.SSE2, host}
@@ -2485,16 +2496,24 @@ wide_v89 :: proc() {
 		a := r5900.native_asm(native.Arch(core.NATIVE_ARCH))
 		if x64 {a.isa = i}
 		before := rvu.wide_count()
+		p0, b0, _ := rvu.wide2_count()
 		code := codes[n + 1]
 		off := u32(rvu.native_program(&a, code, nil, []u32{0}, .VU1, 0xfff))
 		batched := rvu.wide_count() - before
-		if want := 0; batched != want {fail("wide v89 (%v): %d loops batched, want %d", i, batched, want)}
+		planned, batched2, _ := rvu.wide2_count()
+		planned, batched2 = planned - p0, batched2 - b0
+		// The first batch form never takes this loop (Q, clip); the second
+		// plans it with AVX2's, and batches the form with no region.
+		vex := x64 && i >= .AVX2
+		if batched != 0 {fail("wide %s (%v): %d loops batched by the first form", name, i, batched)}
+		if want := 1 if vex else 0; planned != want {fail("wide %s (%v): %d loops planned, want %d", name, i, planned, want)}
+		if want := 1 if vex && tail else 0; batched2 != want {fail("wide %s (%v): %d loops batched, want %d", name, i, batched2, want)}
 		if x64 {a.isa = host}
 		ranges := make([]native.Blob_Range, 1, context.temp_allocator)
 		ranges[0] = {0, code}
 		spans := []native.Blob_Span{{.Vu1, 0, off, ranges}}
 		blob, err := core.native_load(native.make_blob(&a, nil, {}, spans), ps2.native_imports())
-		if err != "" {fail("wide v89 (%v): native_load: %s", i, err)}
+		if err != "" {fail("wide %s (%v): native_load: %s", name, i, err)}
 		fns[n] = cast(vu.Vu_Native)rawptr(blob.base + uintptr(blob.spans[0].off))
 	}
 	State :: struct {
@@ -2569,16 +2588,16 @@ wide_v89 :: proc() {
 		for how in 1 ..< 3 {
 			g, want := &got[how], &got[0]
 			s := [?]u16{load, store, count, budget}
-			for r in 0 ..< 32 {if g.vf[r].u != want.vf[r].u {fail("wide v89 %d %v clip %x (native %v): vf%d %x, want %x", t, s, clip, isas[how - 1], r, g.vf[r].u, want.vf[r].u)}}
-			if g.vi != want.vi {fail("wide v89 %d %v clip %x (native %v): vi %v, want %v", t, s, clip, isas[how - 1], g.vi, want.vi)}
-			if g.acc.u != want.acc.u || transmute(u32)g.q != transmute(u32)want.q || g.clip != want.clip {fail("wide v89 %d %v clip %x (native %v): ACC %x Q %x clip %x, want %x %x %x", t, s, clip, isas[how - 1], g.acc.u, transmute(u32)g.q, g.clip, want.acc.u, transmute(u32)want.q, want.clip)}
-			if g.mac != want.mac || g.status != want.status {fail("wide v89 %d %v clip %x (native %v): MAC %x status %x, want %x %x", t, s, clip, isas[how - 1], g.mac, g.status, want.mac, want.status)}
-			if g.cyc != want.cyc {fail("wide v89 %d %v clip %x (native %v): %d cycles, want %d", t, s, clip, isas[how - 1], g.cyc, want.cyc)}
-			for b, k in g.mem {if b != want.mem[k] {fail("wide v89 %d %v clip %x (native %v): data byte %x %x, want %x", t, s, clip, isas[how - 1], k, b, want.mem[k])}}
+			for r in 0 ..< 32 {if g.vf[r].u != want.vf[r].u {fail("wide %s %d %v clip %x (native %v): vf%d %x, want %x", name, t, s, clip, isas[how - 1], r, g.vf[r].u, want.vf[r].u)}}
+			if g.vi != want.vi {fail("wide %s %d %v clip %x (native %v): vi %v, want %v", name, t, s, clip, isas[how - 1], g.vi, want.vi)}
+			if g.acc.u != want.acc.u || transmute(u32)g.q != transmute(u32)want.q || g.clip != want.clip {fail("wide %s %d %v clip %x (native %v): ACC %x Q %x clip %x, want %x %x %x", name, t, s, clip, isas[how - 1], g.acc.u, transmute(u32)g.q, g.clip, want.acc.u, transmute(u32)want.q, want.clip)}
+			if g.mac != want.mac || g.status != want.status {fail("wide %s %d %v clip %x (native %v): MAC %x status %x, want %x %x", name, t, s, clip, isas[how - 1], g.mac, g.status, want.mac, want.status)}
+			if g.cyc != want.cyc {fail("wide %s %d %v clip %x (native %v): %d cycles, want %d", name, t, s, clip, isas[how - 1], g.cyc, want.cyc)}
+			for b, k in g.mem {if b != want.mem[k] {fail("wide %s %d %v clip %x (native %v): data byte %x %x, want %x", name, t, s, clip, isas[how - 1], k, b, want.mem[k])}}
 		}
 	}
 	// Batches ran and committed on the host's AVX2 code.
-	if false && (committed[0] == 0 || committed[1] == 0) {fail("wide v89 (native %v): batches tried and committed %v", host, committed)}
+	if tail && x64 && host >= .AVX2 && (committed[0] == 0 || committed[1] == 0) {fail("wide %s (native %v): batches tried and committed %v", name, host, committed)}
 }
 
 // A VU1 upper op whose flags only the E-bit end sees leaves them to
@@ -2959,6 +2978,7 @@ main :: proc() {
 	kick_latch()
 	wide_batch()
 	wide_v89()
+	wide_v89(tail = true)
 	lazy_flags()
 	branch_delay()
 	park()

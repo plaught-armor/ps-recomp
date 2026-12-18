@@ -1115,25 +1115,16 @@ x64_float_op :: proc(a: ^Asm, op: Vop, dst, src: Reg) {
 		.Fdiv = 0x0f5e, // divss
 	}
 	ss := SS
-	wide_none(a)
-	emit8(a, 0x66)
-	op_rr(a, false, 0x0f6e, u8(Vreg.V0), X64_REG[dst]) // movd
-	emit8(a, 0x66)
-	op_rr(a, false, 0x0f6e, u8(Vreg.V1), X64_REG[src])
-	emit8(a, 0xf3)
-	op_rr(a, false, ss[op], u8(Vreg.V0), u8(Vreg.V1))
-	emit8(a, 0x66)
-	op_rr(a, false, 0x0f7e, u8(Vreg.V0), X64_REG[dst]) // movd back
+	vop(a, 1, 0x0f6e, u8(Vreg.V0), X64_REG[dst], l = 0) // movd
+	vop(a, 1, 0x0f6e, u8(Vreg.V1), X64_REG[src], l = 0)
+	vop(a, 2, ss[op], u8(Vreg.V0), u8(Vreg.V1), l = 0)
+	vop(a, 1, 0x0f7e, u8(Vreg.V0), X64_REG[dst], l = 0) // movd back
 }
 
 x64_float_sqrt :: proc(a: ^Asm, r: Reg) {
-	wide_none(a)
-	emit8(a, 0x66)
-	op_rr(a, false, 0x0f6e, u8(Vreg.V0), X64_REG[r]) // movd
-	emit8(a, 0xf3)
-	op_rr(a, false, 0x0f51, u8(Vreg.V0), u8(Vreg.V0)) // sqrtss
-	emit8(a, 0x66)
-	op_rr(a, false, 0x0f7e, u8(Vreg.V0), X64_REG[r]) // movd back
+	vop(a, 1, 0x0f6e, u8(Vreg.V0), X64_REG[r], l = 0) // movd
+	vop(a, 2, 0x0f51, u8(Vreg.V0), u8(Vreg.V0), l = 0) // sqrtss
+	vop(a, 1, 0x0f7e, u8(Vreg.V0), X64_REG[r], l = 0) // movd back
 }
 
 // float_div_rn's and float_sqrt_rn's hot path, with MXCSR rounding toward
@@ -1152,34 +1143,26 @@ x64_float_rn :: proc(a: ^Asm, far: Label, div: bool) {
 	RN_ADD :: u64(0xc800_0000_1000_0000) // 2^28 - (1023 - 127) << 52, mod 2^64
 	A, B, C := X64_REG[.A], X64_REG[.B], X64_REG[.C]
 	V0, V1, V2, V3 := u8(Vreg.V0), u8(Vreg.V1), u8(Vreg.V2), u8(Vreg.V3)
-	wide_none(a)
 	if a.isa >= .AVX512 {
 		x64_float_rn_sae(a, far, div)
 		return
 	}
-	emit8(a, 0x66)
-	op_rr(a, false, 0x0f6e, V0, A) // movd
-	emit8(a, 0xf3)
-	op_rr(a, false, 0x0f5a, V2, V0) // cvtss2sd
+	vop(a, 1, 0x0f6e, V0, A, l = 0) // movd
+	vop(a, 2, 0x0f5a, V2, V0, l = 0) // cvtss2sd
 	if div {
-		emit8(a, 0x66)
-		op_rr(a, false, 0x0f6e, V1, B)
-		emit8(a, 0xf3)
-		op_rr(a, false, 0x0f5a, V3, V1)
-		emit8(a, 0xf2)
-		op_rr(a, false, 0x0f5e, V2, V3) // divsd
+		vop(a, 1, 0x0f6e, V1, B, l = 0)
+		vop(a, 2, 0x0f5a, V3, V1, l = 0)
+		vop(a, 3, 0x0f5e, V2, V3, l = 0) // divsd
 		op_rr(a, false, 0x31, A, B) // xor: the sign to B
 		op_imm(a, 4, B, 0x80000000) // and
 	} else {
-		emit8(a, 0xf2)
-		op_rr(a, false, 0x0f51, V2, V2) // sqrtsd
+		vop(a, 3, 0x0f51, V2, V2, l = 0) // sqrtsd
 	}
 	rex(a, true, 0, C)
 	emit8(a, 0xb8 | C & 7) // mov rcx, imm64
 	emit32(a, u32(RN_ADD & 0xffff_ffff))
 	emit32(a, u32(RN_ADD >> 32))
-	emit8(a, 0x66)
-	op_rr(a, true, 0x0f7e, V2, A) // movq rax, xmm2
+	vop(a, 1, 0x0f7e, V2, A, w = true, l = 0) // movq rax, xmm2
 	op_rr(a, true, 0x01, C, A) // add
 	op_rr(a, true, 0xc1, 5, A) // shr 29
 	emit8(a, 29)
@@ -1230,11 +1213,9 @@ x64_float_rn_sae :: proc(a: ^Asm, far: Label, div: bool) {
 	A, B, C := X64_REG[.A], X64_REG[.B], X64_REG[.C]
 	V0, V1, V2 := u8(Vreg.V0), u8(Vreg.V1), u8(Vreg.V2)
 	assert(V0 < 8 && V1 < 8 && V2 < 8)
-	emit8(a, 0x66)
-	op_rr(a, false, 0x0f6e, V0, A) // movd
+	vop(a, 1, 0x0f6e, V0, A, l = 0) // movd
 	if div {
-		emit8(a, 0x66)
-		op_rr(a, false, 0x0f6e, V1, B)
+		vop(a, 1, 0x0f6e, V1, B, l = 0)
 	}
 	// EVEX.LIG.F3.0F.W0, b set with L'L 00: {rn-sae}. P0: R X B R' set
 	// (inverted, all registers under 8), map 0F; P1: vvvv the inverted
@@ -1246,8 +1227,7 @@ x64_float_rn_sae :: proc(a: ^Asm, far: Label, div: bool) {
 	emit8(a, 0x18)
 	emit8(a, div ? 0x5e : 0x51) // vdivss / vsqrtss
 	emit8(a, 0xc0 | V2 << 3 | (div ? V1 : V0))
-	emit8(a, 0x66)
-	op_rr(a, false, 0x0f7e, V2, A) // movd eax, xmm2
+	vop(a, 1, 0x0f7e, V2, A, l = 0) // movd eax, xmm2
 	op_rr(a, false, 0x89, A, C)
 	op_rr(a, false, 0xc1, 5, C) // shr 23
 	emit8(a, 23)
@@ -1261,10 +1241,8 @@ x64_float_rn_sae :: proc(a: ^Asm, far: Label, div: bool) {
 @(private)
 x64_div_near :: proc(a: ^Asm) {
 	near_begin(a)
-	emit8(a, 0xf3)
-	op_rr(a, false, 0x0f5e, u8(Vreg.V0), u8(Vreg.V1)) // divss
-	emit8(a, 0x66)
-	op_rr(a, false, 0x0f7e, u8(Vreg.V0), X64_REG[.A]) // movd
+	vop(a, 2, 0x0f5e, u8(Vreg.V0), u8(Vreg.V1), l = 0) // divss
+	vop(a, 1, 0x0f7e, u8(Vreg.V0), X64_REG[.A], l = 0) // movd
 	near_end(a)
 }
 
@@ -1272,10 +1250,8 @@ x64_div_near :: proc(a: ^Asm) {
 @(private)
 x64_sqrt_near :: proc(a: ^Asm) {
 	near_begin(a)
-	emit8(a, 0xf3)
-	op_rr(a, false, 0x0f51, u8(Vreg.V0), u8(Vreg.V0)) // sqrtss
-	emit8(a, 0x66)
-	op_rr(a, false, 0x0f7e, u8(Vreg.V0), X64_REG[.A]) // movd
+	vop(a, 2, 0x0f51, u8(Vreg.V0), u8(Vreg.V0), l = 0) // sqrtss
+	vop(a, 1, 0x0f7e, u8(Vreg.V0), X64_REG[.A], l = 0) // movd
 	near_end(a)
 }
 

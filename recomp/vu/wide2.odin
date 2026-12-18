@@ -68,6 +68,7 @@ Wide2_Plan :: struct {
 	flags_a, flags_b:    bool, // MAC and status writers in pass A, in pass B
 	flags_last_b:        bool, // the lap's last such writer is in pass B
 	vih_clear:           bool,
+	tail:                bool, // no region: b0 branches back to head
 }
 
 @(private = "file")
@@ -253,11 +254,16 @@ wide2_plan :: proc(pairs: []Pair, ext: []bool, head: int, mask: u32, delayed, en
 	if pairs[b0 + 1].branch != .None {return pl, .Inner_Branch}
 	pl.b0, pl.common = b0, b0 + 2 - head
 	t0 := int(branch_target(pairs[b0].lw, u32(b0) * 8, mask) / 8)
-	// A loop of one branch is wide_plan's.
-	if t0 <= b0 + 1 || t0 >= len(pairs) {return pl, .Paths}
-	if pairs[t0 - 1].branch != .None || delayed[t0] || enter[t0] {return pl, .Inner_Branch}
-	wide2_walk(&pl, pairs, mask, delayed, enter, b0 + 2, {back = -1}) or_return
-	wide2_walk(&pl, pairs, mask, delayed, enter, t0, {back = -1, taken = 1}) or_return
+	if t0 == head {
+		// No region: b0 is the back branch, the one path of no pairs.
+		pl.tail = true
+		append(&pl.paths, Wide2_Path{back = b0, taken = 1})
+	} else {
+		if t0 <= b0 + 1 || t0 >= len(pairs) {return pl, .Paths}
+		if pairs[t0 - 1].branch != .None || delayed[t0] || enter[t0] {return pl, .Inner_Branch}
+		wide2_walk(&pl, pairs, mask, delayed, enter, b0 + 2, {back = -1}) or_return
+		wide2_walk(&pl, pairs, mask, delayed, enter, t0, {back = -1, taken = 1}) or_return
+	}
 	for path in pl.paths {pl.max_taken = max(pl.max_taken, path.taken)}
 
 	// Each pair as the batch can run it.
@@ -356,7 +362,11 @@ wide2_plan :: proc(pairs: []Pair, ext: []bool, head: int, mask: u32, delayed, en
 		} else if n_ups != n_ups0 || ups != ups0 {
 			return pl, .Region
 		}
-		// One CLIP, on the last pair.
+		// One CLIP, on the last pair; none, and no clip read, with no region.
+		if path.n == 0 {
+			for x in lap {if x.clip || x.fc {return pl, .Clip}}
+			continue
+		}
 		last := int(path.pcs[path.n - 1])
 		if pairs[last].uw & 0x7ff != 0x1ff {return pl, .Clip}
 	}
