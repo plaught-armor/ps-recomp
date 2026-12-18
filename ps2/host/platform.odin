@@ -577,9 +577,10 @@ stats_frame_line :: proc(work: f64, wall, pace: time.Duration) {
 	fmt.eprintf("  pace %.2f", pace_ms)
 	if gc.on {
 		ms :: proc(a, b: u64) -> f64 {return f64(a - b) / 1e6}
-		fmt.eprintf("  gpu %.2f slots %d max %.2f wait fence %.2f read %.2f screen %.2f gst %.2f", gc.gpu_ms - gc0.gpu_ms,
-			gc.slots - gc0.slots, gc.gpu_max, ms(gc.fence_ns, gc0.fence_ns), ms(gc.read_ns, gc0.read_ns),
+		fmt.eprintf("  gpu %.2f slots %d max %.2f dropped %d wait fence %.2f read %.2f screen %.2f gst %.2f", gc.gpu_ms - gc0.gpu_ms,
+			gc.slots - gc0.slots, gc.gpu_max, gc.dropped - gc0.dropped, ms(gc.fence_ns, gc0.fence_ns), ms(gc.read_ns, gc0.read_ns),
 			ms(gc.screen_ns, gc0.screen_ns), ms(gc.gst_ns, gc0.gst_ns))
+		fmt.eprintf("  ts %d", time.tick_now()._nsec) // to match fdinfo samples (drm-engine-gfx) to frames
 	}
 	fmt.eprintln()
 }

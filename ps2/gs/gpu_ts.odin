@@ -8,6 +8,7 @@
 // Off, each hook costs one test of gts.on.
 package ps2_gs
 
+import "base:runtime"
 import "core:fmt"
 import "core:slice"
 import "core:strconv"
@@ -15,8 +16,13 @@ import "core:time"
 import vk "vendor:vulkan"
 import "ps:core"
 
+// Timestamps per slot between fence waits. Later groups go unmeasured and
+// are counted in gts.dropped. A jak2 burst slot averages about 12400 and
+// passes 16384 (card 230). The query pools take GS_SLOTS * GTS_CAP * 8
+// bytes, 1.5 MiB, and seg, ticks and order 2.25 MiB: all made only with
+// GPU_TS set (gts_init).
 @(private)
-GTS_CAP :: 4096 // timestamps per slot between fence waits; later groups go unmeasured
+GTS_CAP :: 1 << 16
 
 @(private)
 Gts_Kind :: enum u8 {Draw, Clut, Upload, Copy, Decode, Scan, Present, Other}
@@ -35,10 +41,12 @@ gts: struct {
 	period:  f64, // ns per tick
 	pool:    [GS_SLOTS]vk.QueryPool,
 	n:       [GS_SLOTS]u32, // timestamps written in the slot since its fence wait
-	seg:     [GS_SLOTS][GTS_CAP]Gts_Seg, // seg[i] ends at timestamp i
+	dropped: [GS_SLOTS]u32, // marks past GTS_CAP in the slot since its fence wait
+	seg:     [GS_SLOTS][]Gts_Seg, // seg[i] ends at timestamp i; GTS_CAP each
 	frames:  [GS_SLOTS][2]int, // first and last hw_frame call whose commands the slot holds
 	open:    Gts_Seg, // the group being recorded
-	ticks:   [GTS_CAP]u64,
+	ticks:   []u64, // GTS_CAP
+	order:   []u32, // GTS_CAP: gts_report's groups by time
 }
 
 @(private)
@@ -49,6 +57,10 @@ gts_init :: proc() {
 	vk.GetPhysicalDeviceProperties(core.vkc.phys, &props)
 	gts.on, gts.want, gts.period = true, v, f64(props.limits.timestampPeriod)
 	gpu_census.on = v == -1
+	// Kept for the run: freed with the process.
+	for &s in gts.seg {s = make([]Gts_Seg, GTS_CAP, runtime.heap_allocator())}
+	gts.ticks = make([]u64, GTS_CAP, runtime.heap_allocator())
+	gts.order = make([]u32, GTS_CAP, runtime.heap_allocator())
 	info := vk.QueryPoolCreateInfo {
 		sType      = .QUERY_POOL_CREATE_INFO,
 		queryType  = .TIMESTAMP,
@@ -64,7 +76,7 @@ gts_init :: proc() {
 gts_begin :: proc(cmd: vk.CommandBuffer, slot: int) {
 	if gts.n[slot] > 1 {gts_report(slot)}
 	vk.CmdResetQueryPool(cmd, gts.pool[slot], 0, GTS_CAP)
-	gts.n[slot] = 0
+	gts.n[slot], gts.dropped[slot] = 0, 0
 	gts.frames[slot] = {gts.frame, gts.frame}
 	gts.open = {}
 	gts_mark(cmd, slot)
@@ -74,7 +86,10 @@ gts_begin :: proc(cmd: vk.CommandBuffer, slot: int) {
 @(private)
 gts_mark :: proc(cmd: vk.CommandBuffer, slot: int) {
 	i := gts.n[slot]
-	if i == GTS_CAP {return}
+	if i == GTS_CAP {
+		gts.dropped[slot] += 1
+		return
+	}
 	vk.CmdWriteTimestamp(cmd, {.BOTTOM_OF_PIPE}, gts.pool[slot], i)
 	gts.seg[slot][i] = gts.open
 	gts.n[slot] = i + 1
@@ -102,7 +117,7 @@ gts_report :: proc(slot: int) {
 	r := vk.GetQueryPoolResults(core.vkc.device, gts.pool[slot], 0, n, int(n) * 8, &gts.ticks[0], 8, {._64, .WAIT})
 	if r != .SUCCESS {return}
 	ms :: proc(t: []u64, i: u32) -> f64 {return f64(t[i] - t[i - 1]) * gts.period / 1e6}
-	order: [GTS_CAP]u32
+	order := gts.order
 	by_kind: [Gts_Kind]f64
 	verts: u64
 	for i in 1 ..< n {
@@ -114,8 +129,8 @@ gts_report :: proc(slot: int) {
 		}
 	}
 	total := f64(gts.ticks[n - 1] - gts.ticks[0]) * gts.period / 1e6
-	fmt.eprintfln("gpu_ts frames %d-%d slot %d total_ms %.3f groups %d verts %d by_kind %v",
-		f[0], f[1], slot, total, n - 1, verts, by_kind)
+	fmt.eprintfln("gpu_ts frames %d-%d slot %d total_ms %.3f groups %d dropped %d verts %d by_kind %v",
+		f[0], f[1], slot, total, n - 1, gts.dropped[slot], verts, by_kind)
 	top := order[:n - 1]
 	slice.sort_by(top, proc(a, b: u32) -> bool {return gts.ticks[a] - gts.ticks[a - 1] > gts.ticks[b] - gts.ticks[b - 1]})
 	for i in top[:min(len(top), 12)] {
@@ -134,6 +149,7 @@ gts_census :: proc(slot: int) {
 	gpu_census.gpu_ms += t
 	gpu_census.gpu_max = max(gpu_census.gpu_max, t)
 	gpu_census.slots += 1
+	gpu_census.dropped += u64(gts.dropped[slot])
 }
 
 // The host's wait on a slot's fence, timed into *ns under GPU_TS=-1.

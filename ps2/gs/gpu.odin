@@ -2640,6 +2640,10 @@ hw_draw :: proc(c: ^Ctx, kind: u64) {
 		s = &hw.slots[hw.cur]
 	}
 	hw_flush_upload()
+	// No pixel of the primitive falls inside the scissor (prim_box holds
+	// every pixel prim_write writes), so it writes nothing: drop it before
+	// its state, snap copy or pass split.
+	if _, ok := prim_box(c, kind); !ok {return}
 	if kind == 6 && c.fill_ok && !fill_off && !census_on && hw_fill(c) {return}
 	// A primitive that can write columns read in place earlier in the pass
 	// (snap_direct) comes after those reads: a new pass.

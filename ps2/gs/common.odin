@@ -72,6 +72,7 @@ Gpu_Census :: struct {
 	on:                                  bool,
 	gpu_ms, gpu_max:                     f64,
 	slots:                               int,
+	dropped:                             u64, // timestamps past GTS_CAP: gpu_ms leaves their groups out
 	fence_ns, read_ns, screen_ns, gst_ns: u64,
 }
 gpu_census: Gpu_Census
