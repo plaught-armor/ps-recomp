@@ -60,7 +60,7 @@ Wide2_Plan :: struct {
 	hoist_adj:           i32,
 	ind:                 u16, // the inductions: VIs the common part steps by delta
 	delta:               [16]i16,
-	region_vi:           u16, // VIs only the region writes, read carried: lane 0's copied to lane 1
+	region_vi:           u16, // VIs only the region writes: lane 0's copied to lane 1
 	div:                 int, // the Q op's offset from head, or -1
 	checks:              [W2_CHECKS]Wide2_Check,
 	n_checks:            int,
@@ -325,7 +325,6 @@ wide2_plan :: proc(pairs: []Pair, ext: []bool, head: int, mask: u32, delayed, en
 		pv := common_vi
 		ups: [W2_LEN]u32
 		n_ups := 0
-		seen_w: W2_Comps // written so far in this path's region
 		for j in 0 ..< path.n {
 			k := int(path.pcs[j])
 			h := wide2_halves(pairs, k, pl.common + j, &pv) or_return
@@ -345,12 +344,12 @@ wide2_plan :: proc(pairs: []Pair, ext: []bool, head: int, mask: u32, delayed, en
 					region_r[i] |= x.reads[i]
 					region_lw[i] |= x.writes[i]
 				}
-				// A region-only VI read before the path writes it: carried from lane 0.
+				// A VI only the region writes: lane 1 starts its region with lane
+				// 0's, which a path that reads it first, or skips the write, keeps.
 				for r in 1 ..< 16 {
 					c := W2_VI + r
-					if c_has(x.reads, c) && !c_has(seen_w, c) && !c_has(common_w, c) {pl.region_vi |= 1 << u16(r)}
+					if c_has(x.writes, c) && !c_has(common_w, c) {pl.region_vi |= 1 << u16(r)}
 				}
-				for i in 0 ..< 3 {seen_w[i] |= x.writes[i]}
 				if x.mem.kind != .None {
 					if len(region_accs) == W2_ACCS {return pl, .Stores}
 					append(&region_accs, Wide2_Acc{x.mem.at.reg, i32(x.mem.at.c) + x.mem.off, x.mem.kind != .Load, 0, 0})

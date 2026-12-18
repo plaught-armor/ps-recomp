@@ -2500,14 +2500,14 @@ wide_v89 :: proc(tail := false) {
 		code := codes[n + 1]
 		off := u32(rvu.native_program(&a, code, nil, []u32{0}, .VU1, 0xfff))
 		batched := rvu.wide_count() - before
-		planned, batched2, _ := rvu.wide2_count()
+		planned, batched2, last := rvu.wide2_count()
 		planned, batched2 = planned - p0, batched2 - b0
 		// The first batch form never takes this loop (Q, clip); the second
-		// plans it with AVX2's, and batches the form with no region.
+		// plans it with AVX2's and batches it, region or none.
 		vex := x64 && i >= .AVX2
 		if batched != 0 {fail("wide %s (%v): %d loops batched by the first form", name, i, batched)}
 		if want := 1 if vex else 0; planned != want {fail("wide %s (%v): %d loops planned, want %d", name, i, planned, want)}
-		if want := 1 if vex && tail else 0; batched2 != want {fail("wide %s (%v): %d loops batched, want %d", name, i, batched2, want)}
+		if want := 1 if vex else 0; batched2 != want {fail("wide %s (%v): %d loops batched, want %d (last refusal %s)", name, i, batched2, want, last)}
 		if x64 {a.isa = host}
 		ranges := make([]native.Blob_Range, 1, context.temp_allocator)
 		ranges[0] = {0, code}
@@ -2597,7 +2597,7 @@ wide_v89 :: proc(tail := false) {
 		}
 	}
 	// Batches ran and committed on the host's AVX2 code.
-	if tail && x64 && host >= .AVX2 && (committed[0] == 0 || committed[1] == 0) {fail("wide %s (native %v): batches tried and committed %v", name, host, committed)}
+	if x64 && host >= .AVX2 && (committed[0] == 0 || committed[1] == 0) {fail("wide %s (native %v): batches tried and committed %v", name, host, committed)}
 }
 
 // A VU1 upper op whose flags only the E-bit end sees leaves them to

@@ -141,13 +141,15 @@ LAZY_ON, LAZY_STATUS :: 0x100, 0x10
 // at W_SV; each lane's clip on entry (W_CLIN), CLIP judgment (W_J) and
 // DIV I and D bits (W_QF), 32 bits each; the lane-1 exit's number at
 // W_EXIT, 0 for none; MAC and status before the B pass at W_SFL + 4 and
-// W_SFL. W_END: the area's size.
+// W_SFL; each lane's region cycles at W_CYC and the branches the region
+// takes at W_TAKEN, added at the commit (a batch stores nothing outside
+// the area). W_END: the area's size.
 @(private = "file")
 VU_WIDE :: 736
 @(private = "file")
 W_SH, W_I, W_Q, W_CK, W_FL, W_RUN :: 1120, 1184, 1200, 1712, 1776, 1784
 @(private = "file")
-W_QL, W_SV, W_CLIN, W_J, W_QF, W_EXIT, W_SFL, W_END :: 1792, 1824, 1952, 1960, 1968, 1976, 1980, 2048
+W_QL, W_SV, W_CLIN, W_J, W_QF, W_EXIT, W_SFL, W_CYC, W_TAKEN, W_END :: 1792, 1824, 1952, 1960, 1968, 1976, 1980, 1988, 1996, 2048
 // Q's field number in a batch's remap (W_QL).
 @(private)
 W_QFIELD :: 56
@@ -331,9 +333,8 @@ i_at :: proc(a: ^native.Asm) -> u32 {
 }
 
 // Where word k of vf[f] is from import vf, for a scalar access: in a batch,
-// a remapped field's copy in the lane's half. Word 0 stays 16 f, which the
-// backend remaps itself (native.Wide_Mode); the copies of fields 5 to 8
-// sit at offsets other remap bits name.
+// a remapped field's copy in the lane's half. The backend remaps vector
+// accesses only (native.Wide_Mode), so word 0 needs the copy's address too.
 @(private = "file")
 vf_lane_at :: proc(a: ^native.Asm, f, k: u32) -> u32 {
 	if !a.wm.vex || a.wm.remap & (1 << f) == 0 {return 16 * f + 4 * k}
@@ -341,7 +342,6 @@ vf_lane_at :: proc(a: ^native.Asm, f, k: u32) -> u32 {
 		a.wide_fail = true
 		return 16 * f + 4 * k
 	}
-	if k == 0 {return 16 * f}
 	return VU_WIDE + 32 * f + 16 * u32(a.wm.lane) + 4 * k
 }
 
@@ -3099,9 +3099,8 @@ wide2_imm :: proc(lw: u32, d: i32) -> (u32, bool) {
 // entry check fails. This form runs plans with no region (pl.tail): the
 // common part ends in the branch back to head.
 @(private = "file")
-wide2_emit :: proc(a: ^native.Asm, u: Unit, pl: Wide2_Plan, pairs: []Pair, head: native.Label) {
+wide2_emit :: proc(a: ^native.Asm, u: Unit, pl: Wide2_Plan, pairs: []Pair, head: native.Label, labels: map[u32]native.Label, carry: map[u32]u32, exit: native.Label, mask: u32) {
 	vf, budget := IMPORTS[u][.Vf], IMPORTS[u][.Run_Budget]
-	assert(pl.tail)
 	m := native.mark(a)
 	pend := cycle_pend
 	serial := native.new_label(a)
@@ -3122,10 +3121,18 @@ wide2_emit :: proc(a: ^native.Asm, u: Unit, pl: Wide2_Plan, pairs: []Pair, head:
 		wide2_last = .Shift
 		return
 	}
+	// The branches back, each once; lane 1 leaving at backs[j] sets W_EXIT
+	// to j + 1.
+	backs := make([dynamic]int, 0, len(pl.paths), context.temp_allocator)
+	for path in pl.paths {
+		seen := false
+		for b in backs {seen = seen || b == path.back}
+		if !seen {append(&backs, path.back)}
+	}
 
 	// Entry: nothing waits on a kick or a pending Q, P or flags, vi0 is 0,
-	// the budget covers both jumps, both laps branch back, and the memory
-	// the checks name does not overlap.
+	// the budget covers every branch the laps take, lap 0 branches back (both
+	// laps with no region), and the memory the checks name does not overlap.
 	if kick_timed {
 		native.imp_load(a, .A, vf, VU_KICK)
 		native.br_zero(a, .A, serial, nonzero = true)
@@ -3136,7 +3143,7 @@ wide2_emit :: proc(a: ^native.Asm, u: Unit, pl: Wide2_Plan, pairs: []Pair, head:
 	vi_get(a, u, .A, 0)
 	native.br_zero(a, .A, serial, nonzero = true)
 	native.imp_load(a, .A, budget)
-	native.br_cmp_imm(a, .Lt, .A, 3, serial)
+	native.br_cmp_imm(a, .Lt, .A, u32(2 * pl.max_taken + 1), serial)
 	// Lap k's branch operand r: the entry VI moved on by k + 1 steps (no
 	// write of it follows b0), shifted up 16 so a 32-bit test sees it.
 	operand :: proc(a: ^native.Asm, u: Unit, to: native.Reg, delta: [16]i16, r: u32, k: i32) {
@@ -3149,16 +3156,20 @@ wide2_emit :: proc(a: ^native.Asm, u: Unit, pl: Wide2_Plan, pairs: []Pair, head:
 		native.alu_imm(a, .Shl, to, 16)
 	}
 	NOT_TAKEN := [4]native.Cond{.Ge, .Le, .Gt, .Lt} // IBLTZ, IBGTZ, IBLEZ, IBGEZ
-	lw0 := pairs[b0].lw
-	op := lw0 >> 25
-	for k in i32(0) ..< 2 {
-		operand(a, u, .A, pl.delta, (lw0 >> 11) & 15, k)
-		if op <= 0x29 {
-			operand(a, u, .B, pl.delta, (lw0 >> 16) & 15, k)
-			native.alu(a, .Sub, .A, .B)
-			native.br_zero(a, .A, serial, nonzero = op == 0x28)
-		} else {
-			native.br_cmp_imm(a, NOT_TAKEN[op - 0x2c], .A, 0, serial)
+	// With no region b0 is taken on both laps; with one, each branch back
+	// is taken on lap 0 (lap 1 may leave the loop there).
+	for back in backs {
+		lw0 := pairs[back].lw
+		op := lw0 >> 25
+		for k in i32(0) ..< (2 if pl.tail else 1) {
+			operand(a, u, .A, pl.delta, (lw0 >> 11) & 15, k)
+			if op <= 0x29 {
+				operand(a, u, .B, pl.delta, (lw0 >> 16) & 15, k)
+				native.alu(a, .Sub, .A, .B)
+				native.br_zero(a, .A, serial, nonzero = op == 0x28)
+			} else {
+				native.br_cmp_imm(a, NOT_TAKEN[op - 0x2c], .A, 0, serial)
+			}
 		}
 	}
 	for ci in 0 ..< pl.n_checks {
@@ -3216,6 +3227,13 @@ wide2_emit :: proc(a: ^native.Asm, u: Unit, pl: Wide2_Plan, pairs: []Pair, head:
 		native.imp_load(a, .A, vf, VU_MAC)
 		native.imp_store(a, vf, .A, VU_WIDE + W_FL + 4)
 	}
+	if !pl.tail {
+		native.mov_imm(a, .A, 0)
+		native.imp_store(a, vf, .A, VU_WIDE + W_EXIT)
+		for off in u32(0) ..< 3 {native.imp_store(a, vf, .A, VU_WIDE + W_CYC + 4 * off)}
+		native.imp_load(a, .A, vf, VU_CLIP)
+		native.imp_store(a, vf, .A, VU_WIDE + W_CLIN)
+	}
 
 	// One pass over the common part: the halves of class c, each upper both
 	// lanes at once, each lower lane 0's then lane 1's, in the pair's order.
@@ -3250,7 +3268,7 @@ wide2_emit :: proc(a: ^native.Asm, u: Unit, pl: Wide2_Plan, pairs: []Pair, head:
 	word :: proc(n, l, b: u32) -> u32 {return VU_WIDE + 32 * n + 16 * l + 4 * b}
 	shift :: proc(a: ^native.Asm, vf: string, n: u32, lanes: u8, sv: u32, back: bool) {
 		for b in u32(0) ..< 4 {
-			if lanes & (1 << b) == 0 {continue}
+			if lanes & (8 >> b) == 0 {continue} // dest order: 8 is x
 			if back {
 				native.imp_load(a, .A, vf, sv + 4 * b)
 				native.imp_store(a, vf, .A, word(n, 1, b))
@@ -3277,6 +3295,30 @@ wide2_emit :: proc(a: ^native.Asm, u: Unit, pl: Wide2_Plan, pairs: []Pair, head:
 		a.wm.ymm, a.wm.lane = true, -1
 	}
 	pass(a, u, pl, pairs, .A)
+	// The region's uppers, the same on every path, CLIP a lane at a time;
+	// then lane 1's clip on entry, lane 0's after its CLIP.
+	if !pl.tail {
+		path := pl.paths[0]
+		for j in 0 ..< path.n {
+			p := pairs[path.pcs[j]]
+			if p.uw & 0x7ff != 0x1ff {
+				micro_upper(a, u, p, nil, nil)
+				continue
+			}
+			a.wm.ymm = false
+			for lane in i8(0) ..< 2 {
+				a.wm.lane = lane
+				micro_upper(a, u, p, nil, nil)
+			}
+			a.wm.ymm, a.wm.lane = true, -1
+		}
+		native.imp_load(a, .A, vf, VU_WIDE + W_CLIN)
+		native.alu_imm(a, .Shl, .A, 6)
+		native.imp_load(a, .B, vf, VU_WIDE + W_J)
+		native.alu(a, .Or, .A, .B)
+		native.alu_imm(a, .And, .A, 0xffffff)
+		native.imp_store(a, vf, .A, VU_WIDE + W_CLIN + 4)
+	}
 	// The shift: lane 1's carried comps become lane 0's, lane 0's the entry
 	// values; and the flags pass A leaves, when pass B's writers must not
 	// have the last word.
@@ -3320,6 +3362,10 @@ wide2_emit :: proc(a: ^native.Asm, u: Unit, pl: Wide2_Plan, pairs: []Pair, head:
 		native.imp_store(a, vf, .A, VU_WIDE + W_FL)
 	}
 	a.wm.remap, a.wm.ymm = remap, true
+	if !pl.tail {
+		wide2_region(a, u, pl, pairs, mask, backs[:])
+		a.wm.ymm, a.wm.lane = true, -1
+	}
 	native.wide_end(a)
 	cycle_pend = pend // the laps count their pairs below, as two jumps
 	failed := a.wide_fail
@@ -3343,6 +3389,35 @@ wide2_emit :: proc(a: ^native.Asm, u: Unit, pl: Wide2_Plan, pairs: []Pair, head:
 	native.vec_load(a, .V1, VU_WIDE + W_SH + 48, vf)
 	native.vec_store(a, VU_VI, .V0, vf)
 	native.vec_store(a, VU_VI + 16, .V1, vf)
+	// The clip ring: lane 1's clip on entry, three pairs on; its CLIP's.
+	if !pl.tail {
+		native.imp_load(a, .A, vf, VU_WIDE + W_CLIN + 4)
+		for off in u32(0) ..< 3 {native.imp_store(a, vf, .A, VU_OLD[.Clip] + 4 * off)}
+		native.alu_imm(a, .Shl, .A, 6)
+		native.imp_load(a, .B, vf, VU_WIDE + W_J + 4)
+		native.alu(a, .Or, .A, .B)
+		native.alu_imm(a, .And, .A, 0xffffff)
+		native.imp_store(a, vf, .A, VU_CLIP)
+		// The lanes' cycles, lane 1's Q op issued after lane 0's lap as
+		// serial times it, and the branches taken.
+		if counted {
+			native.imp_load(a, .A, vf, VU_CYCLE)
+			native.imp_load(a, .B, vf, VU_WIDE + W_CYC)
+			native.alu(a, .Add, .A, .B)
+			if pl.div >= 0 {
+				native.mov(a, .B, .A)
+				native.alu_imm(a, .Add, .B, pend + u32(pl.div) + 1 + q_issue(pairs[pl.head + pl.div]))
+				native.imp_store(a, vf, .B, VU_Q_AT)
+			}
+			native.imp_load(a, .B, vf, VU_WIDE + W_CYC + 4)
+			native.alu(a, .Add, .A, .B)
+			native.imp_store(a, vf, .A, VU_CYCLE)
+		}
+		native.imp_load(a, .A, budget)
+		native.imp_load(a, .B, vf, VU_WIDE + W_TAKEN)
+		native.alu(a, .Sub, .A, .B)
+		native.imp_store(a, budget, .A)
+	}
 	if flags {
 		native.imp_load(a, .A, vf, VU_WIDE + W_FL + 4)
 		native.imp_store(a, vf, .A, VU_MAC)
@@ -3369,19 +3444,132 @@ wide2_emit :: proc(a: ^native.Asm, u: Unit, pl: Wide2_Plan, pairs: []Pair, head:
 		native.imp_load(a, .A, vf, VU_WIDE + W_QF + 4)
 		native.imp_store(a, vf, .A, VU_Q_FLAGS)
 	}
-	// The two jumps back, as the branch takes them.
+	wide_tally(a, u, 4)
+	// Lane 1 left the loop: on at the pair after its branch back, as the
+	// serial code goes there.
+	if !pl.tail {
+		back := native.new_label(a)
+		native.imp_load(a, .A, vf, VU_WIDE + W_EXIT)
+		native.br_zero(a, .A, back)
+		for b, j in backs {
+			next := native.new_label(a)
+			native.br_cmp_imm(a, .Ne, .A, u32(j + 1), next)
+			pc := u32(b) * 8 + 16
+			if counted {cycle_add(a, u, i64(pend) - i64(carry[pc] or_else 0))}
+			if l, ok := labels[pc]; ok {
+				native.jmp(a, l)
+			} else {
+				native.mov_imm(a, .T, pc)
+				native.jmp(a, exit)
+			}
+			native.bind(a, next)
+		}
+		native.bind(a, back)
+	}
+	// The jump back, as the branch takes it; with no region, both laps'
+	// cycles and budget here, the region's lanes count their own.
 	if pl.vih_clear {
 		native.mov_imm(a, .A, 0)
 		for off in u32(0) ..< 4 {native.imp_store(a, vf, .A, VU_VIH + 4 * off)}
 	}
-	if counted {cycle_add(a, u, 2 * i64(pl.common))}
-	native.imp_load(a, .A, budget)
-	native.alu_imm(a, .Sub, .A, 2)
-	native.imp_store(a, budget, .A)
-	wide_tally(a, u, 4)
+	if pl.tail {
+		if counted {cycle_add(a, u, 2 * i64(pl.common))}
+		native.imp_load(a, .A, budget)
+		native.alu_imm(a, .Sub, .A, 2)
+		native.imp_store(a, budget, .A)
+	}
 	native.jmp(a, head)
 	native.bind(a, serial)
 	wide2_batched += 1
+}
+
+// The region of plan pl in its batch, after the common part's passes and
+// the shift back: lane 0's pairs, then lane 1's, each lane on its own path
+// from b0 (as serial, delay slots in both arms), counting its cycles and
+// the branches it takes. Lane 0 takes a branch back, as the entry proved;
+// lane 1 may leave the loop at backs[j], setting W_EXIT to j + 1. Cycles
+// and taken branches go to W_CYC and W_TAKEN for the commit.
+@(private = "file")
+wide2_region :: proc(a: ^native.Asm, u: Unit, pl: Wide2_Plan, pairs: []Pair, mask: u32, backs: []int) {
+	vf := IMPORTS[u][.Vf]
+	// Lane l's cycles: n more.
+	count :: proc(a: ^native.Asm, u: Unit, l: i8, n: i64) {
+		if counted && n != 0 {native.imp_add_imm(a, IMPORTS[u][.Vf], VU_WIDE + W_CYC + 4 * u32(l), i32(n))}
+	}
+	target :: proc(pairs: []Pair, k: int, mask: u32) -> int {return int(branch_target(pairs[k].lw, u32(k) * 8, mask) / 8)}
+	in_region := make([]bool, len(pairs), context.temp_allocator)
+	jumped := make([]bool, len(pairs), context.temp_allocator)
+	last := pl.b0 + 1
+	for path in pl.paths {
+		for j in 0 ..< path.n {
+			in_region[path.pcs[j]] = true
+			last = max(last, int(path.pcs[j]))
+		}
+	}
+	// The pairs in pc order bar delay slots, b0 first; the ones a branch jumps to.
+	seq := make([dynamic]int, 0, W2_LEN, context.temp_allocator)
+	append(&seq, pl.b0)
+	for k in pl.b0 + 2 ..= last {
+		if !in_region[k] || pairs[k - 1].branch == .Cond {continue}
+		append(&seq, k)
+		if pairs[k].branch == .Cond && target(pairs, k, mask) != pl.head {jumped[target(pairs, k, mask)] = true}
+	}
+	jumped[target(pairs, pl.b0, mask)] = true
+	labels := make([]native.Label, len(pairs), context.temp_allocator)
+	for lane in i8(0) ..< 2 {
+		a.wm.ymm, a.wm.lane = false, lane
+		if lane == 1 {
+			// The VIs only the region writes start as lane 0's.
+			for r in u32(1) ..< 16 {
+				if pl.region_vi & (1 << r) == 0 {continue}
+				native.imp_load(a, .A, vf, VU_WIDE + W_SH + 2 * r, .B16)
+				native.imp_store(a, vf, .A, VU_WIDE + W_SH + 32 + 2 * r, .B16)
+			}
+		}
+		for k in seq {if jumped[k] {labels[k] = native.new_label(a)}}
+		done := native.new_label(a)
+		c := i64(pl.common) // the lane's cycles not yet added
+		for k in seq {
+			p := pairs[k]
+			if jumped[k] {
+				count(a, u, lane, c)
+				c = 0
+				native.bind(a, labels[k])
+			}
+			if p.branch != .Cond {
+				micro_lower(a, u, p.lw, u32(k) * 8, nil, nil)
+				c += 1
+				continue
+			}
+			// A branch; b0's pair and delay slot are the common part's.
+			in_common := k == pl.b0
+			if !in_common {c += 1}
+			micro_branch(a, u, p.lw, u32(k) * 8, mask, false, {})
+			nt := native.new_label(a)
+			native.br_zero(a, .T, nt)
+			t := target(pairs, k, mask)
+			if !in_common {micro_lower(a, u, pairs[k + 1].lw, u32(k + 1) * 8, nil, nil)}
+			count(a, u, lane, c + (0 if in_common else 1))
+			native.imp_add_imm(a, vf, VU_WIDE + W_TAKEN, 1)
+			native.jmp(a, done if t == pl.head else labels[t])
+			native.bind(a, nt)
+			if !in_common {
+				micro_lower(a, u, pairs[k + 1].lw, u32(k + 1) * 8, nil, nil)
+				c += 1
+			}
+			if t != pl.head {continue}
+			if lane == 1 {
+				count(a, u, lane, c)
+				j := 0
+				for b, bi in backs {if b == k {j = bi}}
+				native.mov_imm(a, .A, u32(j + 1))
+				native.imp_store(a, vf, .A, VU_WIDE + W_EXIT)
+			}
+			native.jmp(a, done)
+			c = 0
+		}
+		native.bind(a, done)
+	}
 }
 
 // The native function for a microprogram of unit u: words from micro
@@ -3529,7 +3717,7 @@ native_program :: proc(a: ^native.Asm, words: []u32, ext: []bool, entries: []u32
 			forget(&track)
 			// A batch leaves through labels, where track starts over too.
 			if pl, ok := wide[i]; ok {wide_emit(a, u, pl, pairs, labels[pc])}
-			if pl, ok := wide2[i]; ok && pl.tail {wide2_emit(a, u, pl, pairs, labels[pc])}
+			if pl, ok := wide2[i]; ok {wide2_emit(a, u, pl, pairs, labels[pc], labels, carry, exit, mask)}
 		}
 		fell = false
 		branch := !p.ibit && p.branch != .None
