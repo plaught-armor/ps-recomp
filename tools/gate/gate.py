@@ -164,19 +164,22 @@ def mem_available_mib():
 
 # Builds
 
-def build(tree, out_bin, logpath, sha, local, defines=()):
+def build(tree, out_bin, logpath, sha, local, odin, defines=()):
+    """Builds play from tree with the odin binary odin (the branch's from PATH, the base's from
+    --base-odin or PATH)."""
     slot_wait(local)
     # COMMIT is the full hash: a short one of digits only would parse as an integer.
     t = time.monotonic()
     argv = ["systemd-run", "--user", "--wait", "--collect", "--pipe", "--quiet", f"--working-directory={tree}",
             "-E", f"PATH={os.environ['PATH']}", "-E", f"HOME={os.environ['HOME']}",
             "-p", "MemoryMax=12G", "-p", "MemorySwapMax=0", "-p", f"AllowedCPUs={SLOT}",
-            shutil.which("odin") or "odin", "build", "play", "-collection:ps=.", "-o:speed", "-thread-count:8",
+            odin, "build", "play", "-collection:ps=.", "-o:speed", "-thread-count:8",
             f"-define:COMMIT={sha}", *defines, f"-out:{out_bin}"]
     with open(logpath, "w") as f:
         rc = subprocess.run(argv, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
     ok = rc == 0 and os.path.exists(out_bin)
-    say(f"build {os.path.basename(os.path.dirname(out_bin))} {sha[:7]}: rc {rc} in {time.monotonic() - t:.0f}s")
+    say(f"build {os.path.basename(os.path.dirname(out_bin))} {sha[:7]} ({odin_version(odin)}): rc {rc}"
+        f" in {time.monotonic() - t:.0f}s")
     return ok
 
 
@@ -187,10 +190,13 @@ def digest(*parts):
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def build_key(sha):
-    odin = shutil.which("odin") or "odin"
-    version = subprocess.run([odin, "version"], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
-    return digest(sha, os.path.realpath(odin), version.strip(), inspect.getsource(build), SLOT)
+def odin_version(odin):
+    """What `odin version` prints, stripped."""
+    return subprocess.run([odin, "version"], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
+
+
+def build_key(sha, odin):
+    return digest(sha, os.path.realpath(odin), odin_version(odin), inspect.getsource(build), SLOT)
 
 
 def game_inputs(local, n):
@@ -245,15 +251,15 @@ def cache_prune(cache):
         shutil.rmtree(d, ignore_errors=True)
 
 
-def build_base(tree, out_bin, logpath, sha, local, cache, opt):
+def build_base(tree, out_bin, logpath, sha, local, odin, cache, opt):
     """build(), or the cached binary of the same key."""
-    key = build_key(sha)
+    key = build_key(sha, odin)
     d = cache_dir(cache, sha, "bin", key)
     if opt.cache and os.path.exists(os.path.join(d, "play")):
         shutil.copy2(os.path.join(d, "play"), out_bin)
         say(f"base build cached: {key}")
         return True
-    ok = build(tree, out_bin, logpath, sha, local)
+    ok = build(tree, out_bin, logpath, sha, local, odin)
     if ok:
         cache_put([out_bin], d)
     return ok
@@ -984,6 +990,9 @@ def main():
     ap.add_argument("--states", action=argparse.BooleanOptionalAction, default=True,
                     help="start each game whose row names a state frame from its save state (--no-states boots"
                          " every game)")
+    ap.add_argument("--base-odin", metavar="PATH",
+                    help="build the base (and its FLAT build) with this odin binary in place of PATH's, as for an"
+                         " A/B of two toolchains; the branch and the side checks keep PATH's")
     ap.add_argument("--time-rows", metavar="FILE",
                     help="--time reads its games' rows from FILE (games.tsv's format; a press file name may be"
                          " an absolute path) in place of games.tsv, each game named as in local.tsv")
@@ -1007,6 +1016,10 @@ def main():
     for name in names + timed:
         if f"{name}.iso" not in local:
             sys.exit(f"gate: no {name}.iso in local.tsv")
+    branch_odin = shutil.which("odin") or sys.exit("gate: no odin on PATH")
+    if opt.base_odin and not (os.path.isfile(opt.base_odin) and os.access(opt.base_odin, os.X_OK)):
+        sys.exit(f"gate: --base-odin: {opt.base_odin} is not an executable file")
+    odins = {"base": os.path.abspath(opt.base_odin) if opt.base_odin else branch_odin, "branch": branch_odin}
     cache = os.path.join(repo, "tmp", "gate", "cache")
     os.makedirs(cache, exist_ok=True)
     shas = {"base": git("rev-parse", "--verify", opt.base + "^{commit}"),
@@ -1040,21 +1053,21 @@ def main():
             for side in ("base", "branch"):
                 os.makedirs(os.path.join(out, side))
                 bins[side] = os.path.join(out, side, "play")
-                args = (trees[side], bins[side], os.path.join(out, side, "build.log"), shas[side], local)
+                args = (trees[side], bins[side], os.path.join(out, side, "build.log"), shas[side], local, odins[side])
                 built[side] = (build_pool.submit(build_base, *args, cache, opt) if side == "base"
                                else build_pool.submit(build, *args))
             flat = done(False)
             if need_flat:
                 os.makedirs(os.path.dirname(flat_bin))
                 flat = build_pool.submit(build, trees["base"], flat_bin, os.path.join(out, "flat", "build.log"),
-                                         shas["base"], local, ("-define:PS_FLAT=true",))
+                                         shas["base"], local, odins["base"], ("-define:PS_FLAT=true",))
         for side in ("base", "branch"):
             if not built[side].result():
                 say(f"GATE FAIL: the {side} build failed (see {out}/{side}/build.log)")
                 write_result(out, gid, opt, shas, names, {}, [], {}, f"FAIL: {side} build failed", t_start)
                 return 1
         t_build = time.monotonic() - t_start
-        bkey = build_key(shas["base"])
+        bkey = build_key(shas["base"], odins["base"])
         files = changed_files(trees["branch"], shas["base"])
         # The width is the slot's cpus, 2 per run, less the test jobs while the side checks
         # run; RAM bounds it as Lanes counts. Say what set it.
@@ -1235,6 +1248,9 @@ def write_result(out, gid, opt, shas, names, per_game, side_rows, timing, verdic
                  notes=None, tnotes=None):
     notes, tnotes = notes or {}, tnotes or {}
     L = [f"# gate {gid}", "", f"base {opt.base} {shas['base'][:7]}, branch {opt.branch} {shas['branch'][:7]}", ""]
+    if opt.base_odin:
+        L += [f"base built with {opt.base_odin} ({odin_version(opt.base_odin)}), branch with"
+              f" {shutil.which('odin')} ({odin_version(shutil.which('odin'))})", ""]
     for n in names:
         if n not in per_game:
             continue

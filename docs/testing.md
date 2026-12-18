@@ -758,7 +758,10 @@ FLAT build runs only then). A timing run's unpaced span from the state to
 `PS_PACE_FROM` is a warmup row in the result, never timed. When either side
 does not load the state (a refusal, a format the build does not read, no
 state saved before the first shot), both sides of that game boot and the
-result's `start` row says why; `--no-states` boots every game. The exit code is 0 only when every
+result's `start` row says why; `--no-states` boots every game.
+`--base-odin PATH` builds the base with another odin binary (an A/B of two
+toolchains: run main against main); the branch and the tests keep the odin
+on `PATH`. The exit code is 0 only when every
 phase 1 gate passes. Disc paths and seed data come from
 `tools/gate/local.tsv` (see `local.example.tsv`), which stays
 uncommitted. `--help` lists the options.
