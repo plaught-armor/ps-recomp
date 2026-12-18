@@ -403,6 +403,7 @@ vblank_work :: proc() {
 		probe_frame(gs.scanout())
 		return
 	}
+	when ODIN_ARCH != .wasm32 {gs.lat_t_in, gs.lat_v = time.tick_now()._nsec, u64(vblank)} // PROBE229
 	input_poll()
 	// A rerun after a rollback: emulated as usual, but neither shown nor
 	// heard, and unpaced.
@@ -592,6 +593,9 @@ stats_frame_line :: proc(work: f64, wall, pace: time.Duration) {
 	@(static) ovf0: [8]u64 // PROBE228
 	fmt.eprintf("  ovf %v", gs.ovf_why - ovf0)
 	ovf0 = gs.ovf_why
+	@(static) lb0: u64 // PROBE229
+	fmt.eprintf("  fbeg %.2f", f64(gs.lat_begin_ns - lb0) / 1e6)
+	lb0 = gs.lat_begin_ns
 	fmt.eprintln()
 }
 

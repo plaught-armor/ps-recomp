@@ -16,6 +16,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "core:simd"
+import "core:time"
 import sdl "vendor:sdl2"
 import vk "vendor:vulkan"
 import "ps:core"
@@ -585,6 +586,7 @@ hw_init :: proc(win: ^sdl.Window, scale: u32) -> bool {
 	hw.fsr_on = core.env("UPSCALER") == "fsr1"
 	census_on = core.env("GS_CENSUS") == "1"
 	gts_init()
+	lat_init() // PROBE229
 	fsr_format := core.vkc.swap_fmt == .R8G8B8A8_UNORM || core.vkc.swap_fmt == .B8G8R8A8_UNORM
 	if hw.fsr_on && win != nil && !fsr_format {
 		fmt.eprintfln("gs: FSR 1 does not support swapchain format %v; using linear scaling", core.vkc.swap_fmt)
@@ -2870,10 +2872,13 @@ hw_frame :: proc(psm, fbp, fbw, dbx, dby: u32, w, h: int) {
 		r := vk.QueuePresentKHR(core.vkc.queue, &info)
 		if r == .ERROR_OUT_OF_DATE_KHR || r == .SUBOPTIMAL_KHR {swap_create()}
 	}
+	lat_frame() // PROBE229
 	hw.shown = hw.cur
 	hw.cur = (hw.cur + 1) % GS_SLOTS // PROBE228
 	gts.frame += 1
+	lt := time.tick_now() // PROBE229
 	hw_begin_slot()
+	lat_begin_ns += u64(time.tick_since(lt))
 }
 
 @(private)
