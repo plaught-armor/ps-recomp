@@ -95,7 +95,13 @@ for (const mode of modes) {
 		await page.waitForTimeout(at - 2000);
 		await page.locator("#screen").screenshot({ path: path.join(out, `${mode}-end.png`) });
 	}
-	while (!results[mode] && performance.now() - t < seconds * 1000 + 60000) await page.waitForTimeout(250);
+	for (let said = performance.now(); !results[mode] && performance.now() - t < seconds * 1000 + 60000; ) {
+		await page.waitForTimeout(250);
+		if (performance.now() - said < 30000) continue;
+		said = performance.now();
+		const now = await page.evaluate(() => window.testState?.()).catch(() => null);
+		if (now) console.log(`${mode}: ${Math.round((said - t) / 1000)} s: ${JSON.stringify(now.gpu?.stats)}, ${now.log.trim().split("\n").pop()}`);
+	}
 	const r = results[mode];
 	if (!r) {
 		console.log(`${mode}: no result`);
