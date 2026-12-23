@@ -91,6 +91,7 @@ dma_gpu :: proc(c: ^io.Dma_Channel) {
 			for k in u32(0) ..< n {
 				gp0_write(cpu.r32(a + 4 + k * 4))
 			}
+			c.madr = tag & 0xffffff
 			if tag & 0x800000 != 0 {
 				break
 			}
