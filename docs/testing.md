@@ -692,7 +692,8 @@ mismatched load is fatal.
 
 `tests/wasi/pad.mjs` checks the touch pad's layout on 16 screens (every
 control in the safe area, 48 px or more, none over another or, upright, over
-the picture) and its sums, under Node alone. `tests/wasi/touch.mjs` drives
+the picture) and its sums, under Node alone; given a `launcher.wasm`, the same
+of the places the page has from it. `tests/wasi/touch.mjs` drives
 the page in Chromium's touch emulation (an iPhone 15 Pro's, an iPad's and a
 small Android's screen, both ways up) with host.wasm in place of play.wasm:
 several fingers at once, slides, the sticks' range, what reaches the control

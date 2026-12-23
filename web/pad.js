@@ -14,8 +14,9 @@
 //     floats: its middle is where the finger lands, and follows a finger
 //     that outruns its reach.
 //
-// Places come from padLayout, for the screen's size and safe area, sideways
-// and upright apart. The player can move, size and hide each control (edit);
+// Places come from the launcher (web/launcher.js place), which the app lays
+// its pad out with too, or from this file's own layout without it, for the
+// screen's size and safe area, sideways and upright apart. The player can move, size and hide each control (edit);
 // that, the opacity and the rest of the settings stay in localStorage.
 //
 // The page around it (web/phone.css) gives it the look of the disc's console.
@@ -32,8 +33,18 @@ const BUTTONS = 17;
 
 // The smallest a finger's target gets, across (px).
 export const TARGET_MIN = 48;
-// How far outside a button a finger still holds it (px).
+// How far outside a button a finger still holds it (px), where the launcher
+// does not say.
 const SLACK = 10;
+// As in the app (core/touch.odin): how far from a face button's middle, in its
+// radii, a finger holds it, and from the d-pad's middle.
+const FACE_REACH = 1.45, DPAD_REACH = 1.35;
+// A finger down this near a stick, in its radii, leans it where it stands;
+// the cap moves by this part of the radius.
+const STICK_NEAR = 2.2, STICK_LEAN = 0.42;
+// The smallest a finger's target gets with the launcher's places, slack and
+// all (px).
+const TARGET_LEAST = 44;
 // A finger between two face buttons holds both when it is this much nearer
 // one than the other at most (px).
 const BOTH = 9;
@@ -78,12 +89,22 @@ export const FACE = [
 	{ button: B.WEST, x: -1, y: 0, name: "Square", cls: "squ", d: "M5 5h14v14H5z" },
 ];
 
+// The launcher's kinds (docs/launcher-module.md) each control is made of; the
+// first gives its place, or HOLLOW the d-pad's and the face buttons' own.
+const KINDS = { dpad: [4, 5, 6, 7], face: [3, 1, 0, 2], lstick: [17], rstick: [18], l1: [8], r1: [9], l2: [10], r2: [11], l3: [12], r3: [13], select: [14], start: [15] };
+const RING = 17, CAP = 18, CAP_PART = { x: 0, y: 0, w: 0.62, h: 0.62 };
+const DPAD = 16, MENU = 19, PICTURE = 20, UNIT = 21;
+
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // The controls' places on a screen of w by h px with safe area `safe`
 // ({top, right, bottom, left}): {portrait, picture: {x, y, w, h},
-// menu: {x, y}, controls: [{...CONTROLS row, x, y (its middle), u (its scale), off}]}.
-export function padLayout(w, h, safe, settings = DEFAULTS) {
+// menu: {x, y}, slack, controls: [{...CONTROLS row, x, y (its middle), hw, hh
+// (half its size), u (its scale), off, at and fr (a face button's middle and
+// radius, of hw)}]}. places: the launcher's, {w, h, safe, size} to its rows of
+// [x, y, hw, hh], else this file's own.
+export function padLayout(w, h, safe, settings = DEFAULTS, places = null) {
+	if (places) return placed(w, h, safe, settings, places);
 	const portrait = h > w;
 	const user = clamp(settings.size, 0.8, 1.3);
 	let u = clamp(Math.min(w, h) / 393, 0.9, 1.35) * user;
@@ -147,11 +168,45 @@ export function padLayout(w, h, safe, settings = DEFAULTS) {
 		const hw = (c.w ? c.w / 2 : c.r) * p.u, hh = (c.h ? c.h / 2 : c.r) * p.u;
 		p.x = clamp(p.x, Math.min(hw, w / 2), Math.max(w - hw, w / 2));
 		p.y = clamp(p.y, Math.min(hh, h / 2), Math.max(h - hh, h / 2));
-		return { ...c, ...p, hw, hh, off: !!mine?.off };
+		return { ...c, ...p, hw, hh, off: !!mine?.off, at: FACE_AT, fr: FACE_R };
 	});
 	// The page's menu button, between the shoulders or at the top.
 	const menu = portrait ? { x: w / 2, y: at.get("l1").y } : { x: w / 2, y: Math.max(safe.top, 4) + 24 };
-	return { w, h, portrait, picture, menu, controls };
+	return { w, h, portrait, picture, menu, controls, slack: SLACK };
+}
+
+// The launcher's places, with what the player moved.
+function placed(w, h, safe, settings, places) {
+	const portrait = h > w, rows = places(w, h, safe, clamp(settings.size, 0.8, 1.3));
+	const [u, slack] = rows[UNIT], own = settings.layout?.[portrait ? "portrait" : "landscape"] ?? {};
+	const [px, py, pw, ph] = rows[PICTURE];
+	const controls = CONTROLS.map((c) => {
+		const kinds = KINDS[c.id], mine = own[c.id];
+		let [x, y, hw, hh] = rows[c.kind === "dpad" ? DPAD : kinds[0]], at = 0, fr = 0;
+		if (c.kind === "face") {
+			// Triangle over cross, circle right of square.
+			const [t, r, b] = kinds.map((k) => rows[k]);
+			[x, y] = [t[0], (t[1] + b[1]) / 2];
+			hw = hh = r[0] - x + r[2];
+			[at, fr] = [(r[0] - x) / hw, r[2] / hw];
+		}
+		const parts = kinds.map((k) => ({ kind: k, x: (rows[k][0] - x) / hw, y: (rows[k][1] - y) / hh, w: rows[k][2] / hw, h: rows[k][3] / hh }));
+		// Made smaller, it is still enough for a finger.
+		const least = Math.min(1, (TARGET_LEAST / 2 - (c.kind === "stick" ? 0 : slack)) / (c.kind === "face" ? fr * hw : c.kind === "dpad" ? 0.33 * hw : Math.min(hw, hh)));
+		const s = mine?.s ? Math.max(clamp(mine.s, 0.6, 2), least) : 1;
+		[hw, hh] = [hw * s, hh * s];
+		if (mine?.x !== undefined) {
+			x = clamp(mine.x * w, Math.min(hw, w / 2), Math.max(w - hw, w / 2));
+			y = clamp(mine.y * h, Math.min(hh, h / 2), Math.max(h - hh, h / 2));
+		}
+		// Over the picture it is seen through.
+		const over = Math.abs(x - px) < hw + pw && Math.abs(y - py) < hh + ph;
+		return { ...c, x, y, hw, hh, u: u * s, off: !!mine?.off, at, fr, parts, over };
+	});
+	const picture = portrait ? { x: px - pw, y: py - ph, w: 2 * pw, h: 2 * ph } : { x: 0, y: 0, w, h };
+	const [mx, my, mw, mh] = rows[MENU];
+	const menu = { x: mx, y: my, hw: mw, hh: mh, over: Math.abs(mx - px) < mw + pw && Math.abs(my - py) < mh + ph };
+	return { w, h, portrait, picture, menu, controls, slack, placed: true };
 }
 
 const bit = (b) => 1 << b;
@@ -168,24 +223,23 @@ export function dpadBits(vx, vy, r) {
 // The buttons a finger at (x, y) holds, as bits: the nearest in reach, and a
 // second face button when it is between the two.
 export function buttonBits(layout, x, y) {
-	let best = SLACK, bits = 0;
+	if (layout.placed && layout.controls.some((c) => c.kind === "stick" && !c.off && Math.hypot(x - c.x, y - c.y) < c.hw)) return 0; // the stick's
+	const slack = layout.slack;
+	let best = Infinity, bits = 0;
 	for (const c of layout.controls) {
 		if (c.off) continue;
-		if (c.kind === "bar") {
-			const d = Math.hypot(Math.max(Math.abs(x - c.x) - c.hw, 0), Math.max(Math.abs(y - c.y) - c.hh, 0));
-			if (d < best) [best, bits] = [d, bit(c.button)];
-		} else if (c.kind === "round") {
-			const d = Math.max(Math.hypot(x - c.x, y - c.y) - c.hw, 0);
-			if (d < best) [best, bits] = [d, bit(c.button)];
+		if (c.kind === "bar" || c.kind === "round") {
+			const d = c.kind === "bar" ? Math.hypot(Math.max(Math.abs(x - c.x) - c.hw, 0), Math.max(Math.abs(y - c.y) - c.hh, 0)) : Math.max(Math.hypot(x - c.x, y - c.y) - c.hw, 0);
+			if (d < slack && d < best) [best, bits] = [d, bit(c.button)];
 		} else if (c.kind === "face") {
-			const near = FACE.map((f) => ({ f, d: Math.hypot(x - c.x - f.x * FACE_AT * c.hw, y - c.y - f.y * FACE_AT * c.hw) })).sort((a, b) => a.d - b.d);
-			const d = Math.max(near[0].d - FACE_R * c.hw, 0);
-			if (d >= best) continue;
+			const near = FACE.map((f) => ({ f, d: Math.hypot(x - c.x - f.x * c.at * c.hw, y - c.y - f.y * c.at * c.hw) })).sort((a, b) => a.d - b.d);
+			const r = c.fr * c.hw, reach = layout.placed ? (FACE_REACH - 1) * r : slack, d = Math.max(near[0].d - r, 0);
+			if (d >= reach || d >= best) continue;
 			best = d;
 			bits = bit(near[0].f.button);
 			// Not in the cluster's middle, where all four are as near.
 			const middle = Math.hypot(x - c.x, y - c.y) < 0.25 * c.hw;
-			if (!middle && near[1].d - near[0].d < BOTH && near[1].d - FACE_R * c.hw < SLACK) bits |= bit(near[1].f.button);
+			if (!middle && near[1].d - near[0].d < BOTH && near[1].d - r < reach) bits |= bit(near[1].f.button);
 		}
 	}
 	return bits;
@@ -307,6 +361,7 @@ export class TouchPad {
 	// The controls' pictures are the launcher's (web/launcher.js).
 	drawn(face) {
 		this.face = face;
+		this.places = (...a) => face.place(...a);
 		this.layer.classList.add("drawn");
 		for (const [id, node] of this.nodes) node.art = this.art(id, node);
 		if (this.layout) this.place();
@@ -318,33 +373,27 @@ export class TouchPad {
 		if (this.layout) this.place();
 	}
 
-	// What is drawn of a control: [the picture's kind, its middle and size as
-	// parts of the control's width and height, its element, its button].
+	// What is drawn of a control: {the picture's kind, its element, whether it
+	// can be held}.
 	art(id, { box, parts }) {
 		const c = CONTROLS.find((c) => c.id === id), all = [];
-		const add = (kind, x, y, w, h, button = -1, name, into = box) => {
+		const add = (kind, button = -1, name, into = box) => {
 			const e = el("div", "art");
 			if (name) named(e, name);
 			if (into === box) box.append(e);
 			else into.replaceChildren(e);
 			if (button >= 0) parts.push([button, e]);
-			all.push({ kind, x, y, w, h, e, held: button >= 0 });
+			all.push({ kind, e, held: button >= 0 || kind === CAP });
 		};
 		if (c.kind === "face") {
-			for (const f of FACE) add({ cro: 0, cir: 1, squ: 2, tri: 3 }[f.cls], f.x * FACE_AT / 2, f.y * FACE_AT / 2, FACE_R, FACE_R, f.button, f.name);
+			FACE.forEach((f, i) => add(KINDS.face[i], f.button, f.name));
 		} else if (c.kind === "dpad") {
-			// Each key from the rim nearly to the middle, on a pad 144 across.
-			const at = 38.5 / 144, long = 65 / 144, wide = 40 / 144;
-			add(4, 0, -at, wide, long, B.UP, "Up");
-			add(5, at, 0, long, wide, B.RIGHT, "Right");
-			add(6, 0, at, wide, long, B.DOWN, "Down");
-			add(7, -at, 0, long, wide, B.LEFT, "Left");
+			[[B.UP, "Up"], [B.RIGHT, "Right"], [B.DOWN, "Down"], [B.LEFT, "Left"]].forEach(([b, name], i) => add(KINDS.dpad[i], b, name));
 		} else if (c.kind === "stick") {
-			add(17, 0, 0, 1, 1);
-			const nub = parts[0][1];
-			add(18, 0, 0, 0.7, 0.7, -1, undefined, nub);
+			add(RING);
+			add(CAP, -1, undefined, parts[0][1]);
 		} else {
-			add({ l1: 8, r1: 9, l2: 10, r2: 11, l3: 12, r3: 13, select: 14, start: 15 }[id], 0, 0, 1, 1, c.button, c.name);
+			add(KINDS[id][0], c.button, c.name);
 		}
 		return all;
 	}
@@ -352,10 +401,11 @@ export class TouchPad {
 	// Paints a control's pictures for its size now. While fingers size it, the
 	// last ones are stretched.
 	paint(c) {
-		const skin = (this.ps1 ? 1 : 0) + (this.layout.portrait ? 0 : 2), sizing = this.editing && this.drags?.size > 0;
+		const skin = (this.ps1 ? 1 : 0) + (c.over ? 2 : 0), sizing = this.editing && this.drags?.size > 0;
 		for (const a of this.nodes.get(c.id).art) {
-			const w = a.w * 2 * c.hw * PAD_ROOM, h = a.h * 2 * c.hh * PAD_ROOM;
-			Object.assign(a.e.style, { width: `${w}px`, height: `${h}px`, left: `calc(50% + ${a.x * 2 * c.hw - w / 2}px)`, top: `calc(50% + ${a.y * 2 * c.hh - h / 2}px)` });
+			const p = a.kind === CAP ? CAP_PART : a.kind === RING ? c.parts[0] : c.parts.find((p) => p.kind === a.kind);
+			const w = p.w * 2 * c.hw * PAD_ROOM, h = p.h * 2 * c.hh * PAD_ROOM;
+			Object.assign(a.e.style, { width: `${w}px`, height: `${h}px`, left: `calc(50% + ${p.x * c.hw - w / 2}px)`, top: `calc(50% + ${p.y * c.hh - h / 2}px)` });
 			const key = `${skin} ${w} ${h} ${devicePixelRatio}`;
 			if (key === a.key || (sizing && a.key)) continue;
 			a.key = key;
@@ -442,7 +492,7 @@ export class TouchPad {
 		const w = this.root.clientWidth, h = this.root.clientHeight;
 		if (!w || !h) return;
 		const before = this.layout?.portrait;
-		this.layout = padLayout(w, h, this.safe(), this.settings);
+		this.layout = padLayout(w, h, this.safe(), this.settings, this.places);
 		if (before !== undefined && before !== this.layout.portrait) this.release();
 		for (const c of this.layout.controls) {
 			const { box } = this.nodes.get(c.id);
@@ -492,8 +542,9 @@ export class TouchPad {
 
 	// What a finger landing at (x, y) does.
 	land(x, y) {
-		const d = this.control("dpad");
-		if (!d.off && Math.abs(x - d.x) <= d.hw + SLACK && Math.abs(y - d.y) <= d.hh + SLACK) return { kind: "dpad", bits: 0 };
+		const d = this.control("dpad"), ring = this.layout.placed && this.layout.controls.some((c) => c.kind === "stick" && !c.off && Math.hypot(x - c.x, y - c.y) < c.hw);
+		const on = this.layout.placed ? !ring && Math.hypot(x - d.x, y - d.y) <= DPAD_REACH * d.hw : Math.abs(x - d.x) <= d.hw + SLACK && Math.abs(y - d.y) <= d.hh + SLACK;
+		if (!d.off && on && (!this.layout.placed || buttonBits(this.layout, x, y) === 0)) return { kind: "dpad", bits: 0 };
 		if (buttonBits(this.layout, x, y) !== 0) return { kind: "button", bits: 0 };
 		const L = this.layout;
 		// Upright, the picture is no stick; sideways its middle is not.
@@ -501,7 +552,7 @@ export class TouchPad {
 		if (Math.abs(x - L.w / 2) < NO_STICK * L.w / 2) return { kind: "none", bits: 0 };
 		const c = this.control(x < L.w / 2 ? "lstick" : "rstick");
 		if (c.off || [...this.fingers.values()].some((f) => f.stick === c)) return { kind: "none", bits: 0 };
-		const f = { kind: "stick", bits: 0, stick: c, side: c.side, x: c.x, y: c.y, tilt: [0, 0] };
+		const f = { kind: "stick", bits: 0, stick: c, side: c.side, x: c.x, y: c.y, tilt: [0, 0], near: this.layout.placed && Math.hypot(x - c.x, y - c.y) < STICK_NEAR * c.hw };
 		if (this.settings.floating) {
 			f.x = x;
 			f.y = y;
@@ -578,9 +629,11 @@ export class TouchPad {
 			const key = f ? `${f.x},${f.y},${f.nub}` : "";
 			if (key === c.drawn) continue;
 			c.drawn = key;
-			this.move(c, f ? f.x : c.x, f ? f.y : c.y);
-			nub.style.transform = f ? `translate(${f.nub[0]}px, ${f.nub[1]}px)` : "";
+			const stays = !f || f.near, lean = this.layout.placed ? STICK_LEAN : 1;
+			this.move(c, stays ? c.x : f.x, stays ? c.y : f.y);
+			nub.style.transform = f ? `translate(${f.nub[0] * lean}px, ${f.nub[1] * lean}px)` : "";
 			box.classList.toggle("on", !!f);
+			if (this.face) nub.firstChild.classList.toggle("on", !!f);
 		}
 	}
 

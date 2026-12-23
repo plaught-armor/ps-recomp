@@ -1181,18 +1181,22 @@ export class Phone {
 		const p = pad ? L.picture : { x: 0, y: 0, w: L.w, h: L.h };
 		Object.assign($("picture").style, { left: `${p.x}px`, top: `${p.y}px`, width: `${p.w}px`, height: `${p.h}px` });
 		$("stage").classList.toggle("upright", L.portrait && pad);
-		$("body").style.top = `${p.y + p.h}px`;
+		$("body").style.top = this.face ? "0" : `${p.y + p.h}px`;
 		Object.assign($("menu-open").style, { left: `${L.menu.x}px`, top: `${L.menu.y}px` });
 		$("opacity").max = this.face && !L.portrait ? "0.6" : "1"; // as they are drawn
 		$("opacity").value = String(this.pad.settings.opacity[this.pad.orient()]);
 		if (!this.face) return;
 		// The Menu light and the pad's body are the launcher's too.
-		const skin = (this.system === "ps1" ? 1 : 0) + (L.portrait && pad ? 0 : 2), key = `${skin} ${L.h} ${p.h}`;
+		const { hw, hh, over } = L.menu, skin = (this.system === "ps1" ? 1 : 0) + (over || !pad ? 2 : 0), key = `${skin} ${hw} ${hh}`;
 		if (key === this.painted) return;
 		this.painted = key;
-		$("menu-open").replaceChildren(this.face.pad(19, 48 * PAD_ROOM, 48 * PAD_ROOM, skin, false));
+		const art = this.face.pad(19, 2 * hw * PAD_ROOM, 2 * hh * PAD_ROOM, skin, false);
+		Object.assign(art.style, { width: `${2 * hw * PAD_ROOM}px`, height: `${2 * hh * PAD_ROOM}px` });
+		const wide = Math.max(48, 2 * hw);
+		Object.assign($("menu-open").style, { width: `${wide}px`, marginLeft: `${-wide / 2}px` });
+		$("menu-open").replaceChildren(art);
 		$("menu-open").setAttribute("aria-label", "Menu");
-		if (skin < 2) $("body").replaceChildren(this.face.pad(20, 4, L.h - p.y - p.h, skin, false));
+		$("body").replaceChildren(this.face.pad(20, 4, 4, skin & 1, false));
 	}
 
 	toast(text, ms = 0) {
