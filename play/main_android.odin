@@ -36,7 +36,7 @@ ANDROID_RELAUNCH :: 0x8002
 
 // The message that has the activity do what Back does (PlayActivity.MENU):
 // the touch pad's MENU button.
-ANDROID_MENU :: 0x8003
+ANDROID_MENU :: 0x8010
 
 @(export)
 SDL_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {

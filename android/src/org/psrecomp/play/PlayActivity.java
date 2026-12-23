@@ -53,7 +53,7 @@ public class PlayActivity extends SDLActivity {
     // the app again when this process ends (ANDROID_RELAUNCH).
     static final int RELAUNCH = COMMAND_USER + 2;
     // The touch pad's MENU button (ANDROID_MENU): what Back does in a game.
-    static final int MENU = COMMAND_USER + 3;
+    static final int MENU = COMMAND_USER + 16;
     // Back's codes for the console (core/back.odin Back): hold, then the
     // player's answer.
     private static final int BACK_HOLD = 0;
