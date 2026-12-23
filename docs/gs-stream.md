@@ -22,10 +22,8 @@ On the play page `?gpu=1` attaches `web/gs-gpu-worker.js`, a Worker the page
 makes (`web/gs-gpu-page.js`) that draws on a canvas over the player's
 (`web/gs-gpu.js`). Without WebGPU, when its shaders take over 30 seconds or
 when the device is lost, the player's own canvas and the software GS are
-back. `gpu=1` is not exact for two kinds of primitive over 2048 pixels: one
-that samples what its own earlier pixels wrote takes what was there before
-it, and one whose frame overlaps its own depth buffer may leave either's
-words. `gpu=exact` draws those one pixel at a time, slowly.
+back. Every primitive is drawn exactly, those included that sample what
+their own earlier pixels wrote or whose frame overlaps their depth buffer.
 
 A run drawn there keeps no save state and continues none: the GS's memory is
 the GPU's then, and a state is a copy of the module's.

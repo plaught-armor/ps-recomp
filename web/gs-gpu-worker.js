@@ -138,7 +138,7 @@ async function run(sab, control) {
 const shared = (memory) => (memory instanceof SharedArrayBuffer ? memory : memory.buffer);
 
 async function make(canvas, opts) {
-	gs = await GsGpu.make({ feedback: "fast", ...opts, canvas, onError: die });
+	gs = await GsGpu.make({ ...opts, canvas, onError: die });
 	if (dead) return;
 	const i = gs.info;
 	postMessage({ ready: { info: [i?.vendor, i?.architecture].filter(Boolean).join(" "), probed: gs.probed, soft: gs.soft } });

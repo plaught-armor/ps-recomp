@@ -703,9 +703,8 @@ async function startAudio(rate) {
 
 let worker = null;
 let present = null;
-// ?gpu=1: the WebGPU GS draws PS2 games where the browser has it; gpu=exact:
-// also where that takes a slow serial pass (web/gs-gpu.js, feedback).
-// a test version's own switch says when the address does not.
+// ?gpu=1: the WebGPU GS draws PS2 games where the browser has it. A test
+// version's own switch says when the address does not.
 const gpuWanted = (resume) => params.get("gpu") ?? (phone && !test ? tryGpu(resume, phone.system) : null);
 let gpu = null; // web/gs-gpu-page.js's, for the run
 let done = null;
@@ -1040,7 +1039,7 @@ function start(msg) {
 	$("log").textContent = "";
 	const canvas = $("screen");
 	const wanted = gpuWanted(msg.resume);
-	if (wanted === "1" || wanted === "exact") gpu = gsGpuStart({ screen: canvas, opts: { feedback: wanted === "1" ? "fast" : "exact", ...(test && JSON.parse(params.get("gpuopts") ?? "{}")) }, waitMs: test ? Number(params.get("gpuwait") ?? 30000) : undefined, log });
+	if (wanted === "1" || wanted === "exact") gpu = gsGpuStart({ screen: canvas, opts: test ? JSON.parse(params.get("gpuopts") ?? "{}") : {}, waitMs: test ? Number(params.get("gpuwait") ?? 30000) : undefined, log });
 	present = new Present(canvas, shared.present);
 	canvas.focus();
 	phone?.started(canvas, gpu?.picture);

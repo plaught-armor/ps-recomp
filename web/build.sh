@@ -105,8 +105,8 @@ done
 files="index.html page.css page.js worker.js readers.js wasi.js
 	play.html play.js play-worker.js store-worker.js store.js state.js band.js band-worker.js learn.js native.js sdl.js net.js keys.js layout.js present.js audio.js
 	own.js try.js disc-info.js launcher.js phone.js phone.css pad.js disc-worker.js manifest.webmanifest icon-180.png icon-192.png icon-512.png icon-maskable.png
-	gs-gpu.js gs-gpu-page.js gs-gpu-worker.js gs-gpu-bench.js gs-gpu-core.wgsl gs-gpu-pixel.wgsl gs-gpu-raster.wgsl
-	gs-gpu-serial.wgsl gs-gpu-mem.wgsl gs-gpu-probe.wgsl gs-gpu-show.wgsl"
+	gs-gpu.js gs-gpu-page.js gs-gpu-worker.js gs-gpu-bench.js gs-gpu-core.wgsl gs-gpu-pixel.wgsl gs-gpu-setup.wgsl gs-gpu-bin.wgsl gs-gpu-raster.wgsl
+	gs-gpu-serial.wgsl gs-gpu-ordered.wgsl gs-gpu-mem.wgsl gs-gpu-probe.wgsl gs-gpu-show.wgsl"
 for f in $files; do
 	cp "$root/web/$f" "$out/$f"
 done

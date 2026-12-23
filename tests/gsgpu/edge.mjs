@@ -131,6 +131,33 @@ const CASES = {
 			draw(3, i, rnd() < 0.5 ? t : [t[1], t[0], t[2]]);
 		}
 	},
+	// Depths on whole numbers, a hair off them, steep and flat, which decide
+	// whether a pixel's depth comes from the triangle's plane or the long way.
+	planes() {
+		for (let i = 0; i < 24; i++) {
+			const zpsm = pick(0x30, 0x31, 0x32, 0x3a);
+			const top = zpsm === 0x30 ? 2 ** 32 - 1 : zpsm === 0x31 ? 2 ** 24 - 1 : 65535;
+			state(i, { flags: F.IIP | F.COLCLAMP | Z | pick(0, F.ABE), zpsm, sx1: 300, sy1: 200, ztst: pick(2, 3) });
+			for (let k = 0; k < 6; k++) {
+				const base = Math.floor(rnd() * top), x = int(0, 200), y = int(0, 150), n = 16 << int(0, 3), slope = pick(0, 0, 1, 2, 3, 1000, top / n / 4);
+				const at = (dx, dy) => vert(x + dx, y + dy, Math.min(top, Math.max(0, Math.floor(base + (dx + dy * pick(0, 1, 2)) * slope))), colour());
+				draw(3, i, [at(0, 0), at(n, 0), at(0, n), at(n, 0), at(0, n), at(n, n), at(-n, int(0, 9)), at(n * 2 + 1, 3), at(int(0, 9), n)]);
+			}
+		}
+	},
+	// Half a screen each on their own frame, as a full-screen pass of two
+	// triangles: the texel under a pixel, ones beside it either way, scaled.
+	selftri() {
+		for (let i = 0; i < 8; i++) {
+			const fpsm = pick(0, 0, 1, 2), st = rnd() < 0.4;
+			state(i, { flags: F.TME | F.FLAT | F.COLCLAMP | F.TCC | pick(0, F.BILINEAR) | (st ? 0 : F.FST) | pick(0, F.ABE), fpsm, tpsm: fpsm, tfx: 1, tw: 512, th: 512, tbw: 8, sx1: 300, sy1: 200, wms: pick(0, 1, 2), wmt: pick(0, 1, 2), region: [int(0, 20), int(200, 400), 0, int(150, 300)], tbp: 0, self: 1 });
+			const [x, y, w_, h] = [int(0, 40), int(0, 40), int(100, 250), int(70, 150)];
+			const [du, dv] = pick([0, 0], [0.5, 0.5], [0.5, 0.5], [1.5, 0.5], [0, 1], [-1, 0.5], [0.5, -1], [-3.5, 2.5]);
+			const k = pick(1, 1, 1, 0.5);
+			const c = (px, py) => vert(px, py, 0, colour(), { u: x + (px - x) * k + du, v: y + (py - y) * k + dv, s: (x + (px - x) * k + du) / 512, t: (y + (py - y) * k + dv) / 512, q: 1 });
+			draw(3, i, [c(x, y), c(x + w_, y), c(x, y + h), c(x + w_, y), c(x, y + h), c(x + w_, y + h)]);
+		}
+	},
 	// A sprite on its own frame: itself, texels below and right, above and
 	// left (each pixel then sees earlier ones), scaled, beside itself.
 	self() {

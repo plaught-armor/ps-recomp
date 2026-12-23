@@ -6,7 +6,7 @@
 //
 //     node tests/gsgpu/play.mjs <page dir> <disc.iso> <out dir>
 //         [--shots 60,120,...] [--seconds n] [--mode sw|gpu]... [--lose]
-//         [--no-webgpu] [--window] [--gpu exact|1] [--specialize off|async]
+//         [--no-webgpu] [--window] [--specialize off|async]
 //
 // <page dir> is web/build.sh's out dir; on SwiftShader build play.wasm with
 // -define:PS_GSS_PATIENCE=600, or a slow frame counts as a lost GPU. Exits 1 when a picture differs or a
@@ -20,12 +20,11 @@ import path from "node:path";
 
 const [dir, disc, out, ...rest] = process.argv.slice(2);
 if (!out) throw new Error("usage: play.mjs <page dir> <disc.iso> <out dir> [options]");
-let shots = "60,120,180,240,300", seconds = 600, modes = [], lose = false, none = false, window_ = false, gpu = "exact", specialize = "off";
+let shots = "60,120,180,240,300", seconds = 600, modes = [], lose = false, none = false, window_ = false, specialize = "off";
 for (let i = 0; i < rest.length; i++) {
 	if (rest[i] === "--shots") shots = rest[++i];
 	else if (rest[i] === "--seconds") seconds = +rest[++i];
 	else if (rest[i] === "--mode") modes.push(rest[++i]);
-	else if (rest[i] === "--gpu") gpu = rest[++i];
 	else if (rest[i] === "--specialize") specialize = rest[++i];
 	else if (rest[i] === "--no-webgpu") none = true;
 	else if (rest[i] === "--lose") lose = true;
@@ -83,7 +82,7 @@ for (const mode of modes) {
 	const last = Math.max(...shots.split(",").map(Number));
 	for (const e of window_ ? [] : ["PS_HEADLESS=1", `PS_SHOT=${shots}`, `PS_FRAMES=${last + 1}`]) q.append("env", e);
 	if (mode === "gpu") {
-		q.set("gpu", gpu);
+		q.set("gpu", "1");
 		q.set("gpuopts", JSON.stringify({ specialize }));
 		q.set("gpuwait", "300000"); // SwiftShader compiles slowly
 	}

@@ -23,7 +23,7 @@ const RUNS = +(process.env.RUNS ?? 9);
 
 function measure(name, stream, setup) {
 	const g = new GsGpu(device, {}, { specialize: "off" });
-	g.fixed = { upload: 1, copy: 2, scanout: 3, raster: 4, snap: 5, serial: 6 };
+	g.fixed = new Proxy({}, { get: (_, k) => k });
 	if (setup) {
 		g.exec(setup);
 		g.submit();

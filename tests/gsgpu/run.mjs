@@ -5,8 +5,8 @@
 // speed.
 //
 //     node tests/gsgpu/run.mjs <.gss, .gss.gz or dir>... [--only regexp]
-//         [--specialize off|sync|async] [--soft] [--feedback fast] [--json out]
-//         [--every n] [-v]
+//         [--specialize off|sync|async] [--soft] [--tile 16] [--cell 8] [--no-late]
+//         [--json out] [--every n] [-v]
 //     node tests/gsgpu/run.mjs --worker <.gss>...   through web/gs-gpu-worker.js
 //         and its ring, the last picture's canvas in --shot <png>
 //     node tests/gsgpu/run.mjs --bench <frames> [--load x]   web/gs-gpu-bench.js
@@ -39,7 +39,9 @@ for (let i = 2; i < process.argv.length; i++) {
 	if (a === "--only") only = new RegExp(process.argv[++i]);
 	else if (a === "--specialize") opts.specialize = process.argv[++i];
 	else if (a === "--soft") opts.soft = true;
-	else if (a === "--feedback") opts.feedback = process.argv[++i];
+	else if (a === "--tile") opts.tile = +process.argv[++i];
+	else if (a === "--cell") opts.cell = +process.argv[++i];
+	else if (a === "--no-late") opts.late = false;
 	else if (a === "--json") json = process.argv[++i];
 	else if (a === "--every") every = +process.argv[++i];
 	else if (a === "--worker") worker = true;
@@ -93,7 +95,7 @@ if (worker) {
 	let failed = 0;
 	for (const [i, f] of files.entries()) {
 		const { page } = await open(false);
-		const r = await page.evaluate(([u, o]) => window.throughWorker(u, o), [`${base}/gss/${i}/${path.basename(f)}`, { ...opts, feedback: opts.feedback ?? "exact" }]);
+		const r = await page.evaluate(([u, o]) => window.throughWorker(u, o), [`${base}/gss/${i}/${path.basename(f)}`, opts]);
 		const ok = r.bad === 0 && r.consumer === 0;
 		failed += +!ok;
 		console.log(`${ok ? "ok  " : "FAIL"} ${path.basename(f)} through the Worker: ${JSON.stringify(r)}`);
