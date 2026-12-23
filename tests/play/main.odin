@@ -101,6 +101,9 @@
 //   next run uses the stored blob (test_vu_captures). VU_CAPTURE=0, or a
 //   compat child with it unset, opens no capture file; unset, a miss
 //   capture opens it, and a run that adds nothing appends nothing.
+// - check: the phone check goes on after a scene however it ended, stops
+//   where the player stops it and goes on from there (test_check); and the
+//   record a scene's run leaves, in turns or cut short (test_perf_record).
 // It is all removed at the end whether the test passes or fails. Build it
 // with -define:COMMIT=test: a dev build never uses a stored blob.
 package main
@@ -248,6 +251,8 @@ main :: proc() {
 	// Without threads (core.THREADS) a compat child cannot watch its parent.
 	if core.THREADS {test_orphan()}
 	test_line_row()
+	test_check()
+	test_perf_record()
 	test_library()
 	test_documents()
 	test_export()
@@ -537,7 +542,6 @@ ps2_disc :: proc(code: ..u32) -> []u8 {
 
 // A PS2 disc that draws PS2_PACKET, turns the display on and counts
 // (PS2_SHOW).
-@(private = "file")
 ps2_show_disc :: proc() -> []u8 {
 	return discimg.make_iso(PS2_CNF, sub_name = "SLUS_123.45;1", sub = string(elf_at({text = 0x00100000, code = PS2_SHOW[:], data = string(slice.to_bytes(PS2_PACKET[:]))})))
 }

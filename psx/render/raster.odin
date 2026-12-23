@@ -900,6 +900,7 @@ stream_sync :: proc(count := true) {
 @(private)
 stream_worker :: proc(th: ^thread.Thread) {
 	sb := &stream.bands[th.user_index]
+	core.perf_thread()
 	for {
 		t := sb.tail
 		if t == sync.atomic_load(&stream.head) {
@@ -1001,6 +1002,7 @@ raster_run :: proc() {
 
 @(private)
 raster_worker :: proc(_: ^thread.Thread) {
+	core.perf_thread()
 	for {
 		sync.sema_wait(&raster.go)
 		raster_take()

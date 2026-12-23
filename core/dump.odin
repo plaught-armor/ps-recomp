@@ -73,12 +73,19 @@ headless_init :: proc() -> bool {
 	return true
 }
 
-// Whether the run is over at emulated vblank n (FRAMES), saying so.
+// Whether the run is over at emulated vblank n (FRAMES, or PERF_SECS's time),
+// saying so.
 frames_done :: proc(n: u64) -> bool {
 	vblank = n
+	if perf_done() {
+		perf_why("measured")
+		fmt.eprintfln("frames: %d, the record's time is up", n)
+		return true
+	}
 	if frames == 0 || n < frames {
 		return false
 	}
+	perf_why("frames")
 	fmt.eprintfln("frames: %d reached", n)
 	return true
 }

@@ -535,6 +535,7 @@ spu_event :: proc() {
 @(private)
 spu_mixer_thread :: proc(_: ^thread.Thread) {
 	m := &spu_mixer
+	core.perf_thread()
 	for {
 		sync.sema_wait(&m.wake)
 		for d := m.done; d != sync.atomic_load_explicit(&m.posted, .Acquire); d += 1 {

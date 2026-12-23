@@ -1,0 +1,92 @@
+// Made by shaders/gsc (build.sh) from web/gs-gpu.js's SPEC: not by hand.
+package ps2_gs
+
+// A state's fields a pipeline may have compiled in.
+@(private)
+Gsc_Field :: enum u8 {
+	FPSM,
+	ZPSM,
+	ZTST,
+	ZWR,
+	ATE,
+	ATST,
+	AFAIL,
+	DATE,
+	DATM,
+	ABE,
+	PABE,
+	FBA,
+	CLAMP,
+	FMSK,
+	BA,
+	BB,
+	BC,
+	BD,
+	TME,
+	TPSM,
+	TFX,
+	TCC,
+	CPSM,
+	AEM,
+	WMS,
+	WMT,
+	FST,
+	FLAT,
+	BILINEAR,
+	MMIN,
+	LCM,
+	FGE,
+	SCAN,
+}
+
+// Each field's word (0: a, 1: b), shift and width.
+@(private, rodata)
+gsc_fields := [Gsc_Field][3]u8 {
+	.FPSM = {0, 0, 3},
+	.ZPSM = {0, 3, 3},
+	.ZTST = {0, 6, 2},
+	.ZWR = {0, 8, 1},
+	.ATE = {0, 9, 1},
+	.ATST = {0, 10, 3},
+	.AFAIL = {0, 13, 2},
+	.DATE = {0, 15, 1},
+	.DATM = {0, 16, 1},
+	.ABE = {0, 17, 1},
+	.PABE = {0, 18, 1},
+	.FBA = {0, 19, 1},
+	.CLAMP = {0, 20, 1},
+	.FMSK = {0, 21, 1},
+	.BA = {0, 22, 2},
+	.BB = {0, 24, 2},
+	.BC = {0, 26, 2},
+	.BD = {0, 28, 2},
+	.TME = {1, 0, 1},
+	.TPSM = {1, 1, 4},
+	.TFX = {1, 5, 2},
+	.TCC = {1, 7, 1},
+	.CPSM = {1, 8, 1},
+	.AEM = {1, 9, 1},
+	.WMS = {1, 10, 2},
+	.WMT = {1, 12, 2},
+	.FST = {1, 14, 1},
+	.FLAT = {1, 15, 1},
+	.BILINEAR = {1, 16, 1},
+	.MMIN = {1, 17, 3},
+	.LCM = {1, 20, 1},
+	.FGE = {1, 21, 1},
+	.SCAN = {1, 22, 2},
+}
+
+// The bits of specialization constant 4.
+@(private)
+Gsc_Flag :: enum u32 {
+	SOFT,
+	BIGTRI,
+	HAS_TRI,
+	SNAP,
+	NEEDF,
+	NEEDZ,
+	GENERIC,
+	ORDERED,
+	WIDE,
+}

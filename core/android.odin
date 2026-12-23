@@ -66,6 +66,39 @@ android_band_workers :: proc() -> int {
 	return max(big - 1, 1)
 }
 
+// The game under way: <data>/playing holds its image's library path from the
+// game's start to its end (exit), so a start that finds one knows the phone
+// closed the app with a game open. No state of the console outlives that (a
+// native build's state is its own process's): the memory cards do, each
+// write of theirs on storage before the game reads the answer or, for a PS2
+// card's raw pages, by the next vblank.
+playing_begin :: proc(path: string) {
+	if at, ok := playing_file(); ok {
+		_ = write_file_atomic(at, transmute([]u8)path)
+	}
+}
+
+playing_end :: proc() {
+	if at, ok := playing_file(); ok {_ = os.remove(at)}
+}
+
+// The path of the game the phone closed, "" for none; asked once.
+playing_left :: proc(allocator := context.allocator) -> string {
+	at, ok := playing_file()
+	if !ok {return ""}
+	path, err := os.read_entire_file(at, allocator)
+	if err != nil {return ""}
+	_ = os.remove(at)
+	return string(path)
+}
+
+@(private = "file")
+playing_file :: proc() -> (path: string, ok: bool) {
+	data := data_dir(context.temp_allocator) or_return
+	path, _ = filepath.join({data, "playing"}, context.temp_allocator)
+	return path, true
+}
+
 @(private = "file", default_calling_convention = "c")
 foreign libdl {
 	dladdr :: proc(addr: rawptr, info: ^Dl_Info) -> i32 ---

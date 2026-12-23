@@ -340,7 +340,9 @@ draw :: proc() {
 			core.capture_frame(pix, w, h, cpu.presents)
 		}
 	}
+	t0 := time.tick_now()
 	sdl.RenderPresent(host.renderer)
+	host.shown_wait = time.tick_since(t0)
 	fps_frame()
 	for _ in 1 ..< (host.vsync ? host.vsync_shows : 1) {
 		// The back buffer is undefined after a present: draw it again.

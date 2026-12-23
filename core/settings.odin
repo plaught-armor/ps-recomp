@@ -22,6 +22,8 @@ Setting :: enum {
 	Irx, // PS2: 0 to HLE the IOP modules instead of running them
 	Native, // 0 runs the game interpreted
 	Covers, // launcher: 0 stops downloading cover art
+	Gsgpu, // PS2: the GS in compute shaders, ps2/gs/gsc.odin
+	Perf, // Android: what the app asks of the phone (perf_android.odin)
 }
 
 SETTING_NAMES :: [Setting]string {
@@ -31,6 +33,8 @@ SETTING_NAMES :: [Setting]string {
 	.Irx    = "IRX",
 	.Native = "NATIVE",
 	.Covers = "COVERS",
+	.Gsgpu  = "GSGPU",
+	.Perf   = "PERF",
 }
 
 // The longest value a row keeps, in bytes; a longer row is skipped.

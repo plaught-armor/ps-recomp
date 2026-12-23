@@ -6,6 +6,7 @@ package ps2_host
 import "core:fmt"
 import "core:hash/xxhash"
 import "core:os"
+import "core:path/filepath"
 import "ps:core/coldsort"
 import "core:strconv"
 import "core:strings"
@@ -43,8 +44,15 @@ vblog_hash: bool
 hw: bool // the Vulkan GS draws and presents
 @(private)
 last: time.Tick
+@(private = "file")
+work_mark: time.Tick // the end of the last vblank's wait, for core.perf_frame
 @(private)
 audio_tick: time.Tick
+// When the sections' clock started, for a recorded run (quit).
+@(private = "file")
+prof_t0: time.Tick
+@(private = "file")
+prof_c0: u64
 @(private)
 audio_speed := core.Audio_Speed{value = 1}
 @(private)
@@ -160,7 +168,7 @@ platform_init :: proc(title: cstring) -> bool {
 	core.learn_cpu(.Ee, &cpu.state.cycles, cpu.CYCLES_PER_INSN, proc(a: u32) -> u32 {return mem.rd32(a)}, mem.RAM_SIZE, false, mem.ram)
 	st := core.env("STATS")
 	stats, stats_each, stats_every = st == "1" || st == "2" || st == "3", st == "2" || st == "3", st == "3"
-	cpu.prof_on = stats
+	cpu.prof_on = stats || core.perf_recording()
 	// PACE=<hz> paces a headless run too (netplay tests; a different
 	// rate on each peer stands in for clock drift).
 	if core.headless {
@@ -210,6 +218,25 @@ platform_init :: proc(title: cstring) -> bool {
 	// resolution (default 1 headless, 3 in a window). With no device the
 	// Vulkan GS can use, the software GS too.
 	hw = gs.HW && core.env("SW") != "1"
+	// GSGPU=1: the GS in compute shaders, on any Vulkan 1.1 device, at the
+	// native resolution (gs/gsc.odin); auto, Android's default, only on a
+	// device that passes its check. Not with the texture hooks, which want
+	// the GS here to draw.
+	streams := false
+	when ODIN_ARCH != .wasm32 {
+		gpu := core.env("GSGPU")
+		ANDROID :: ODIN_PLATFORM_SUBTARGET == .Android
+		if gpu == "" && ANDROID {gpu = "auto"}
+		if hw && (gpu == "1" || gpu == "auto") && core.env("TEXTURE_DUMP") == "" && core.env("TEXTURE_PACK") == "" {
+			path: string
+			if data, ok := core.data_dir(context.temp_allocator); ok {path, _ = filepath.join({data, "gsc-cache"}, context.allocator)}
+			n := strconv.parse_int(core.env("BANDS")) or_else 1
+			when ANDROID {if core.env("BANDS") == "" {n = core.android_band_workers()}}
+			streams = gs.gsc_start(gpu != "auto", path, n)
+			hw = !streams
+			if !streams {fmt.eprintln("ps2: this device cannot draw the GS in compute shaders")}
+		}
+	}
 	if v := core.env("VBLOG"); v != "" {
 		lo, _, hi := strings.partition(v, "-")
 		vblog = {strconv.parse_int(lo) or_else 0, strconv.parse_int(hi) or_else 0}
@@ -240,7 +267,6 @@ platform_init :: proc(title: cstring) -> bool {
 	}
 	// GSGPU=1 on the web: the host's GPU consumer draws from the stream of
 	// gs/gsstream.odin. With none, or once it is lost, the software GS does.
-	streams := false
 	when ODIN_ARCH == .wasm32 {
 		if core.env("GSGPU") == "1" {
 			streams = gs.gss_live_start(bands_set ? bands : 1)
@@ -313,6 +339,8 @@ platform_init :: proc(title: cstring) -> bool {
 	audio_init(core.headless)
 	last = time.tick_now()
 	audio_tick = last
+	prof_t0, prof_c0 = last, cpu.prof_now()
+	core.perf_parts_hook = perf_parts
 	if v, ok := core.env_lookup("SHOT"); ok {
 		for item in strings.split(v, ",", context.temp_allocator) {
 			if f, ok2 := strconv.parse_int(item); ok2 && f > 0 {append(&shots, f)}
@@ -351,6 +379,41 @@ audio_host_speed :: proc() -> f64 {
 // Called by quit before the counters are printed; nil none.
 quit_hook: proc()
 
+// What the vblank's own work is spent on, in ns since the start of a recorded
+// run: a frame's PRESENT section and the waits around it, told apart.
+@(private = "file")
+Shown_Part :: enum {
+	GS_WAIT, // for the GS's thread to have run all the frame's data
+	GPU_WAIT, // for the graphics chip to have drawn the picture to show
+	UPLOAD, // the picture's copy to a texture
+	FLIP, // the window's drawing and its handing to the display
+}
+@(private = "file")
+shown_ns: [Shown_Part]u64
+
+@(private = "file")
+shown_mark :: #force_inline proc(p: Shown_Part, t: ^time.Tick) {
+	if !core.perf_recording() {return}
+	now := time.tick_now()
+	shown_ns[p] += u64(time.tick_diff(t^, now))
+	t^ = now
+}
+
+// core.perf_parts_hook: each section's time so far. The clock the sections
+// count is read against the monotonic one since the start.
+@(private = "file")
+perf_parts :: proc() {
+	when ODIN_ARCH != .wasm32 {
+		if c, p, n := gs.gsc_costs(); n > 0 {
+			core.perf_part("GS_RECORD", c)
+			core.perf_part("GPU", p)
+		}
+	}
+	ms := time.duration_milliseconds(time.tick_diff(prof_t0, time.tick_now())) / f64(max(cpu.prof_now() - prof_c0, 1))
+	for p in cpu.Prof {core.perf_part(fmt.tprint(p), f64(cpu.prof[p]) * ms)}
+	for p in Shown_Part {core.perf_part(fmt.tprint(p), f64(shown_ns[p]) / 1e6)}
+}
+
 // Exit, after writing the memory card's pending blocks and printing the
 // fallback counters when built with them, the VU1 program counters when
 // VU1_STATS is set, and the unmapped access counts when some went unlogged.
@@ -358,12 +421,17 @@ quit_hook: proc()
 @(private)
 quit :: proc(code: int, reason := "") -> ! {
 	iop.mcraw_flush_all() // the card's last changes, before anything else can fail
+	core.perf_end() // before the work of ending is counted
 	when ODIN_ARCH != .wasm32 {
 		gs.gst_join(.Quit)
 		if core.env("GST_STATS") == "1" {gs.gst_print()}
 	}
 	if quit_hook != nil {quit_hook()}
 	if code == 0 {thumb_save()}
+	when ODIN_ARCH != .wasm32 {
+		if stats {gs.gsc_print()}
+		gs.gsc_stop()
+	}
 	when cpu.FALLBACK_COUNT {cpu.fallback_print()}
 	vu.vu_stats_print()
 	cpu.unmapped_print()
@@ -386,20 +454,30 @@ vblank_frame :: proc() {
 	core.on_host_stack(proc(_: rawptr) {vblank_work()})
 }
 
+// The event loop holding a vblank this long is no work of the frame's.
+@(private = "file")
+AWAY :: 250 * time.Millisecond
+
 @(private = "file")
 vblank_work :: proc() {
 	// Nothing outlives a frame in the temp arena; without this it grows
 	// with every DMA transfer gathered into it.
 	free_all(context.temp_allocator)
+	mark := time.tick_now()
 	when ODIN_ARCH != .wasm32 {
 		gs.gst_join(.Vblank)
 		if gs.gst_on {gs.gst_temp()}
 	}
+	shown_mark(.GS_WAIT, &mark)
 	vblank += 1
 	if gs.tex_hook_on {gs.tex_dump_frame()}
 	ev: sdl.Event
+	mark = time.tick_now()
 	for sdl.PollEvent(&ev) {
-		if ev.type == .QUIT {quit(0)}
+		if ev.type == .QUIT {
+			core.back_closed()
+			quit(0)
+		}
 		// Android's Back: held until the player answers. Pacing starts
 		// again from now on its own ("far behind" below).
 		switch core.back_hold(ev) {
@@ -412,6 +490,12 @@ vblank_work :: proc() {
 		if ev.type == .KEYDOWN {state_key(ev.key)}
 		// A finger lifted while the app is away is never reported.
 		if ev.type == .WINDOWEVENT && ev.window.event == .FOCUS_LOST && core.touch_ui {core.touch_release()}
+	}
+	// SDL holds the loop above while the app is away, and Back's question
+	// while the player answers: neither is the next frame's work.
+	if d := time.tick_since(mark); d > AWAY {
+		core.perf_gap(d)
+		if work_mark != {} {work_mark = time.tick_add(work_mark, d)}
 	}
 	if core.touch_ui {
 		pw, ph: i32
@@ -444,25 +528,39 @@ vblank_work :: proc() {
 	w, h := gs.scanout()
 	shown = {w, h}
 	if w > 0 && h > 0 && !core.headless && !hw && !rerun {
-		// A screen scanout kept as it was is in the texture already, unless
-		// a frame since (a rerun) filled it without an upload.
-		if i32(h) > tex_h {
+		mark = time.tick_now()
+		src := sdl.Rect{0, 0, i32(w), i32(h)}
+		px, drawn := raw_data(&gs.screen), false
+		when ODIN_ARCH != .wasm32 {
+			// The compute GS's picture, the last frame's.
+			if gs.gsc_on() {
+				drawn = true
+				pic, pw, ph, ok := gs.gsc_shown()
+				shown_mark(.GPU_WAIT, &mark)
+				// None yet: the screen, black.
+				if ok {px, src.w, src.h = raw_data(pic), i32(pw), i32(ph)}
+			}
+		}
+		if src.h > tex_h {
 			// A PAL picture past 512 lines.
 			if t := sdl.CreateTexture(ren, .ABGR8888, .STREAMING, gs.DISP_W, gs.DISP_H); t != nil {
 				sdl.DestroyTexture(tex)
 				tex, tex_h, tex_stale = t, gs.DISP_H, true
 			} else {
-				h = int(tex_h)
+				src.h = tex_h
 			}
 		}
-		if gs.scan_fresh || tex_stale {sdl.UpdateTexture(tex, &{0, 0, gs.DISP_W, tex_h}, &gs.screen, gs.DISP_W * 4)}
-		tex_stale = false
-		src := sdl.Rect{0, 0, i32(w), i32(h)}
+		// A screen scanout kept as it was is in the texture already, unless
+		// a frame since (a rerun) filled it without an upload.
+		if drawn || gs.scan_fresh || tex_stale {sdl.UpdateTexture(tex, &{0, 0, gs.DISP_W, tex_h}, px, gs.DISP_W * 4)}
+		tex_stale = drawn
+		shown_mark(.UPLOAD, &mark)
 		sdl.RenderClear(ren)
 		dst := picture_rect(ren)
 		sdl.RenderCopy(ren, tex, &src, &dst)
 		if core.touch_ui {touch_draw()}
 		sdl.RenderPresent(ren)
+		shown_mark(.FLIP, &mark)
 	} else if gs.scan_fresh {
 		tex_stale = true
 	}
@@ -548,11 +646,13 @@ vblank_work :: proc() {
 	// queue drains at the host's speed, not the clocks': hold the sound's
 	// drift learning, as at the resync.
 	last = time.tick_add(last, length + nudge)
+	if work_mark != {} {core.perf_frame(time.tick_diff(work_mark, now), length + nudge, time.tick_diff(last, now) > 0)}
+	defer work_mark = time.tick_now()
 	if late := time.tick_diff(last, now); late > length / 4 {
 		core.audio_settle()
 		if late > length {last = now}
 	}
-	if d := time.tick_diff(now, last); d > 0 {time.sleep(d)}
+	core.perf_wait(last)
 	if stats || core.gamedata.on {stats_pace += time.tick_since(now)}
 }
 

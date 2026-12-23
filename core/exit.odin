@@ -14,6 +14,8 @@ exit_hook: proc(reason: string)
 // is the error, already printed, for a failure whose path prints more
 // after it (registers, counters); "" leaves the hook stderr's last lines.
 exit :: proc(code: int, reason := "") -> ! {
+	perf_end()
+	when ODIN_PLATFORM_SUBTARGET == .Android {playing_end()}
 	if code != 0 && exit_hook != nil {
 		hook := exit_hook
 		exit_hook = nil // once, should the hook itself fail and exit

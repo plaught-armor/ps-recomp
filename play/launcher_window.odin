@@ -65,6 +65,11 @@ launcher :: proc(exe: string) -> int {
 	// The controller database's mappings, and DEVICE= pinning the footer's
 	// prompts, as in a game.
 	core.input_init(false)
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		if left := core.playing_left(context.temp_allocator); left != "" && launcher_reload(&l, left) {
+			ui.say(&l, "The phone closed this game. Its memory card is kept.")
+		}
+	}
 	w: Window
 	w.win = sdl.CreateWindow("ps-recomp", sdl.WINDOWPOS_CENTERED, sdl.WINDOWPOS_CENTERED, WINDOW_W, WINDOW_H, {.RESIZABLE})
 	if w.win == nil {
@@ -109,6 +114,16 @@ launcher :: proc(exe: string) -> int {
 			}
 		}
 		l.forget = .None
+		if l.check {
+			l.check = false
+			// The first scene plays as a game picked here does.
+			when ODIN_PLATFORM_SUBTARGET == .Android {
+				if check_begin() {
+					return 0
+				}
+				ui.say(&l, "This app has no scenes to check with.")
+			}
+		}
 		#partial switch cmd {
 		case .Quit:
 			return 0
@@ -257,7 +272,9 @@ window_event :: proc(w: ^Window, l: ^Launcher, e: sdl.Event) -> Action {
 		l.input_at = u64(sdl.GetTicks())
 	}
 	if e.type == core.BACK_EVENT {
-		// Android's Back, while core.back_launcher has it close.
+		// Android's Back, while core.back_launcher has it close; or the
+		// phone check's result asks to go on with it.
+		l.check ||= e.user.code == i32(core.Back.Check)
 		return .Back if e.user.code == i32(core.Back.Close) else .None
 	}
 	#partial switch e.type {

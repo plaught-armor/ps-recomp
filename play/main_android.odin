@@ -12,6 +12,7 @@ import "core:os"
 import "core:sync"
 import "core:sys/android"
 import "core:thread"
+import "core:time"
 import "ps:core"
 import sdl "vendor:sdl2"
 
@@ -41,6 +42,7 @@ ANDROID_MENU :: 0x8010
 @(export)
 SDL_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {
 	context = runtime.default_context()
+	core.perf_launched = time.tick_now()
 	// An app's stdout and stderr are /dev/null; a child's inherit these.
 	// A failure has nowhere to be printed.
 	_ = android.redirect_stdio_to_logcat("ps-recomp")
@@ -68,6 +70,7 @@ SDL_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {
 	// Netplay is off (ps2/host/net.odin): its rollback is untested here, and
 	// tracks 4K pages, so a 16K-page kernel refuses it (core rb_start).
 	fmt.eprintfln("android: netplay is off (untested on Android); rollback needs 4K pages, this kernel has %d", core.android_page_size())
+	bundled_discs()
 	args := make([]string, max(int(argc), 1))
 	args[0] = "libmain.so"
 	for i in 1 ..< int(argc) {
@@ -80,8 +83,16 @@ SDL_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {
 	core.exit_hook = game_failed
 	core.back_relaunch_hook = relaunch
 	core.touch_menu = menu
-	status := run(args)
+	check_init()
+	status := 0
+	if len(args) > 1 || !check_resume() {status = run(args)}
+	if check_playing {
+		android_disc = check_disc
+		check_scene()
+		loading_ask({}, check_name)
+	}
 	if status == 0 && android_disc != "" {
+		if !check_playing {core.playing_begin(android_disc)}
 		status = run({args[0], android_disc})
 	}
 	core.exit_hook = nil
@@ -97,7 +108,13 @@ SDL_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {
 // shows the box on its UI thread.
 @(private = "file")
 game_failed :: proc(reason: string) {
-	text := fmt.ctprintf("The game stopped with an error:\n\n%s", reason if reason != "" else stderr_tail())
+	if check_playing {
+		// The check goes on with its next scene.
+		check_failed(reason if reason != "" else stderr_tail())
+		relaunch()
+		return
+	}
+	text := fmt.ctprintf("It ended with an error:\n\n%s", reason if reason != "" else stderr_tail())
 	t := thread.create_and_start_with_poly_data(text, game_failed_box)
 	if t == nil {
 		fmt.eprintln("android: no thread for the failed game's dialog")
@@ -109,8 +126,28 @@ game_failed :: proc(reason: string) {
 
 @(private = "file")
 game_failed_box :: proc(text: cstring) {
-	if sdl.ShowSimpleMessageBox({.ERROR}, "ps-recomp", text, nil) != 0 {
-		fmt.eprintln("android: SDL_ShowSimpleMessageBox:", sdl.GetError())
+	// The launcher's panel, as far as SDL's dialog can (docs/look.md; Look.java).
+	colors := sdl.MessageBoxColorScheme {
+		colors = {
+			.BACKGROUND = {0x19, 0x19, 0x1b},
+			.TEXT = {0xe8, 0xe8, 0xe8},
+			.BUTTON_BORDER = {0x10, 0x10, 0x11},
+			.BUTTON_BACKGROUND = {0x26, 0x27, 0x2a},
+			.BUTTON_SELECTED = {0x3a, 0x3b, 0x3f},
+		},
+	}
+	button := sdl.MessageBoxButtonData{{.RETURNKEY_DEFAULT, .ESCAPEKEY_DEFAULT}, 0, "Close"}
+	box := sdl.MessageBoxData {
+		flags       = {.ERROR},
+		title       = "The game stopped",
+		message     = text,
+		numbuttons  = 1,
+		buttons     = &button,
+		colorScheme = &colors,
+	}
+	picked: i32
+	if sdl.ShowMessageBox(&box, &picked) != 0 {
+		fmt.eprintln("android: SDL_ShowMessageBox:", sdl.GetError())
 	}
 }
 
@@ -127,9 +164,21 @@ menu :: proc() {
 
 // Ask the activity to start the app again once this process ends, and wait
 // until it has the request (core.back_relaunch_wait): the message is read
-// on Java's thread, which would end with this process.
+// on Java's thread, which would end with this process. From a thread of its
+// own, as the failed game's dialog: a console quits on a coroutine's stack.
 @(private = "file")
 relaunch :: proc() {
+	t := thread.create_and_start(relaunch_ask)
+	if t == nil {
+		fmt.eprintln("android: no thread for the relaunch, the app closes")
+		return
+	}
+	thread.join(t)
+	thread.destroy(t)
+}
+
+@(private = "file")
+relaunch_ask :: proc() {
 	if sdl.AndroidSendMessage(ANDROID_RELAUNCH, 0) != 0 {
 		fmt.eprintln("android: no relaunch message, the app closes:", sdl.GetError())
 		return

@@ -24,7 +24,7 @@ import android.widget.TextView;
  * Back, a controller and a screen reader work as in any.
  */
 final class Look {
-    private static final int TEXT = 0xffe8e8e8;
+    static final int TEXT = 0xffe8e8e8;
     private static final int TITLE = 0xfff0d048;
 
     private Look() {

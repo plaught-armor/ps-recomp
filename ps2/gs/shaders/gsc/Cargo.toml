@@ -1,0 +1,12 @@
+# Compiles the WebGPU GS's shaders (web/gs-gpu-*.wgsl) to the SPIR-V that
+# ps2/gs/gsc_vulkan.odin embeds: build.sh.
+[package]
+name = "gsc-shaders"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+naga = { version = "=31.0.1", features = ["wgsl-in", "spv-out"] }
+
+[workspace]

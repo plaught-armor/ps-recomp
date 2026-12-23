@@ -104,6 +104,7 @@ host: struct {
 	// and how many display refreshes each emulated vblank is shown for.
 	vsync:       bool,
 	vsync_shows: int,
+	shown_wait:  time.Duration, // the last frame's time in RenderPresent, with vsync the wait for the display
 	// Pacing is off while the disc loads (instant_loading) or the screen is
 	// black (skip_black).
 	fast:        bool,
@@ -1246,6 +1247,9 @@ vblank_work :: proc() {
 		if work > field && !host.vsync && .Perf in core.trace.active {
 			core.tracef(.Perf, "late vblank: %.1f ms of work", time.duration_milliseconds(work))
 		}
+		// With vsync the wait for the display is no work, and a frame is late
+		// when it missed the refresh it was due on.
+		core.perf_frame(max(work - host.shown_wait, 0), field, work > field * 5 / 4 if host.vsync else work > field)
 		// The host is behind: the queue drains at its speed, not the clocks'.
 		if work > field * 5 / 4 {
 			core.audio_settle()
@@ -1288,6 +1292,10 @@ vblank_work :: proc() {
 	for {
 		remaining := due - i64(time.tick_since(host.start))
 		if remaining <= 0 {
+			break
+		}
+		when ODIN_PLATFORM_SUBTARGET == .Android {
+			core.perf_wait(time.tick_add(host.start, time.Duration(due)))
 			break
 		}
 		if remaining > 1_000_000 {

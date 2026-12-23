@@ -33,6 +33,9 @@ struct Params {
 @group(0) @binding(0) var<storage, read_write> vram: array<u32>;
 @group(0) @binding(1) var<storage, read> arena: array<u32>;
 @group(0) @binding(2) var<uniform> U: Params;
+// The arena again, four words at a time: a load costs a phone's GPU the same
+// for one word or four.
+@group(0) @binding(5) var<storage, read> rec: array<vec4<u32>>;
 
 const VMASK = 0xfffffu; // words of local memory, less one
 
@@ -173,6 +176,24 @@ fn d_u32(d: D53) -> u32 {
 	let s = u32(-d.e);
 	if (s >= 32u) {return d.h >> (s - 32u);}
 	return (d.h << (32u - s)) | (d.l >> s);
+}
+
+// d_f32(d_mul(w, m)) in a third of the steps: 64 bits of the product, short
+// by less than 2^18 of the last, settle how it rounds unless they lie that
+// close to halfway (one in 2^19), when the long way does.
+fn d_mul_f32(w: u32, m: D53) -> f32 {
+	if (w == 0u) {return 0.0;}
+	let sh = countLeadingZeros(w);
+	let n = w << sh;
+	let p = mul32(n, (m.h << 11u) | (m.l >> 21u));
+	let lo = p.x + (n >> 16u) * ((m.l >> 5u) & 0xffffu);
+	let hi = p.y + u32(lo < p.x);
+	let top = hi >= 0x80000000u;
+	let h = select((hi << 1u) | (lo >> 31u), hi, top);
+	let l = select(lo << 1u, lo, top);
+	let r = ((h & 255u) << 24u) | (l >> 8u);
+	if (r - 0x7ffff000u < 0x2000u) {return d_f32(d_mul(w, m));}
+	return bitcast<f32>((u32(m.e - i32(sh) + i32(top) + 209) << 23u) + (h >> 8u) + (r >> 31u));
 }
 
 const INF = 0x7f800000u;

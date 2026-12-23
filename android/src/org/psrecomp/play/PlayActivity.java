@@ -8,11 +8,14 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.os.StatFs;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
 import android.view.KeyEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
 import android.view.WindowInsets;
 import android.widget.ProgressBar;
 
@@ -54,6 +57,13 @@ public class PlayActivity extends SDLActivity {
     static final int RELAUNCH = COMMAND_USER + 2;
     // The touch pad's MENU button (ANDROID_MENU): what Back does in a game.
     static final int MENU = COMMAND_USER + 16;
+    // What the game asks of the window (core/perf_android.odin
+    // ANDROID_WINDOW): bit 0 a clock the phone can hold, bit 1 its rate,
+    // bit 2 the screen on through the phone check, whose scenes convert
+    // before SDL's window keeps it on.
+    static final int WINDOW = COMMAND_USER + 3;
+    // Show the phone check's result (play/check_android.odin ANDROID_RESULT).
+    static final int RESULT = COMMAND_USER + 4;
     // Back's codes for the console (core/back.odin Back): hold, then the
     // player's answer.
     private static final int BACK_HOLD = 0;
@@ -61,12 +71,20 @@ public class PlayActivity extends SDLActivity {
     private static final int BACK_LIBRARY = 2;
     // The launcher's: close what is open over the list.
     private static final int BACK_CLOSE = 3;
+    // The phone check's: go on with its next scene.
+    private static final int BACK_SKIP = 4;
+    // The launcher's: go on with a check that was stopped.
+    static final int BACK_CHECK = 5;
     // The hint the game sets as it starts (core.BACK_HINT): Back asks the
     // player rather than closing the app.
     private static final String BACK_HINT = "PS_BACK_HOLDS";
     // The hint the launcher sets while something is open over its list
     // (core.BACK_CLOSE_HINT): Back closes it rather than the app.
     private static final String BACK_CLOSE_HINT = "PS_BACK_CLOSES";
+
+    // The hint set while a scene of the phone check plays
+    // (core.BACK_CHECK_HINT): Back's question is the check's.
+    private static final String BACK_CHECK_HINT = "PS_BACK_CHECK";
 
     // Push Back's code to the console (play/main_android.odin native_back).
     static native void nativeBack(int code);
@@ -108,6 +126,7 @@ public class PlayActivity extends SDLActivity {
                 }
             }
         }
+        PhoneCheck.facts(this);
         super.onCreate(state);
         // targetSdk 35 draws the app edge to edge whatever its theme: the
         // launcher's picture is kept clear of the status and navigation bars
@@ -175,6 +194,16 @@ public class PlayActivity extends SDLActivity {
             return;
         }
         nativeBack(BACK_HOLD);
+        if (SDLActivity.nativeGetHintBoolean(BACK_CHECK_HINT, false)) {
+            backDialog = Look.show(Look.builder(this)
+                    .setTitle("Stop the check?")
+                    .setMessage("What it has so far is shown, and it can go on later where it stopped.")
+                    .setNegativeButton("Keep going", (d, w) -> backAnswer(BACK_KEEP))
+                    .setNeutralButton("Skip this scene", (d, w) -> backAnswer(BACK_SKIP))
+                    .setPositiveButton("Stop", (d, w) -> backAnswer(BACK_LIBRARY))
+                    .setOnCancelListener(d -> backAnswer(BACK_KEEP)));
+            return;
+        }
         backDialog = Look.show(Look.builder(this)
                 .setTitle("Back to the library?")
                 .setMessage("Play since your last save is lost.")
@@ -199,7 +228,8 @@ public class PlayActivity extends SDLActivity {
     // playing).
     private void backAnswer(int code) {
         backDialog = null;
-        Log.i(TAG, code == BACK_LIBRARY ? "back: to the library" : "back: keep playing");
+        Log.i(TAG, code == BACK_LIBRARY ? "back: to the library"
+                : code == BACK_SKIP ? "back: next scene" : "back: keep playing");
         nativeBack(code);
     }
 
@@ -218,6 +248,14 @@ public class PlayActivity extends SDLActivity {
             nativeRelaunchStarted();
             return true;
         }
+        if (command == WINDOW) {
+            window(param instanceof Integer ? (Integer) param : 0);
+            return true;
+        }
+        if (command == RESULT) {
+            PhoneCheck.show(this, param instanceof Integer && (Integer) param != 0);
+            return true;
+        }
         if (command != PICK) {
             return super.onUnhandledMessage(command, param);
         }
@@ -227,6 +265,54 @@ public class PlayActivity extends SDLActivity {
         pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         startActivityForResult(pick, PICK_REQUEST);
         return true;
+    }
+
+    // The helps the game asked for. The rate goes with the surface, which is
+    // a new one each time the app comes back.
+    private void window(int helps) {
+        if ((helps & 1) != 0) {
+            PowerManager power = getSystemService(PowerManager.class);
+            if (power.isSustainedPerformanceModeSupported()) {
+                getWindow().setSustainedPerformanceMode(true);
+            } else {
+                Log.i(TAG, "perf: this phone has no sustained mode");
+            }
+        }
+        if ((helps & 4) != 0 && mLayout != null) {
+            mLayout.setKeepScreenOn(true);
+        }
+        if ((helps & 2) == 0 || Build.VERSION.SDK_INT < 30 || mSurface == null || rateAsked) {
+            return;
+        }
+        rateAsked = true;
+        mSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {
+                rate(holder);
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+            }
+        });
+        rate(mSurface.getHolder());
+    }
+
+    private boolean rateAsked;
+
+    private static void rate(SurfaceHolder holder) {
+        if (Build.VERSION.SDK_INT < 30 || !holder.getSurface().isValid()) {
+            return;
+        }
+        try {
+            holder.getSurface().setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+        } catch (IllegalStateException e) {
+            Log.w(TAG, "perf: setFrameRate", e);
+        }
     }
 
     @Override

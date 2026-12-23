@@ -41,6 +41,7 @@ Launcher :: struct {
 	using state: ui.State,
 	discs:       [dynamic]Library_Disc, // what about tells of
 	forget:      Forget, // set by an add or a remove, until the window passes it on
+	check:       bool, // check this phone, once the window sees it
 	drop:        Drop_Tally, // the drop under way, or the last one
 	dropping:    bool, // between launcher_drop_begin and launcher_drop_end
 	settings:    core.Settings, // the selected disc's settings.tsv
@@ -85,6 +86,23 @@ GLOBAL_CHOICES := [?]Setting_Choice {
 	{.Native, "Code", {"", "0"}, {"default (native)", "interpreted"}},
 	{.Covers, "Download covers", {"", "0"}, {"default (on)", "off"}},
 }
+
+// The settings of every disc on Android, which has two of its own.
+@(private = "file", rodata)
+PERF_CHOICE := Setting_Choice{.Perf, "Phone speed", {"", "hints,cores,rate,spin", "hints,cores,rate,sustained", "off"}, {"default", "stay awake", "steady clock", "no help"}}
+
+// Android's PS2 renderer: the compute GS where the phone draws right with it.
+@(private = "file", rodata)
+GSGPU_CHOICE := Setting_Choice{.Gsgpu, "PS2 graphics chip", {"", "1", "0"}, {"default (if it draws right)", "on", "off"}}
+
+@(private = "file")
+global_choices: [len(GLOBAL_CHOICES) + 2]Setting_Choice
+
+// Android's own row in Options: check this phone (check_android.odin).
+@(private = "file")
+ROW_CHECK :: 1
+@(private = "file", rodata)
+ANDROID_ROWS := [?]ui.Row{{item = .Host, id = ROW_CHECK, label = "Check this phone"}}
 
 // What the paths of one drop did, from its first path to its last: the
 // discs new to the library, those already there, the files skipped as not
@@ -293,6 +311,7 @@ launcher_step :: proc(l: ^Launcher, a: Action) -> Command {
 	l.can = {.Settings, .All_Settings, .Export}
 	when ODIN_PLATFORM_SUBTARGET == .Android {
 		l.can += {.Pick}
+		l.extra = ANDROID_ROWS[:]
 	}
 	return launcher_do(l, ui.step(l, a))
 }
@@ -302,7 +321,9 @@ launcher_do :: proc(l: ^Launcher, cmd: Command) -> Command {
 	switch cmd {
 	case .None, .Quit, .Launch, .Add, .Export:
 		return cmd
-	case .Restart, .Row, .Closed, .Continue:
+	case .Row:
+		l.check ||= l.picked == ROW_CHECK
+	case .Restart, .Closed, .Continue:
 		// Not asked here: no place is kept, and no panel is given.
 	case .Select:
 		launcher_select(l)
@@ -346,7 +367,14 @@ launcher_choices :: proc(l: ^Launcher) -> []Setting_Choice {
 		return nil
 	}
 	if l.scope == .Global {
-		return GLOBAL_CHOICES[:]
+		when ODIN_PLATFORM_SUBTARGET == .Android {
+			copy(global_choices[:], GLOBAL_CHOICES[:])
+			global_choices[len(GLOBAL_CHOICES)] = PERF_CHOICE
+			global_choices[len(GLOBAL_CHOICES) + 1] = GSGPU_CHOICE
+			return global_choices[:]
+		} else {
+			return GLOBAL_CHOICES[:]
+		}
 	}
 	return PS2_CHOICES[:] if l.discs[l.sel].info[.System] == "ps2" else PS1_CHOICES[:]
 }
