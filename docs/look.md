@@ -259,22 +259,25 @@ the Android app and the page alike. The page's editor moves them from there. A
 finger's rules are each platform's own (`core/touch.odin`, `web/pad.js`).
 
 **Upright**, from the top: the game's picture, clear of a cutout; L2 L1 and R1
-R2; the d-pad and the four buttons; Select and Start in the middle under them; the
-two sticks, with L3 and R3 beside them. A short phone has smaller sticks first,
-then smaller parts, and only then a smaller picture.
+R2; the d-pad and the four buttons; the two sticks right under those, with L3 and
+R3 outside them; Select, Menu and Start in a row. The room a tall phone has left
+goes above and below the whole. A short phone has smaller sticks first, then
+smaller parts, and only then a smaller picture.
 
 **On its side**: L2 L1 and R1 R2 in the upper corners, the d-pad and the buttons
-under them, then the sticks, L3 and R3 in the lower corners, Select and Start low
+under them, the sticks right under those, L3 and R3 in the lower corners, Select and Start low
 in the middle. Where the strips beside a 4:3 picture have room (108 points and
 the edge), everything but Select and Start is off the picture.
 
 - No part is over another, and a finger has at least 44 points for each.
+- A stick's ring is 8 points under the d-pad or the buttons, so that a thumb goes
+  from one to the other without the hand moving.
 - The sticks are always there. A finger anywhere on a side's half that is on no
   button takes that side's stick from where it lands: nothing leans until it
   moves. Near the stick it leans where it stands; far from it, it is drawn under
   the finger until lifted. A pad without sticks has none, nor L3 and R3.
-- **MENU** is in the middle: at the bottom between the sticks upright, at the top
-  on its side. It acts when the finger is lifted on it, and does what Android's
+- **MENU** is in the middle: at the bottom between Select and Start upright, at
+  the top on its side. It acts when the finger is lifted on it, and does what Android's
   Back does in a game: the game waits, and the player is asked whether to go back
   to the library.
 - A port's own buttons ([porting](porting.md)) keep the d-pad and the picture
@@ -310,6 +313,9 @@ Where the first drawing and the launcher disagreed:
   drawn; its real proportions do not fit thumbs on a screen.
 - **Sticks that show.** They were drawn only under a finger, and nobody could
   know they were there.
+- **Sticks close to the buttons.** Upright they were at the bottom of the screen,
+  146 points under the buttons on a common phone. The owner tried it and wanted
+  them near.
 - **A darker grey.** White on the drawing's light grey is 2.4 to 1. A dark band
   behind the header was tried and showed as a stripe; the whole gradient is
   darker instead.
