@@ -27,6 +27,7 @@ CD_FILE :: 0x24
 // The function codes a command's callback gets, retail's for sceCdRead,
 // sceCdStandby, sceCdStop and sceCdPause.
 CD_FUNC_READ :: 1
+CD_FUNC_SEEK :: 4
 CD_FUNC_STANDBY :: 5
 CD_FUNC_STOP :: 6
 CD_FUNC_PAUSE :: 7
@@ -100,21 +101,12 @@ cdvdman_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 			}
 		}
 		if cpu.debug >= 1 {fmt.eprintfln("iop: cdvdman read lsn %x sectors %d -> %x", a0, a1, a2)}
-		// A sector at a time through the stack: a module's thread streams
-		// with this, and the call allocates nothing.
-		sector: [DISC_SECTOR]u8
-		for k in 0 ..< min(a1, IOP_RAM_SIZE / DISC_SECTOR) {
-			disc_sectors(a0 + k, sector[:])
-			copy(iop_ram_at(a2 + k * DISC_SECTOR, DISC_SECTOR), sector[:])
-		}
-		if core.gamedata.on {
-			n := min(a1, IOP_RAM_SIZE / DISC_SECTOR) * DISC_SECTOR
-			// A read-only view, so hashing runs no write invalidation; it stops at
-			// the end of RAM where the copy wraps, so the hash covers only the
-			// unwrapped part.
-			gd_sector_load(.Iop, a0, a2, iop_view(a2 & (IOP_RAM_SIZE - 1), n))
-		}
+		cd_iop_read(a0, min(a1, IOP_RAM_SIZE / DISC_SECTOR), a2)
 		cd_done(CD_FUNC_READ)
+		return 1, true
+	case 7: // sceCdSeek(lsn): the drive's head moved, done here; 1, the command accepted
+		cd_spin()
+		cd_done(CD_FUNC_SEEK)
 		return 1, true
 	case 8: // sceCdGetError: the error byte the last command stored; no command fails here, so 0, none
 		return 0, true
@@ -133,6 +125,17 @@ cdvdman_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		iop_cd.stopped = true
 		cd_done(CD_FUNC_STOP)
 		return 1, true
+	case 16: // sceCdPosToInt(sceCdlLOCCD *{minute, second, sector}, BCD): its sector number
+		p := iop_ram_at(a0, 3)
+		bcd :: proc(b: u8) -> u32 {return u32(b >> 4) * 10 + u32(b & 15)}
+		return 75 * (60 * bcd(p[0]) + bcd(p[1])) + bcd(p[2]) - CD_PREGAP, true
+	case 17: // sceCdIntToPos(sector, sceCdlLOCCD *): the pointer, its three BCD bytes filled
+		p, at := iop_ram_at(a1, 3), a0 + CD_PREGAP
+		bcd :: proc(n: u32) -> u8 {return u8(n / 10 << 4 + n % 10)}
+		p[0], p[1], p[2] = bcd(at / 75 / 60), bcd(at / 75 % 60), bcd(at % 75)
+		return a1, true
+	case 21: // sceCdCheckCmd: 1, no command is running
+		return 1, true
 	case 24: // sceCdReadClock(sceCdCLOCK *): 1, the clock read
 		cd_clock_write(iop_ram_at(a0, CD_CLOCK))
 		return 1, true
@@ -150,6 +153,29 @@ cdvdman_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		return old, true
 	case 44: // sceCdGetReadPos: the bytes the read in flight has put in its buffer, 0 with none. Reads are done in their call here, so 0
 		return 0, true
+	// The stream calls (sceCdSt*), on the one stream the EE's RPC runs too
+	// (cd_stream), and answered as that answers them.
+	case 56: // sceCdStInit(bufmax, bankmax, buffer)
+		return cd_stream(5, a0, 0, 0), true
+	case 57: // sceCdStRead(sectors, buffer, mode, u32 *error): the sectors read, all asked for while a stream runs
+		if a3 != 0 {iop_u32(a3)^ = 0}
+		if !iop_cd.st_on {return 0, true}
+		n := min(a0, IOP_RAM_SIZE / DISC_SECTOR)
+		cd_iop_read(iop_cd.st_lsn, n, a1)
+		iop_cd.st_lsn += n
+		return n, true
+	case 58, 77: // sceCdStSeek(lsn), sceCdStSeekF(lsn)
+		return cd_stream(4, a0, 0, 0), true
+	case 59: // sceCdStStart(lsn, sceCdRMode *)
+		return cd_stream(1, a0, 0, 0), true
+	case 60: // sceCdStStat
+		return cd_stream(6, 0, 0, 0), true
+	case 61: // sceCdStStop
+		return cd_stream(3, 0, 0, 0), true
+	case 67: // sceCdStPause
+		return cd_stream(7, 0, 0, 0), true
+	case 68: // sceCdStResume
+		return cd_stream(8, 0, 0, 0), true
 	case 75: // sceCdMmode(media): 1. The media only gates disk type checks, none made here
 		return 1, true
 	case 78: // sceCdPOffCallback(func, addr): the previous func
@@ -164,6 +190,29 @@ cdvdman_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		return cd_search(a0, a1, a2), true
 	}
 	return 0, false
+}
+
+// The sectors before a CD's sector 0, which its minute, second and sector
+// addresses count.
+@(private = "file")
+CD_PREGAP :: 150
+
+// Reads `sectors` disc sectors from lsn to IOP address dest, a sector at a
+// time through the stack: a module's thread streams with this, and the call
+// allocates nothing.
+@(private = "file")
+cd_iop_read :: proc(lsn, sectors, dest: u32) {
+	sector: [DISC_SECTOR]u8
+	for k in 0 ..< sectors {
+		disc_sectors(lsn + k, sector[:])
+		copy(iop_ram_at(dest + k * DISC_SECTOR, DISC_SECTOR), sector[:])
+	}
+	if core.gamedata.on {
+		// A read-only view, so hashing runs no write invalidation; it stops at
+		// the end of RAM where the copy wraps, so the hash covers only the
+		// unwrapped part.
+		gd_sector_load(.Iop, lsn, dest, iop_view(dest & (IOP_RAM_SIZE - 1), sectors * DISC_SECTOR))
+	}
 }
 
 // sceCdLayerSearchFile: writes the record of file `name` (an IOP address) in
@@ -363,8 +412,17 @@ ioman_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 			gd_file_load(.Iop, f.file, pos, a1, iop_view(a1 & (IOP_RAM_SIZE - 1), u32(done)))
 		}
 		return u32(done), true
+	case 7: // write(fd, buffer, size): the console's text output, fds 0 to 2 when no file has them; the disc takes none
+		if a0 > 2 || fileio_file(a0) != nil {return ke(-EBADF), true}
+		if cpu.debug >= 1 {fmt.eprint(string(iop_view(a1 & (IOP_RAM_SIZE - 1), min(a2, 1024))))}
+		return a2, true
 	case 8: // lseek(fd, offset, whence)
 		return u32(fileio_seek(a0, i32(a1), a2)), true
+	case 16: // getstat(name, iox_stat_t *)
+		stat: [FIO_STAT]u8
+		v := fileio_getstat(cstr(a0), stat[:])
+		if v >= 0 {copy(iop_ram_at(a1, FIO_STAT), stat[:])}
+		return u32(v), true
 	}
 	return 0, false
 }

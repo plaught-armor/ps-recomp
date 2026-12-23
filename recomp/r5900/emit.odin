@@ -73,13 +73,12 @@ vu0_ctrl :: proc(n: u8, read: bool) -> string {
 		return read ? fmt.tprintf("u32(vu.vu0.vi[%d])", n) : fmt.tprintf("vu.vu0_ctrl_write(%d, %%s)", n)
 	case 16:     return read ? "vu.vu0_ctrl_read(16)" : "vu.vu0_ctrl_write(16, %s)" // stale bits (vu0_status_stale)
 	case 17:     return read ? "vu.vu0.mac" : ""
-	case 18:     return read ? "vu.vu0.clip" : "vu.vu0.clip = %s"
+	case 18:     return read ? "vu.vu0.clip" : "vu.vu0.clip = %s & 0xffffff"
 	case 20:     return read ? "vu.vu0.r" : "vu.vu0.r = %s & 0x7fffff"
 	case 21:     return read ? "transmute(u32)vu.vu0.i" : "vu.vu0.i = transmute(f32)%s"
 	case 22:     return read ? "transmute(u32)vu.vu0.q" : "vu.vu0.q = transmute(f32)%s"
-	case 26:     return read ? "vu.vu0.tpc" : ""
-	case 27:     return read ? "vu.vu0.cmsar" : "vu.vu0.cmsar = %s"
-	case 28:     return read ? "vu.vu0.fbrst" : "vu.vu0.fbrst = %s"
+	case 26:     return read ? "vu.vu0.tpc >> 3" : ""
+	case 27:     return read ? "vu.vu0.cmsar" : "vu.vu0.cmsar = %s & 0xffff"
 	case 29:     return read ? "u32(vu.vu0_parked)" : "" // VPU-STAT
 	case 31:     return read ? "vu.vu1.cmsar" : ""
 	}
@@ -176,7 +175,7 @@ emit_op :: proc(i: Insn, out: ^[dynamic]string) -> (slow: bool) {
 		if rd != 0 {append(out, fmt.tprintf("if %s != 0 {{%s.d[0] = %s}}", R64(rt), gpr_field(rd), R64(rs)))}
 	case .MFHI: set64(out, rd, "c.hi.d[0]")
 	case .MFLO: set64(out, rd, "c.lo.d[0]")
-	case .MFSA: set64(out, rd, "u64(c.sa)")
+	case .MFSA: set64(out, rd, "u64(c.sa >> 3)")
 	case .MTHI: append(out, fmt.tprintf("c.hi.d[0] = %s", R64(rs)))
 	case .MTLO: append(out, fmt.tprintf("c.lo.d[0] = %s", R64(rs)))
 	case .MTHI1: append(out, fmt.tprintf("c.hi.d[1] = %s", R64(rs)))
@@ -184,13 +183,15 @@ emit_op :: proc(i: Insn, out: ^[dynamic]string) -> (slow: bool) {
 	case .MTC0:
 		if rd == 9 { // Count: cop0[9] is its base (cpu.count_write)
 			append(out, fmt.tprintf("c.cop0[9] = u32(c.cycles) - %s", R32(rt)))
+		} else if rd == 25 {
+			append(out, fmt.tprintf("cpu.perf_write(c, %s, %s)", hexu(i.w), R32(rt)))
 		} else {
 			append(out, fmt.tprintf("c.cop0[%d] = %s", rd, R32(rt)))
 		}
 	case .ERET: // lower returns after it; leave ERL if set, else EXL
 		append(out, "if c.cop0[12] & 4 != 0 {c.cop0[12] &~= 4} else {c.cop0[12] &~= 2}")
-	case .CFC1: set64(out, rt, fmt.tprintf("sx32(%s)", rd == 0 ? "0x2e30" : "c.fcr31"))
-	case .CTC1: if rd == 31 {append(out, fmt.tprintf("c.fcr31 = %s", R32(rt)))}
+	case .CFC1: set64(out, rt, fmt.tprintf("sx32(%s)", rd < 16 ? "0x2e30" : fmt.tprintf("c.fcr31 | %s", hexu(isa.FCR31_ONES))))
+	case .CTC1: if rd == 31 {append(out, fmt.tprintf("c.fcr31 = %s & %s", R32(rt), hexu(isa.FCR31_WRITE)))}
 	case .MFHI1: set64(out, rd, "c.hi.d[1]")
 	case .MFLO1: set64(out, rd, "c.lo.d[1]")
 	case .MULT, .MULTU, .MULT1, .MULTU1, .MADD, .MADDU, .MADD1, .MADDU1:
@@ -312,15 +313,15 @@ emit_op :: proc(i: Insn, out: ^[dynamic]string) -> (slow: bool) {
 	case .DIV_S: append(out, fmt.tprintf("%s = fpdiv(%s, %s)", F(fd), F(fs), F(ft)))
 	case .SQRT_S: append(out, fmt.tprintf("%s = fsqrt(%s)", F(fd), F(ft)))
 	case .RSQRT_S: append(out, fmt.tprintf("%s = fprsqrt(%s, %s)", F(fd), F(fs), F(ft)))
-	case .MADD_S: append(out, fmt.tprintf("%s = fadd(c.acc.f, fmul(%s, %s))", F(fd), F(fs), F(ft)))
-	case .MSUB_S: append(out, fmt.tprintf("%s = fsub(c.acc.f, fmul(%s, %s))", F(fd), F(fs), F(ft)))
+	case .MADD_S: append(out, fmt.tprintf("%s = fmadd(c.acc.f, fmul(%s, %s))", F(fd), F(fs), F(ft)))
+	case .MSUB_S: append(out, fmt.tprintf("%s = fmsub(c.acc.f, fmul(%s, %s))", F(fd), F(fs), F(ft)))
 	case .MULA_S: append(out, fmt.tprintf("c.acc.f = fmul(%s, %s)", F(fs), F(ft)))
 	case .ADDA_S: append(out, fmt.tprintf("c.acc.f = fadd(%s, %s)", F(fs), F(ft)))
 	case .SUBA_S: append(out, fmt.tprintf("c.acc.f = fsub(%s, %s)", F(fs), F(ft)))
-	case .MADDA_S: append(out, fmt.tprintf("c.acc.f = fadd(c.acc.f, fmul(%s, %s))", F(fs), F(ft)))
-	case .MSUBA_S: append(out, fmt.tprintf("c.acc.f = fsub(c.acc.f, fmul(%s, %s))", F(fs), F(ft)))
-	case .MAX_S: append(out, fmt.tprintf("%s = fkey(%s) >= fkey(%s) ? %s : %s", F(fd), F(fs), F(ft), F(fs), F(ft)))
-	case .MIN_S: append(out, fmt.tprintf("%s = fkey(%s) <= fkey(%s) ? %s : %s", F(fd), F(fs), F(ft), F(fs), F(ft)))
+	case .MADDA_S: append(out, fmt.tprintf("c.acc.f = fmadd(c.acc.f, fmul(%s, %s))", F(fs), F(ft)))
+	case .MSUBA_S: append(out, fmt.tprintf("c.acc.f = fmsub(c.acc.f, fmul(%s, %s))", F(fs), F(ft)))
+	case .MAX_S: append(out, fmt.tprintf("c.f[%d].u = cpu.ee_max(c.f[%d].u, c.f[%d].u)", fd, fs, ft))
+	case .MIN_S: append(out, fmt.tprintf("c.f[%d].u = cpu.ee_min(c.f[%d].u, c.f[%d].u)", fd, fs, ft))
 	case .C_F_S:  append(out, "c.fcr31 &= ~u32(0x800000)")
 	case .C_EQ_S: append(out, fmt.tprintf("fcond(fkey(%s) == fkey(%s))", F(fs), F(ft)))
 	case .C_LT_S: append(out, fmt.tprintf("fcond(fkey(%s) < fkey(%s))", F(fs), F(ft)))
@@ -400,7 +401,7 @@ emit_mmi :: proc(i: Insn, out: ^[dynamic]string) -> bool {
 	sh := i.sa & 15
 	#partial switch i.op {
 	case .MTSA:
-		append(out, fmt.tprintf("c.sa = %s & 127", R32(i.rs)))
+		append(out, fmt.tprintf("c.sa = (%s & 15) * 8", R32(i.rs)))
 		return true
 	case .MTSAB:
 		append(out, fmt.tprintf("c.sa = ((%s ~ %d) & 15) * 8", R32(i.rs), u32(i.imm) & 15))
@@ -409,7 +410,7 @@ emit_mmi :: proc(i: Insn, out: ^[dynamic]string) -> bool {
 		append(out, fmt.tprintf("c.sa = ((%s ~ %d) & 7) * 16", R32(i.rs), u32(i.imm) & 7))
 		return true
 	case .MFC0:
-		src := i.rd == 9 ? "u32(c.cycles) - c.cop0[9]" : i.rd == 15 ? "u32(0x2e20)" : fmt.tprintf("c.cop0[%d]", i.rd)
+		src := i.rd == 9 ? "u32(c.cycles) - c.cop0[9]" : i.rd == 15 ? "u32(0x2e20)" : i.rd == 25 ? fmt.tprintf("cpu.perf_read(c, %s)", hexu(i.w)) : fmt.tprintf("c.cop0[%d]", i.rd)
 		if i.rt != 0 {append(out, fmt.tprintf("%s.d[0] = sx32(%s)", gpr_field(i.rt), src))}
 		return true
 	case .DI:

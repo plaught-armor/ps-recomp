@@ -115,7 +115,7 @@ spu: struct {
 }
 
 // The most voice samples spu_catch_up renders ahead of spu_mix. The host
-// mixes a vblank of the input clock (vblank_samples, 800 or 801), but the
+// mixes a vblank of the input clock (span_samples, 800 or 801 at NTSC's rate), but the
 // mix reads the IOP's clock where its threads left it, up to a slice
 // (IOP_SLICE, 48 samples) past the EE's, or further while a thread runs on
 // past its slice. Two vblanks bound that, so only a mixer truly behind
@@ -287,12 +287,13 @@ spu_in_sample :: proc(t: u64) -> u64 {
 	return t * MIX_RATE / cpu.EE_CLOCK
 }
 
-// The samples the host mixes at vblank v, counted from 1: the input clock's
-// samples between vblanks v - 1 and v. A vblank is NTSC's 59.94 Hz, 800.8
-// samples, so this is 800 or 801 and the mix stays within a sample of the
-// clock that the voices, the input area and the streams run on.
-vblank_samples :: proc(v: u64) -> int {
-	return int(spu_in_sample(v * cpu.CYCLES_PER_FRAME) - spu_in_sample((v - 1) * cpu.CYCLES_PER_FRAME))
+// The samples the host mixes at a vblank, of the EE cycles from `from` to
+// `to` (kernel.mix_span): the input clock's samples between them. A vblank is
+// 800.8 samples at NTSC's 59.94 Hz, so 800 or 801 there, and 960 at PAL's
+// 50, and the mix stays within a sample of the clock that the voices, the
+// input area and the streams run on.
+span_samples :: proc(from, to: u64) -> int {
+	return int(spu_in_sample(to) - spu_in_sample(from))
 }
 
 // Sets core c's in_irq, the cycle of the first input read or output write

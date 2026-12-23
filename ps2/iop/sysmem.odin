@@ -97,6 +97,19 @@ sys_free_sizes :: proc() -> (largest, total: u32) {
 	return
 }
 
+// The block address `a` is in, one in use or a free gap, and its bytes; size
+// 0 for an address outside the allocator's memory.
+sys_query :: proc(a: u32) -> (at, size: u32, free: bool) {
+	for b in sys_blocks {
+		if a - b.addr < b.size {return b.addr, b.size, false}
+	}
+	for g in 0 ..= u32(len(sys_blocks)) {
+		lo, hi := sys_gap(g)
+		if a >= lo && a < hi {return lo, hi - lo, true}
+	}
+	return
+}
+
 // The gap before block g, or after the last block when g is the count.
 @(private = "file")
 sys_gap :: proc(g: u32) -> (lo, hi: u32) {

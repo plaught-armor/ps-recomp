@@ -29,16 +29,41 @@ cstr :: proc(a: u32) -> string {
 	return strings.truncate_to_byte(string(ram(a, IOP_RAM_SIZE)), 0)
 }
 
+// Gets what modules print, for a test (tests/ps2autotests); nil none.
+stdio_hook: proc(s: string)
+
 // Function fno of stdio, reading a0..a3; v0, or false when the HLE lacks it.
-// What a module prints shows under PS_DEBUG.
+// What a module prints shows under PS_DEBUG, and goes to stdio_hook.
 stdio_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 	switch fno {
 	case 4: // printf(format, ...)
 		s, n := iop_format(cstr(r3000.state.r[4]))
 		if cpu.debug >= 1 {fmt.eprint("iop printf: ", s, sep = "")}
+		if stdio_hook != nil {stdio_hook(s)}
 		return n, true
+	case 6, 11: // putchar(c), fdputc(c, fd): the character
+		c := r3000.state.r[4] & 0xff
+		b := [1]u8{u8(c)}
+		if cpu.debug >= 1 {fmt.eprint(string(b[:]))}
+		if stdio_hook != nil {stdio_hook(string(b[:]))}
+		return c, true
+	case 9: // fdprintf(fd, format, ...)
+		s, n := iop_format(cstr(r3000.state.r[5]), 2)
+		if cpu.debug >= 1 {fmt.eprint("iop printf: ", s, sep = "")}
+		if stdio_hook != nil {stdio_hook(s)}
+		return n, true
+	case 12: // fdputs(s, fd)
+		s := cstr(r3000.state.r[4])
+		if cpu.debug >= 1 {fmt.eprint(s)}
+		if stdio_hook != nil {stdio_hook(s)}
+		return 0, true
 	case 7: // puts(s)
-		if cpu.debug >= 1 {fmt.eprintln("iop puts:", cstr(r3000.state.r[4]))}
+		s := cstr(r3000.state.r[4])
+		if cpu.debug >= 1 {fmt.eprintln("iop puts:", s)}
+		if stdio_hook != nil {
+			stdio_hook(s)
+			stdio_hook("\n")
+		}
 		return 0, true
 	}
 	return 0, false
@@ -225,7 +250,13 @@ sysclib_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		c := i32(a0)
 		if c < -1 || c > 158 {core.compat_unknown(.Iop_Call, core.compat_name("sysclib"), fno, pc = r[31])}
 		return u32(ctype(c)), true
-	case 11: // memcmp(a, b, n): -1, 0 or 1 by the first unequal byte; n <= 0 compares none
+	case 10: // memchr(p, c, n): the first (char)c in n bytes, 0 for none or a null p
+		if a0 == 0 {return 0, true}
+		for b, i in ram(a0, u32(max(i32(a2), 0))) {
+			if b == u8(a1) {return a0 + u32(i), true}
+		}
+		return 0, true
+	case 11, 15: // memcmp(a, b, n), bcmp: -1, 0 or 1 by the first unequal byte; n <= 0 compares none
 		n := u32(max(i32(a2), 0))
 		x, y := ram(a0, n), ram(a1, n)
 		for i in 0 ..< min(len(x), len(y)) {
@@ -240,7 +271,8 @@ sysclib_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		src := ram(a1, u32(max(i32(a2), 0)))
 		copy(ram_w(a0, u32(len(src))), src)
 		return a0, true
-	case 13: // memmove(dst, src, n): an overlapping copy as if through a buffer; n <= 0 copies none. A null dst copies none and gives 0
+	case 13, 16: // memmove(dst, src, n), bcopy(src, dst, n): an overlapping copy as if through a buffer; n <= 0 copies none. A null dst copies none and gives 0
+		if fno == 16 {a0, a1 = a1, a0}
 		if a0 == 0 {return 0, true}
 		src := ram(a1, u32(max(i32(a2), 0)))
 		copy(ram_w(a0, u32(len(src))), src)
@@ -272,6 +304,30 @@ sysclib_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		if end == a1 + u32(len(src)) {return 0, true}
 		str_put(end, src)
 		return a0, true
+	case 28: // strncat(dst, src, n): dst; at most n characters of src, then a NUL; 0 when either is null
+		if a0 == 0 || a1 == 0 {return 0, true}
+		src := cstr(a1)
+		str_put(a0 + u32(len(cstr(a0))), src[:min(len(src), int(max(i32(a2), 0)))])
+		return a0, true
+	case 21, 25: // strchr(s, c), index: the first (char)c in s, its NUL for 0; 0 for null s or none
+		if a0 == 0 {return 0, true}
+		str, c := cstr(a0), u8(a1)
+		if c == 0 {return a0 + u32(len(str)), true}
+		i := strings.index_byte(str, c)
+		return i < 0 ? 0 : a0 + u32(i), true
+	case 24, 33: // strcspn(s, set), strspn: how many characters s begins with that are none of set's, or all are
+		return str_span(a0, a1, fno == 33), true
+	case 31: // strpbrk(s, set): the first character of s that is one of set's, 0 for none
+		if a0 == 0 {return 0, true}
+		p := a0 + str_span(a0, a1, false)
+		return p if ram(p, 1)[0] != 0 else 0, true
+	case 35: // strtok(s, set): see iop_strtok; its place is the kernel's own
+		return iop_strtok(a0, a1, &iop_sched.strtok), true
+	case 43: // strtok_r(s, set, char **place)
+		place := r32(a2)
+		v := iop_strtok(a0, a1, &place)
+		w32(a2, place)
+		return v, true
 	case 22: // strcmp(a, b)
 		return str_cmp(a0, a1, max(int)), true
 	case 23: // strcpy(dst, src): dst, 0 when either is null
@@ -289,7 +345,7 @@ sysclib_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		k := copy(dst, src)
 		for &b in dst[k:] {b = 0}
 		return a0, true
-	case 32: // strrchr(s, c): the last (char)c in s, its NUL for 0; 0 for null s or none
+	case 26, 32: // rindex(s, c), strrchr: the last (char)c in s, its NUL for 0; 0 for null s or none
 		if a0 == 0 {return 0, true}
 		str, c := cstr(a0), u8(a1)
 		if c == 0 {return a0 + u32(len(str)), true}
@@ -297,7 +353,11 @@ sysclib_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		return i < 0 ? 0 : a0 + u32(i), true
 	case 34: // strstr(hay, needle)
 		return iop_strstr(a0, a1), true
-	case 36: // strtol(s, char **end, base): see iop_strtol; a null s gives 0 and leaves *end
+	case 37: // atob(s, int *v): v gets s's number in base 10; where it ends
+		v, end := iop_strtol(a0, 10)
+		w32(a1, v)
+		return end, true
+	case 36, 38: // strtol(s, char **end, base), strtoul: see iop_strtol; a null s gives 0 and leaves *end
 		if a0 == 0 {return 0, true}
 		v, end := iop_strtol(a0, a2)
 		if a1 != 0 {w32(a1, end)}
@@ -330,6 +390,39 @@ sysclib_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		return a0, true
 	}
 	return 0, false
+}
+
+// How many characters the string at `s` begins with that are all in the
+// string at `set`, or all out of it; a null set has none, and a null s none.
+@(private = "file")
+str_span :: proc(s, set: u32, all: bool) -> u32 {
+	if s == 0 {return 0}
+	str := cstr(s)
+	chars := cstr(set) if set != 0 else ""
+	for i in 0 ..< len(str) {
+		if (strings.index_byte(chars, str[i]) >= 0) != all {return u32(i)}
+	}
+	return u32(len(str))
+}
+
+// strtok: the next piece of the string at `s`, or of the one `place` is in
+// when s is null, between characters of `set`, its end written over with a
+// NUL; 0 when none is left. A null set splits nothing: the whole string is
+// the one piece.
+@(private = "file")
+iop_strtok :: proc(s, set: u32, place: ^u32) -> u32 {
+	p := s if s != 0 else place^
+	place^ = 0
+	if p == 0 {return 0}
+	p += str_span(p, set, true)
+	n := str_span(p, set, false)
+	if n == 0 {return 0}
+	end := ram_w(p + n, 1)
+	if len(end) == 1 && end[0] != 0 {
+		end[0] = 0
+		place^ = p + n + 1
+	}
+	return p
 }
 
 // strstr as the kernel's sysclib runs it, which is not C's: one pass over

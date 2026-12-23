@@ -1,4 +1,5 @@
-// HLE mcserv (sid 0x80000400, old MCSERV function numbers). Each memory card
+// HLE mcserv (sid 0x80000400, the function numbers of a disc's MCSERV and
+// those of the ROM's). Each memory card
 // port is a host directory, memcard0/ and memcard1/ in mc_root (or in MC,
 // so scripted runs can start from a blank card), holding the card's save
 // directories and files as plain host files.
@@ -100,12 +101,24 @@ mc_side_made: [MC_PORTS]bool
 @(private = "file") MC_NAME :: 0x14
 @(private = "file") MC_DATA :: 0x20
 
+// The numbers here of the ROM MCSERV's 0x71 (Open) to 0x80 (Unformat); 0 has
+// none: GetInfo, and the card's raw blocks and pages (0x7d to 0x7f).
+@(private = "file", rodata)
+MC_ROM_FNO := [16]u8{0x02, 0x03, 0x05, 0x06, 0x04, 0x0d, 0x10, 0, 0x0f, 0x0a, 0x0c, 0x0e, 0, 0, 0, 0x11}
+
 @(private)
 mcserv_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 	w := ([^]u32)(raw_data(buf))
 	r: i32
+	fno := fno
+	// The ROM's MCSERV, which a game may load in place of a disc's: the same
+	// requests under other numbers, but for GetInfo's answer.
+	if fno >= 0x71 && fno - 0x71 < u32(len(MC_ROM_FNO)) {
+		if n := u32(MC_ROM_FNO[fno - 0x71]); n != 0 {fno = n}
+	}
 	switch fno {
-	case 0x01: r = mc_get_info(w)
+	case 0x01: r = mc_get_info(w[1], w[5], w[4], w[3], w[7])
+	case 0x78: r = mc_get_info(w[1], w[3], w[4], 0, w[7])
 	case 0x02: r = mc_open(w[0], w[2], mc_name(buf))
 	case 0x03: r = mc_close(w[0])
 	case 0x04: r = mc_seek(w[0], i32(w[4]), w[5])
@@ -296,15 +309,16 @@ mc_write_host :: proc(port: u32, guest: string) {
 }
 
 // GetInfo {?, port, slot, want formatted, want free, want type, ?, result
-// address}: the card is always a formatted 8 MB PS2 card.
+// address}: the card is always a formatted 8 MB PS2 card. The ROM's MCSERV
+// has {?, port, slot, want type, want free, ?, ?, result address}: its
+// library takes a card for formatted unless the call returns -2.
 @(private = "file")
-mc_get_info :: proc(w: [^]u32) -> i32 {
-	port := w[1]
+mc_get_info :: proc(port, want_type, want_free, want_formatted, dst: u32) -> i32 {
 	if !mc_port_ok(port) {return -1}
-	out := ([^]u32)(raw_data(mem.ram_slice(w[7], 0x94)))
-	if w[5] != 0 {out[0] = 2} // PS2 card
-	if w[4] != 0 {out[1] = 0x2000} // free clusters of 1 KB
-	if w[3] != 0 {out[0x24] = 1} // formatted
+	out := ([^]u32)(raw_data(mem.ram_slice(dst, 0x94)))
+	if want_type != 0 {out[0] = 2} // PS2 card
+	if want_free != 0 {out[1] = 0x2000} // free clusters of 1 KB
+	if want_formatted != 0 {out[0x24] = 1} // formatted
 	// 0: same card as last call, -1: new formatted card.
 	known := mc.known[port]
 	mc.known[port] = true

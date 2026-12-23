@@ -66,6 +66,7 @@ import "core:time"
 import "ps:core"
 import "ps:core/disc"
 import "ps:ps2"
+import cpu "ps:ps2/cpu"
 import "ps:psx"
 import "ps:recomp/native"
 import "ps:recomp/r5900"
@@ -82,6 +83,8 @@ when ODIN_PLATFORM_SUBTARGET != .Android {
 run :: proc(args: []string) -> int {
 	// Before any EE compile, here or in a child, which runs this too.
 	r5900.trace_entries = ee_trace()
+	r5900.fpu_exact = core.env("FPU_EXACT") == "1"
+	cpu.fpu_exact = r5900.fpu_exact
 	switch {
 	case len(args) == 1:
 		return launcher(args[0])

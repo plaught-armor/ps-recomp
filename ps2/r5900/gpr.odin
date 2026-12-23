@@ -21,3 +21,8 @@ GPR_SLOT :: [32]u8 {
 gpr_slot := GPR_SLOT
 
 #assert(GPR_SLOT[GPR_SLOT[29]] == 29 && GPR_SLOT[GPR_SLOT[10]] == 10)
+
+// FCR31's bits a CTC1 stores (the condition, and the cause and sticky flags),
+// and those that always read as one. Measured: ps2autotests cpu/ee_fpu/fcr.
+FCR31_WRITE :: 0x0083c078
+FCR31_ONES :: 0x01000001

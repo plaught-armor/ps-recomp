@@ -305,7 +305,13 @@ Wasm_Fpu :: enum u8 {
 	Sub,
 	Mul,
 	Div,
+	Madd, // Add and Sub of a product, b
+	Msub,
 }
+
+// k's f32 and f64 instruction, from add's.
+@(private = "file")
+wa_fpu_ins :: proc(k: Wasm_Fpu) -> u8 {return u8(k) - 4 if k >= .Madd else u8(k)}
 
 // wasm32 only: A = A op B on f32 bits as cpu.fpu_add, fpu_sub, fpu_mul and
 // fpu_div with a divisor of nonzero exponent: the host's result, or where an
@@ -315,12 +321,16 @@ Wasm_Fpu :: enum u8 {
 // Of y = 2x, which drops the sign, a special x has 1 to 0x00ffffff or
 // 0xff000000 up: y - 0x01000000 (mod 2^32) is 0xfe000000 or above for both,
 // and for a zero x too, which the routine sees to first.
-fpu_op :: proc(a: ^Asm, op: Vop) {
+//
+// product: a multiply-add's Fadd or Fsub, B its product, which it gives alone
+// where that went past the largest value (cpu.fpu_slow's Madd and Msub). Such
+// a B is special, so only the routine looks.
+fpu_op :: proc(a: ^Asm, op: Vop, product := false) {
 	assert(a.arch == .Wasm32, "native: fpu_op off wasm32")
 	k: Wasm_Fpu
 	#partial switch op {
-	case .Fadd: k = .Add
-	case .Fsub: k = .Sub
+	case .Fadd: k = .Madd if product else .Add
+	case .Fsub: k = .Msub if product else .Sub
 	case .Fmul: k = .Mul
 	case .Fdiv: k = .Div
 	case: panic("native: fpu_op")
@@ -334,7 +344,7 @@ fpu_op :: proc(a: ^Asm, op: Vop) {
 	wa_get(a, x)
 	emit8(a, F32_REINTERPRET)
 	wa_get(a, y)
-	emit8(a, F32_REINTERPRET, 0x92 + u8(k), I32_REINTERPRET) // f32.add, sub, mul, div
+	emit8(a, F32_REINTERPRET, 0x92 + wa_fpu_ins(k), I32_REINTERPRET) // f32.add, sub, mul, div
 	wa_set(a, L_T0)
 	for l, n in ([3]int{x, y, L_T0}) {
 		wa_get(a, l)
@@ -372,7 +382,7 @@ wa_emit_fpu :: proc(a: ^Asm, op: Wasm_Fpu) {
 		wa_get(a, X)
 		emit8(a, F32_REINTERPRET)
 		wa_get(a, X + 1)
-		emit8(a, F32_REINTERPRET, 0x92 + u8(op), I32_REINTERPRET)
+		emit8(a, F32_REINTERPRET, 0x92 + wa_fpu_ins(op), I32_REINTERPRET)
 	}
 	for k in 0 ..< 3 {
 		if k < 2 {wa_get(a, k)} else {host(a, op)}
@@ -391,6 +401,19 @@ wa_emit_fpu :: proc(a: ^Asm, op: Wasm_Fpu) {
 	emit8(a, I32_EQZ, OP_IF, VOID)
 	host(a, op)
 	emit8(a, OP_RETURN, OP_END)
+	if op == .Madd || op == .Msub {
+		wa_get(a, X + 1)
+		wa_i32(a, FMAX)
+		emit8(a, I32_AND)
+		wa_i32(a, FMAX)
+		emit8(a, I32_EQ, OP_IF, VOID)
+		wa_get(a, X + 1)
+		if op == .Msub {
+			wa_i32(a, SIGN)
+			emit8(a, I32_XOR)
+		}
+		emit8(a, OP_RETURN, OP_END)
+	}
 	// The f64 of an operand, by its bits: exponent 0 is +-0 and 255 a number.
 	for l in X ..< D {
 		wa_get(a, l)
@@ -413,7 +436,7 @@ wa_emit_fpu :: proc(a: ^Asm, op: Wasm_Fpu) {
 		wa_i64(a, 0)
 		emit8(a, OP_END, I64_OR, 0xbf) // f64.reinterpret_i64
 	}
-	emit8(a, 0xa0 + u8(op), 0xbd) // f64.add, sub, mul, div; i64.reinterpret_f64
+	emit8(a, 0xa0 + wa_fpu_ins(op), 0xbd) // f64.add, sub, mul, div; i64.reinterpret_f64
 	wa_set(a, D)
 	sign :: proc(a: ^Asm) {
 		wa_get(a, D)

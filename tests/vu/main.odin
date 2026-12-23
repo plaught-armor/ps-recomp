@@ -811,7 +811,8 @@ stalls :: proc() {
 // before Q and P landed at their cycles). A mismatch prints the table.
 @(private = "file")
 qp_faithful :: proc() {
-	// Hashes from main 20a209f, which ticked q_wait/p_wait down each pair.
+	// Hashes from main 20a209f, which ticked q_wait/p_wait down each pair;
+	// the 28th and 29th, ESIN's, since it is summed as the console does.
 	WANT := []u64{
 		0xa2d807d0139a427f, 0xbce94e42b91bc5cb, 0xbce94e42b91bc5cb, 0xbce94e42b91bc5cb,
 		0x030ed270c9b8fdab, 0x030ed270c9b8fdab, 0x030ed270c9b8fdab, 0x030ed270c9b8fdab,
@@ -819,8 +820,8 @@ qp_faithful :: proc() {
 		0xad49feb95095e90b, 0xad49feb95095e90b, 0xad49feb95095e90b, 0xad49feb95095e90b,
 		0xad49feb95095e90b, 0xad49feb95095e90b, 0xad49feb95095e90b, 0xad49feb95095e90b,
 		0xad49feb95095e90b, 0xad49feb95095e90b, 0xad49feb95095e90b, 0xad49feb95095e90b,
-		0xad49feb95095e90b, 0xad49feb95095e90b, 0xaaaba556bdf88762, 0xef56e2d8d78ae1db,
-		0xf37c3769fba1431f, 0x2ec1d6ea53e88762, 0xb23c51f890688762, 0x2ec1d6ea53e88762,
+		0xad49feb95095e90b, 0xad49feb95095e90b, 0xaaaba556bdf88762, 0xc4aab8c8525f5e11,
+		0x1ae7ea17f3b91125, 0x2ec1d6ea53e88762, 0xb23c51f890688762, 0x2ec1d6ea53e88762,
 		0xb23c51f890688762, 0x2ec1d6ea53e88762, 0xb23c51f890688762, 0x2ec1d6ea53e88762,
 		0xb23c51f890688762, 0x2ec1d6ea53e88762, 0xb23c51f890688762, 0x2ec1d6ea53e88762,
 		0xb23c51f890688762, 0x2ec1d6ea53e88762, 0xb23c51f890688762, 0x2ec1d6ea53e88762,
@@ -1663,6 +1664,110 @@ mfifo_hold :: proc() {
 	if gs.state.regs[0x40] != 0x6666 || gif_chcr^ & 0x100 != 0 || mem.dmac_stat & (1 << mem.DMA_GIF) == 0 {
 		fail("mfifo hold: MSKPATH3 off: GS 40 %x, CHCR %08x, stat %08x, want 6666, STR clear, GIF done", gs.state.regs[0x40], gif_chcr^, mem.dmac_stat)
 	}
+}
+
+// The VIF registers that show what the codes set, as the EE reads them, and
+// STMOD 3 and a WL of 0, which ps2autotests dma/vif shows.
+@(private = "file")
+vif_regs :: proc() {
+	want :: proc(id: int, o, w: u32) {
+		if got, ok := vu.vif_reg_read(id, o); !ok || got != w {fail("vif%d register %03x: %08x (%v), want %08x", id, o, got, ok, w)}
+	}
+	v := &vu.vifs[1]
+	was := v^
+	defer {
+		delete(v.hold)
+		v^ = was
+		mem.hw_reg(0x3c00)^ = 0
+		mem.hw_reg(0x3c30)^ = 0
+	}
+	v^ = {id = 1, vu = was.vu}
+	mem.hw_reg(0x3c00)^ = 0
+	feed(v, 0x01000404, 0x02000021, 0x03000100, 0x05000002, 0x04000033, 0x07001234)
+	feed(v, 0x20000000, 0x55aa55aa, 0x30000000, 1, 2, 3, 4, 0x31000000, 5, 6, 7, 8)
+	want(1, 0x40, 0x0404) // CYCLE
+	want(1, 0x50, 2) // MODE
+	want(1, 0x70, 0x55aa55aa) // MASK
+	want(1, 0x90, 0x33) // ITOPS
+	want(1, 0xa0, 0x100) // BASE
+	want(1, 0xb0, 0x21) // OFST
+	want(1, 0x30 + 0xd0, 1) // R0
+	want(1, 0x130, 4) // R3
+	want(1, 0x170, 8) // C3
+	want(1, 0x00, vu.VIF_STAT_MRK) // STAT
+	if m := mem.hw_reg(0x3c30)^; m != 0x1234 {fail("vif1 MARK: %x, want 1234", m)}
+
+	// A code that waits for its data: NUM, CODE and VPS say so.
+	feed(v, 0x6c020010, 1, 2, 3, 4)
+	want(1, 0x60, 2)
+	want(1, 0x80, 0x6c020010)
+	want(1, 0x00, vu.VIF_STAT_MRK | vu.VIF_STAT_VPS_DATA)
+	feed(v, 5, 6, 7, 8)
+	want(1, 0x60, 0)
+	want(1, 0x00, vu.VIF_STAT_MRK)
+
+	// STMOD 3: the data goes to the row as it is, and to VU memory.
+	feed(v, 0x20000000, 0, 0x05000003, 0x6c010020, 11, 12, 13, 14)
+	want(1, 0x100, 11)
+	want(1, 0x130, 14)
+	if w := vu.vu1_mem[0x200]; w != 11 {fail("vif1 STMOD 3: %d in VU memory, want 11", w)}
+	// WL 0 is 256.
+	feed(v, 0x01000004)
+	if v.wl != 256 {fail("vif1 STCYCL with WL 0: %d, want 256", v.wl)}
+	want(1, 0x40, 4)
+	if _, ok := vu.vif_reg_read(0, 0xa0); ok {fail("vif0 has no BASE")}
+}
+
+// The EFU against the console's results in ps2autotests vu/lower/efu: to the
+// bit but for EEXP, whose last bits are not known.
+@(private = "file")
+efu_series :: proc() {
+	Case :: struct {key: u32, x, want: u32}
+	for c in ([?]Case {
+		{0x7d, 0x3f800000, 0x3f490fda}, {0x7d, 0x3fc90fdb, 0x3f807f4c}, {0x7d, 0x40490fdb, 0x3fa19dc4}, 
+		{0x7c, 0x7fffffff, 0x7fd76aa2}, {0x7c, 0x40490fdb, 0x3b565de0}, {0x78, 0xffffffff, 0x5fb504f3}, {0x79, 0x7fffffff, 0x1f3504f3}, {0x7a, 0x80000000, 0xffffffff},
+		{0x7c, 0, 0}, {0x7c, 0x3f800000, 0x3f576aa4}, {0x7c, 0xbf800000, 0xbf576aa4}, {0x7c, 0x3fc90fdb, 0x3f800000},
+		{0x7e, 0, 0x3f800000}, {0x7e, 0x3f800000, 0x3ebc5abf}, {0x7e, 0xbf800000, 0x402df0aa}, {0x7e, 0x40490fdb, 0x3d310121}, {0x7e, 0x7f7fffff, 0},
+	}) {
+		got := transmute(u32)vu.vu_efu(c.key, {c.x, 0, 0, 0}, 0)
+		if abs(i64(got) - i64(c.want)) > (c.key == 0x7e ? 16 : 0) {fail("efu %02x of %08x: %08x, the console's %08x", c.key, c.x, got, c.want)}
+	}
+}
+
+// VCLIP's judgment, from its words: exponent 255 is a large number, not a
+// NaN that compares with nothing, and exponent 0 a zero.
+@(private = "file")
+clip_bits :: proc() {
+	Case :: struct {s: [4]u32, w, want: u32}
+	for c in ([?]Case {
+		{{0x7fffffff, 0x7fffffff, 0x7fffffff, 0}, 0xbf800000, 0x15},
+		{{0xffffffff, 0xffffffff, 0xffffffff, 0}, 0x3f800000, 0x2a},
+		{{0x3f800001, 0xbf800001, 0x3f800000, 0}, 0xbf800000, 0x09},
+		{{0x007fffff, 0x807fffff, 0x00000001, 0}, 0, 0},
+		{{0x00800000, 0x80800000, 0, 0}, 0x007fffff, 0x09},
+		{{0x7fffffff, 0xffffffff, 0x7f800000, 0}, 0x7fffffff, 0},
+	}) {
+		if got := vu.vu_clip(c.s, c.w); got != c.want {fail("clip %08x by %08x: %02x, want %02x", c.s, c.w, got, c.want)}
+	}
+}
+
+// The bits CTC2 reaches of VU0's control registers, and TPC in pairs.
+@(private = "file")
+vu0_ctrl_bits :: proc() {
+	v := &vu.vu0
+	saved := v.status
+	v.status = 0x03f
+	vu.vu0_ctrl_write(16, 0xfffff540)
+	if got := vu.vu0_ctrl_read(16); got != 0x57f {fail("CTC2 status: %x, want its low six bits kept", got)}
+	v.status = saved
+	for c in ([?][2]u32{{18, 0xffffff}, {20, 0x7fffff}, {27, 0xffff}, {17, 0x111}, {28, 0}}) {
+		v.mac = 0x111
+		vu.vu0_ctrl_write(u8(c[0]), 0xffffffff)
+		// R reads back with its fixed exponent.
+		if got := vu.vu0_ctrl_read(u8(c[0])); got & 0x7fffff != c[1] & 0x7fffff || c[0] != 20 && got != c[1] {fail("CTC2 %d: %x, want %x", c[0], got, c[1])}
+	}
+	v.tpc, v.clip, v.cmsar = 0x2a8, 0, 0
+	if got := vu.vu0_ctrl_read(26); got != 0x55 {fail("CFC2 TPC: %x, want 55", got)}
 }
 
 // VU0's window onto VU1's registers: a VU0 LQ or SQ at a quadword address
@@ -2774,7 +2879,11 @@ main :: proc() {
 	spr_high()
 	mfifo()
 	mfifo_hold()
+	vif_regs()
 	window()
+	efu_series()
+	clip_bits()
+	vu0_ctrl_bits()
 	kick_latch()
 	wide_batch()
 	lazy_flags()

@@ -5,11 +5,14 @@
 // shows images 3 and 1 ticks apart instead of 2 and 2. On the web,
 // display_pace hands the pace block the tick's own period and nudges each
 // deadline toward presenting half a period after a tick, as far from both
-// edges as it can be. Native builds have no tick and keep NTSC's pace.
+// edges as it can be. A PAL game's 20 ms vblank does the same on a 50 or 100
+// Hz display, and keeps its own pace on any other. Native builds have no tick
+// and keep the video mode's pace.
 package ps2_host
 
 import "core:slice"
 import "core:time"
+import cpu "../cpu"
 
 when ODIN_OS == .WASI {
 	foreign import sdl2 "system:SDL2"
@@ -30,7 +33,7 @@ when ODIN_OS == .WASI {
 // Period estimates: the median of the last DISPLAY_GAPS tick intervals.
 @(private)
 DISPLAY_GAPS :: 15
-// No tick for this long (a hidden tab stops rAF): NTSC's pace again.
+// No tick for this long (a hidden tab stops rAF): the video mode's pace again.
 @(private)
 DISPLAY_STALE :: 100 * time.Millisecond
 // At most this much phase correction a frame: content jitter in the present
@@ -50,8 +53,8 @@ Display :: struct {
 display: Display
 
 // The deadline step for a present made at now: the display's period (60 Hz:
-// one tick; 120 Hz: two) and a phase nudge, or ok false for NTSC's pace (no
-// tick, a stale one, too few gaps yet, or another display rate).
+// one tick; 120 Hz: two; for PAL 50 and 100 Hz) and a phase nudge, or ok false
+// for the video mode's own pace (no tick, a stale one, too few gaps yet, or another display rate).
 @(private)
 display_pace :: proc(now: time.Tick) -> (length, nudge: time.Duration, ok: bool) {
 	at_us: i64
@@ -70,18 +73,22 @@ display_pace :: proc(now: time.Tick) -> (length, nudge: time.Duration, ok: bool)
 	gaps := display.gaps
 	slice.sort(gaps[:])
 	period := gaps[DISPLAY_GAPS / 2]
-	step: time.Duration
-	switch {
-	case period >= 16_200 * time.Microsecond && period <= 17_200 * time.Microsecond:
-		step = 1
-	case period >= 8_100 * time.Microsecond && period <= 8_600 * time.Microsecond:
-		step = 2
-	case:
-		return
-	}
+	step := display_step(period, cpu.video.pal)
+	if step == 0 {return}
 	// The present's phase after its tick, against half a period; wrapped
 	// to -period/2..period/2 (main may tick between the present and now).
 	err := since %% period - period / 2
 	if err > period / 2 {err -= period}
 	return period * step, clamp(-err, -DISPLAY_NUDGE, DISPLAY_NUDGE), true
+}
+
+// The display ticks of this period that make one vblank, or 0 when none do.
+display_step :: proc(period: time.Duration, pal: bool) -> time.Duration {
+	lo, hi := 16_200 * time.Microsecond, 17_200 * time.Microsecond
+	if pal {lo, hi = 19_700 * time.Microsecond, 20_300 * time.Microsecond}
+	switch {
+	case period >= lo && period <= hi: return 1
+	case period >= lo / 2 && period <= hi / 2: return 2
+	}
+	return 0
 }

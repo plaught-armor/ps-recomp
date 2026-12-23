@@ -8,6 +8,7 @@ odin run tests/coldsort -collection:ps=.
 odin run tests/native -collection:ps=.
 odin run tests/blob_arch -collection:ps=.
 odin run tests/ee_native -collection:ps=.
+odin run tests/ee_native -collection:ps=. -- exact
 odin run tests/wasm_sigs -collection:ps=.
 odin run tests/wasm_ctx_only -collection:ps=.
 odin run tests/vu_capture_delta -collection:ps=.
@@ -42,6 +43,8 @@ odin run tests/vu_rz -collection:ps=. -o:speed   # x86-64 only
 odin run tests/vu_round -collection:ps=. -o:speed
 odin build tests/vu_round -collection:ps=. -o:speed -target:wasi_wasm32 -target-features:atomics,bulk-memory -extra-linker-flags:"--export-table --growable-table --shared-memory --import-memory --export-memory --max-memory=4294967296" -out:vu_round.wasm
 node tests/vu_bench/run.mjs vu_round.wasm
+odin build tests/vu_native -collection:ps=. -o:speed -target:wasi_wasm32 -target-features:atomics,bulk-memory -extra-linker-flags:"--export-table --growable-table --shared-memory --import-memory --export-memory --max-memory=4294967296" -out:vu_native.wasm
+node tests/vu_bench/run.mjs vu_native.wasm
 odin run tests/ee_loops -collection:ps=. -o:speed
 odin build tests/ee_loops -collection:ps=. -target:wasi_wasm32 -target-features:atomics,bulk-memory -extra-linker-flags:"--export-table --growable-table --shared-memory --import-memory --export-memory --max-memory=4294967296" -out:ee_loops.wasm
 node tests/vu_bench/run.mjs ee_loops.wasm
@@ -705,6 +708,18 @@ node tests/wasi/pad.mjs
 PLAYWRIGHT=<playwright's directory> node tests/wasi/touch.mjs <out dir> <shots dir> homebrew.iso
 xvfb-run -a node tests/wasi/touch-webkit.mjs <out dir> <shots dir>
 ```
+
+## ps2autotests
+
+`python3 tests/ps2autotests/run.py` runs the 78 programs of
+[ps2autotests](https://github.com/unknownbrackets/ps2autotests), whose output
+was recorded on a real PS2, and compares each line. It fetches them once, at a
+fixed commit, into `~/.cache/ps-recomp` (or `$PS2AUTOTESTS`); none is in this
+repository. The 55 EE programs run in the player on the interpreter, on native
+code with `--native`, and under Node with `--wasm play.wasm`; the 23 IOP
+programs run on the IOP's interpreter (`tests/ps2autotests/main.odin`). A
+program known to differ is listed in the script (`KNOWN`) with the reason.
+`--diff` prints the lines that differ.
 
 ## The wasm player under Node
 

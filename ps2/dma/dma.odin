@@ -14,7 +14,7 @@ import vu "../vu"
 
 // ------------------------------------------------------------- DMA source
 
-// Bytes a source-chain or normal transfer delivers, including the tags when
+// Bytes a source-chain or normal transfer delivers, MADR left at their end, including the tags when
 // TTE is set (the upper half into a VIF, the whole tag into scratchpad).
 @(private)
 dma_gather :: proc(ch: u32, out: ^[dynamic]u8) {
@@ -53,6 +53,7 @@ dma_gather :: proc(ch: u32, out: ^[dynamic]u8) {
 		tag_tte(ch, out, t)
 		addr, n, _, done := src_tag(ch, t)
 		data(out, ch, addr, n)
+		madr^ = addr + n * 16
 		if done {return}
 	}
 	fmt.eprintfln("dma: ch %d chain did not end", ch)
@@ -102,6 +103,7 @@ src_tag :: proc(ch, t: u32) -> (addr, n, id: u32, done: bool) {
 	switch id {
 	case 0: // refe
 		addr, done = ref, true
+		tadr^ = t + 16
 	case 1: // cnt
 		tadr^ = t + 16 + n * 16
 	case 2: // next

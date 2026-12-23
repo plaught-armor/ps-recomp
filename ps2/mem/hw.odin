@@ -109,7 +109,7 @@ timer_origin: [4]u64
 timer_next := [4]u64{max(u64), max(u64), max(u64), max(u64)}
 
 // EE cycles per tick of the clock a T_MODE selects: the bus clock is half
-// the EE's. Hblank is a fixed period from cycle 0, not locked to the
+// the EE's. Hblank is the video mode's fixed period, not locked to the
 // kernel's vblank; gating on hblank or vblank is not modelled.
 @(private)
 timer_div :: proc(mode: u32) -> u64 {
@@ -118,7 +118,19 @@ timer_div :: proc(mode: u32) -> u64 {
 	case 1: return 32
 	case 2: return 512
 	}
-	return cpu.CYCLES_PER_FRAME / 262
+	return cpu.video.line
+}
+
+// The video mode's line was `old` cycles and is now cpu.video's: a timer
+// counting lines keeps its count.
+timer_line_changed :: proc(old: u64) {
+	now := cpu.state.cycles
+	for n in u32(0) ..< 4 {
+		if timer_mode(n)^ & 3 != 3 {continue}
+		count := (now - timer_origin[n]) / old & 0xffff
+		timer_origin[n] = now - count * cpu.video.line
+		timer_schedule(n, now)
+	}
 }
 
 @(private)

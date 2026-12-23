@@ -11,7 +11,6 @@ package ps2
 
 import "base:intrinsics"
 import "core:fmt"
-import "core:math"
 import "core:strings"
 
 import "ps:core"
@@ -82,17 +81,12 @@ native_fpu_slow :: proc(x, y, op: u32) -> u32 {
 	return transmute(u32)cpu.fpu_slow(cpu.Fpu_Op(op), transmute(f32)x, transmute(f32)y)
 }
 
-// The EFU's sin, atan and exp for native microprograms (recomp/vu/native.odin
-// efu), from x, the clamped lane or EATANxy's and EATANxz's quotient, as
-// vu.vu_op computes P.
+// EFU op lw of a unit for native microprograms (recomp/vu/native.odin efu),
+// as vu.vu_op computes P.
 @(private = "file")
-native_efu :: proc(key, x: u32) -> u32 {
-	f := transmute(f32)x
-	switch key {
-	case 0x7c: return transmute(u32)math.sin(f) // ESIN
-	case 0x7e: return transmute(u32)cpu.fclamp(math.exp(-f)) // EEXP
-	}
-	return transmute(u32)math.atan(f) // EATANxy, EATANxz, EATAN
+native_efu :: proc(unit, lw: u32) -> u32 {
+	v := unit == 0 ? &vu.vu0 : &vu.vu1
+	return transmute(u32)vu.vu_efu((lw >> 4) & 0x7c | lw & 3, v.vf[lw >> 11 & 31].u, lw >> 21 & 3)
 }
 
 // Scratch for native QFSRV, which puts its two registers side by side here.

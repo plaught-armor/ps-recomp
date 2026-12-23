@@ -265,11 +265,15 @@ flat_commit :: proc() {
 		if from == k.dead {
 			k.dead = nil
 			free(from)
-		} else {
+		} else if !from.restarted {
 			from.regs = cpu.state
 		}
 		cpu.state_restore(&next.regs)
+	} else if next.restarted {
+		// It ended, and was started again as the machine idled there.
+		cpu.state_restore(&next.regs)
 	}
+	next.restarted = false
 	// Set only for a thread switched away, or one blocked as an idle was
 	// owed, which may run on with no switch.
 	if flat.wait[next.id] {
@@ -351,7 +355,7 @@ flat_idle :: proc() {
 	}
 	for flat.idle != .None {
 		if next := pick_thread(); next != nil {
-			if next != k.current {flat_switch(next)}
+			if next != k.current {flat_switch(next)} else {next.status = .Run}
 			break
 		}
 		idle_skip()

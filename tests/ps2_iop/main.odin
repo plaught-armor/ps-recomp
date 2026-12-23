@@ -256,6 +256,7 @@ game :: proc(_: rawptr) {
 	test_sio2_stat()
 	test_ds2()
 	test_padman()
+	test_padman_rom()
 	test_dbcman()
 	test_dbcman_900()
 	test_sifcmd()
@@ -280,7 +281,11 @@ game :: proc(_: rawptr) {
 	test_sif_dma_stat()
 	test_libsd()
 	test_fpool()
+	test_vpool()
+	test_iop_more()
+	test_vblank_line()
 	test_vblank_samples()
+	test_video_pal()
 	test_cdvdman()
 	test_cdvd_search_server()
 	test_fileio_getstat()
@@ -305,6 +310,7 @@ game :: proc(_: rawptr) {
 	test_card_dirty()
 	test_mc2()
 	test_mc_get_info_reboot()
+	test_mc_rom()
 	test_mc_side()
 	test_sd_mmix()
 	test_fmod_stream_sample()
@@ -1585,6 +1591,25 @@ test_sysclib :: proc() {
 	// strrchr: the last match, the NUL for 0, 0 for none or null.
 	put_str(A, "a/b/c")
 	check(call(32, A, '/') == A + 3 && call(32, A, 'a') == A && call(32, A, 0x100 + 'c') == A + 4, "sysclib: strrchr last, char of c")
+	check(call(21, A, '/') == A + 1 && call(25, A, 'c') == A + 4 && call(21, A, 0) == A + 5 && call(21, A, 'x') == 0 && call(21, 0, 'a') == 0, "sysclib: strchr, index")
+	put_str(B, "/b")
+	check(call(24, A, B) == 1 && call(33, A, B) == 0 && call(31, A, B) == A + 1 && call(31, A, B + 2) == 0, "sysclib: strcspn, strspn, strpbrk")
+	check(call(10, A, '/', 5) == A + 1 && call(10, A, '/', 1) == 0, "sysclib: memchr stops at n")
+	check(call(28, B, A, 2) == B && str(B) == "/ba/" && call(28, B, A, 0) == B && str(B) == "/ba/", "sysclib: strncat of at most n, a NUL after")
+	put_str(C, "val1, val2,   val3,val4")
+	put_str(B, ", ")
+	toks: [6]string
+	for &t, i in toks {
+		p := call(35, C if i == 0 else 0, B)
+		t = str(p) if p != 0 else "(null)"
+	}
+	check(toks == {"val1", "val2", "val3", "val4", "(null)", "(null)"}, fmt.tprintf("sysclib: strtok's pieces %v", toks))
+	put_str(C, "a,b")
+	check(call(35, C, 0) == C && str(C) == "a,b" && call(35, 0, 0) == 0, "sysclib: strtok with a null set gives the whole string once")
+	iop.iop_u32(B + 16)^ = 0
+	check(call(43, C, B, B + 16) == C && call(43, 0, B, B + 16) == C + 2 && call(43, 0, B, B + 16) == 0, "sysclib: strtok_r keeps its place with the caller")
+	put_str(C, "-42z")
+	check(call(37, C, B + 16) == C + 3 && iop.iop_u32(B + 16)^ == ~u32(41), "sysclib: atob")
 	check(call(32, A, 0) == A + 5 && call(32, A, 'x') == 0 && call(32, 0, '/') == 0, "sysclib: strrchr NUL, none, null")
 
 	// memcmp: n <= 0, first difference unsigned, -1/1.
@@ -2328,6 +2353,71 @@ all_ff :: proc(b: []u8) -> bool {
 
 // padman's commands on a pad area in EE RAM, including its button capability
 // bytes, and the mode a mask sets against the wire pad's 0x4f.
+// rom0:PADMAN's library (0x8000010f): its command numbers, and its 64-byte
+// frames, with a frame a newer library reads in the area's second half.
+test_padman_rom :: proc() {
+	fresh()
+	iop.pad_init()
+	defer iop.pad_init()
+	AREA :: 0x00100000
+	buf: [128]u8
+	w := ([^]u32)(&buf)
+	cmd :: proc(buf: []u8, words: ..u32) {
+		for &b in buf {b = 0}
+		w := ([^]u32)(raw_data(buf))
+		for x, i in words {w[i] = x}
+		iop.sif.servers[0x8000010f](1, buf, 128)
+	}
+	le :: proc(b: []u8) -> u32 {return endian.unchecked_get_u32le(b)}
+	check(iop.sif.servers[0x8000011f] != nil, "rom padman: its second server")
+	d := mem.ram_slice(AREA, 256)
+	iop.pads[0].buttons = {.Cross}
+	cmd(buf[:], 0x80000100, 0, 0, 0, AREA)
+	check(w[3] == 1, "rom padman: Open")
+	n := le(d)
+	iop.pad_update()
+	check(le(d) > n && le(d) > le(d[64:]), "rom padman: the first frame is the newer, and counts up")
+	check(d[4] == iop.PAD_STATE_STABLE && d[5] == 0 && le(d[0x28:]) == 8 && d[9] == iop.DS2_ANALOG && d[10] == 0xff && d[11] == 0xbf, "rom padman: stable, analog, cross held")
+	check(le(d[0x58:]) == 0 && le(d[128 + 0x58:]) != 0 && d[128 + 3] == 0xbf && d[128 + 0x70] == iop.PAD_STATE_STABLE, "rom padman: a newer library takes the second half")
+	cmd(buf[:], 0x80000109, 0, 0, 0xfff)
+	iop.pad_update()
+	check(w[4] == 1 && le(d[0x28:]) == 20 && d[8 + 14] == 0xff && le(d[0x58:]) == 0, "rom padman: SetButtonInfo, the pressures")
+	for c in ([?][4]u32{
+		{0x80000104, 1, 0, 7}, {0x80000104, 2, 0, 7}, {0x80000104, 3, 0, 1}, {0x80000104, 4, 0xffffffff, 2}, {0x80000104, 4, 0, 4},
+		{0x80000102, 0xffffffff, 0, 2}, {0x80000102, 1, 4, 10}, {0x80000102, 2, 1, 0xffffffff}, {0x80000103, 0xffffffff, 0, 0},
+	}) {
+		cmd(buf[:], c[0], 0, 0, c[1], c[2])
+		check(w[5] == c[3], fmt.tprintf("rom padman: info %x, %x of %x: %x", c[1], c[2], c[0], w[5]))
+	}
+	cmd(buf[:], 0x80000105, 0, 0, 1, 3)
+	check(w[5] == 1, "rom padman: SetMainMode")
+	cmd(buf[:], 0x80000107, 0, 0, 0xffff0100, 0xffff)
+	check(w[5] == 1, "rom padman: SetActAlign")
+	cmd(buf[:], 0x80000106, 0, 0, 0x8001, 0)
+	check(w[5] == 1 && iop.pads[0].small == 1 && iop.pads[0].large == 0x80, "rom padman: SetActDirect")
+	cmd(buf[:], 0x8000010c, 0)
+	check(w[3] == 1, "rom padman: GetSlotMax")
+	cmd(buf[:], 0x80000100, 1, 0, 0, AREA + 0x100)
+	check(le(d[4:]) & 0xff == iop.PAD_STATE_STABLE && mem.rd8(AREA + 0x104) == 0 && mem.rd32(AREA + 0x100) != 0, "rom padman: an empty port, disconnected and counting")
+	cmd(buf[:], 0x8000010d, 0, 0)
+	n = le(d)
+	iop.pad_update()
+	check(w[3] == 1 && le(d) == n, "rom padman: Close")
+
+	// The multitap library of that time: a server per function.
+	iop.pads[1].connected = true
+	defer iop.pads[1].connected = false
+	mtap :: proc(sid: u32, port: u32) -> u32 {
+		b: [128]u8
+		w := ([^]u32)(&b)
+		w[0] = port
+		check(iop.sif.servers[sid] != nil && iop.sif.servers[sid](1, b[:], 4), "rom mtapman: served")
+		return w[1]
+	}
+	check(mtap(0x80000901, 2) == 1 && mtap(0x80000903, 0) == 1 && mtap(0x80000903, 1) == 0, "rom mtapman: PortOpen, GetConnection")
+	check(iop.pad_player(0, 1) == 1 && mtap(0x80000902, 2) == 1 && iop.pad_player(0, 1) == -1, "rom mtapman: a second player only while its port is open")
+}
+
 test_padman :: proc() {
 	fresh()
 	iop.pad_init()
@@ -4969,12 +5059,49 @@ snap12_loaded: bool // not emulated state
 // The host's mix per vblank follows the input clock, 800.8 samples a
 // vblank at 59.94 Hz, so the mixed total never drifts from it.
 test_vblank_samples :: proc() {
+	span :: proc(v, frame: u64) -> int {return iop.span_samples((v - 1) * frame, v * frame)}
+	F :: cpu.CYCLES_PER_FRAME
 	want := [?]int{800, 801, 801, 801, 800, 801, 801, 801, 801, 800}
-	for n, i in want {check(iop.vblank_samples(u64(i + 1)) == n, "vblank_samples: 800 or 801, 800.8 on average")}
+	for n, i in want {check(span(u64(i + 1), F) == n, "vblank_samples: 800 or 801, 800.8 on average")}
 	sum: u64
-	for v in u64(1) ..= 60000 {sum += u64(iop.vblank_samples(v))}
+	for v in u64(1) ..= 60000 {sum += u64(span(v, F))}
 	check(sum == 60000 * cpu.CYCLES_PER_FRAME * iop.MIX_RATE / cpu.EE_CLOCK, "vblank_samples: 60000 vblanks mix the input clock's samples")
 	check(sum == 48047998, "vblank_samples: 60000 vblanks, 1001 seconds less 2 samples")
+	for v in u64(1) ..= 100 {check(span(v, cpu.CYCLES_PER_FRAME_PAL) == 960, "vblank_samples: 960 a PAL vblank")}
+}
+
+// A video mode's change to PAL: a timer counting lines keeps its count and
+// compare at the new line, and a vblank handler's next edge is the kernel's.
+test_video_pal :: proc() {
+	fresh()
+	fn :: proc(mod: string, fno: u32, args: ..u32) -> u32 {
+		for v, i in args {r3000.state.r[4 + i] = v}
+		v, _ := iop.hle_fn(mod, fno)
+		return v
+	}
+	iop.ee_vblank_start, iop.ee_vblank_end = &vbl_start, &vbl_end
+	defer {
+		iop.ee_vblank_start, iop.ee_vblank_end = nil, nil
+		cpu.video = cpu.VIDEO_NTSC
+		fresh()
+	}
+	N, P :: u64(iop.TIMR_HLINE_CYCLES), u64(iop.TIMR_HLINE_CYCLES_PAL)
+	C :: u64(1_000_000)
+	r3000.state.cycles = C
+	id := fn("timrman", 4, 4, 32, 1) // timer 3, on lines
+	check(fn("timrman", 20, id, 100, 0x1000, 0) == 0 && fn("timrman", 22, id, 4, 0, 1) == 0 && fn("timrman", 23, id) == 0, "pal: a line timer runs")
+	vbl_start, vbl_end = C * 8 + 1000, C * 8 + 2000
+	check(fn("vblank", 8, 0, 0, 0x1000, 0) == 0 && iop.vbl_next_ee() == vbl_start, "pal: a vblank handler set")
+	r3000.state.cycles = C + 40 * N
+	vbl_start = r3000.state.cycles * 8 + 80_000
+	vbl_end = vbl_start + cpu.VIDEO_PAL.blank
+	cpu.video = cpu.VIDEO_PAL
+	iop.iop_video_changed()
+	check(fn("timrman", 10, id) == 40, "pal: the lines counted stay")
+	check(iop.vbl_next_ee() == vbl_start, "pal: the handler's edge follows the kernel's")
+	check(iop.tim_next_ee() == (C + 40 * N + 60 * P) * 8, "pal: the compare is 60 PAL lines on")
+	r3000.state.cycles += 25 * P
+	check(fn("timrman", 10, id) == 65, "pal: lines count at PAL's rate")
 }
 
 SD_HALF :: 0x1000 * cpu.EE_CLOCK / (48000 * 4) // EE cycles to move half of a 0x2000-byte buffer
@@ -5045,10 +5172,259 @@ test_fpool :: proc() {
 	iop.th_undo(m)
 	check(len(iop.iop_sched.fpls) == 1 && iop.iop_sched.fpls[0].id == id, "thfpool: th_undo drops the pools made since the mark")
 	check(fp(7, id2) == ke(-412), "thfpool: an undone pool's id is unknown")
+	// AllocateFpl's waiters: the freed block goes to the first, by priority
+	// under the attribute; DeleteFpl wakes the rest.
+	iop.iop_u32(P)^ = 1
+	idw := fp(4, P)
+	w0, w1 := fp(6, idw), fp(6, idw)
+	check(w1 == w0 + 16, "thfpool: AllocateFpl gives a free block at once")
+	ta := pool_waits(.Fpl, idw)
+	tb := pool_waits(.Fpl, idw, prio = 5)
+	check(fp(11, idw, INFO) == 0 && iop.iop_u32(INFO + 20)^ == 2, "thfpool: two waiters counted")
+	check(fp(9, idw, w1) == 0 && iop.th_find(tb).status == .Ready && iop.th_find(tb).wake == w1 && iop.th_find(ta).status == .Fpl, "thfpool: a freed block goes to the better waiter")
+	check(free_n(idw) == 0, "thfpool: and not back on the list")
+	check(fp(5, idw) == 0 && iop.th_find(ta).status == .Ready && iop.th_find(ta).wake == ke(-425), "thfpool: DeleteFpl wakes a waiter with KE_WAIT_DELETE")
 	_, total0 := iop.sys_free_sizes()
 	check(fp(5, id) == 0 && len(iop.iop_sched.fpls) == 0, "thfpool: DeleteFpl drops the pool")
 	_, total1 := iop.sys_free_sizes()
 	check(total1 > total0, fmt.tprintf("thfpool: DeleteFpl gives its memory back (%d -> %d)", total0, total1))
+}
+
+// A blocking AllocateFpl or AllocateVpl in thread context: a thread stands
+// as the running one while the loader calls, then as the waiter the call
+// makes of it, which is what the pools look for.
+pool_waits :: proc(status: iop.Th_Status, pool: u32, size: u32 = 0, prio: u32 = 10) -> u32 {
+	t := iop.th_new(0x1000, 0x2000, 0x100, 0, prio)
+	t.status, t.sema, t.pool_size, t.seq = status, pool, size, i64(t.id)
+	return t.id
+}
+
+// thvpool, against what the console gave the vpool programs of ps2autotests:
+// a pool's sizes, what an allocation takes, the refusals; then blocks freed
+// and joined, the waiters served, and the pool gone.
+// The calls a game's module may make beside the ones the tests of each
+// library cover: cdvdman's streams, seek and addresses, modload by a file's
+// name, sysmem's queries, sifman's flags, timrman's counter and compare,
+// stdio's file calls and thbase's i-variants.
+test_iop_more :: proc() {
+	dir, err := os.make_directory_temp("", "ps_iop_more_*", context.allocator)
+	if err != nil {
+		check(false, "iop more: no temp directory")
+		return
+	}
+	defer os.remove_all(dir)
+	img := make([]u8, 5 * SECTOR)
+	for &x, i in img {x = u8(i / SECTOR + 1)}
+	_ = os.write_entire_file(fmt.tprintf("%s/DATA.BIN", dir), img)
+	_ = os.write_entire_file(fmt.tprintf("%s/INNER.IRX", dir), mod_inner("inner", false, 0))
+	fresh()
+	iop.iop_irx = true
+	defer iop.iop_irx = false
+	iop.th_init()
+	defer iop.th_init()
+	saved := iop.disc_dir
+	defer iop.disc_dir = saved
+	iop.disc_dir = dir
+	fn :: proc(lib: string, fno: u32, args: ..u32) -> u32 {
+		for v, i in args {r3000.state.r[4 + i] = v}
+		v, ok := iop.hle_fn(lib, fno)
+		check(ok, fmt.tprintf("%s: fno %d served", lib, fno))
+		return v
+	}
+	ke :: proc(e: i32) -> u32 {return u32(e)}
+	w :: proc(at: u32) -> u32 {return iop.iop_u32(at)^}
+	str :: proc(at: u32, s: string) -> u32 {
+		copy(iop.iop_ram[at:], s)
+		iop.iop_ram[at + u32(len(s))] = 0
+		return at
+	}
+	NAME, OUT, BUF :: 0x1f0000, 0x1f0100, 0x1e0000
+
+	// Minute, second and sector, BCD, of sector n + 150.
+	for c in ([?][2]u32{{0, 0x000200}, {74, 0x740200}, {75, 0x000300}, {4350, 0x000001}, {271_000, 0x251560}}) {
+		check(fn("cdvdman", 17, c[0], OUT) == OUT && w(OUT) & 0xffffff == c[1], fmt.tprintf("cdvdman: sceCdIntToPos(%d) gives %06x", c[0], w(OUT) & 0xffffff))
+		check(fn("cdvdman", 16, OUT) == c[0], fmt.tprintf("cdvdman: sceCdPosToInt of sector %d", c[0]))
+	}
+	check(fn("cdvdman", 10, OUT, str(NAME, "\\DATA.BIN;1")) == 1, "cdvdman: DATA.BIN found")
+	lsn := w(OUT)
+	check(fn("cdvdman", 57, 1, BUF, 0, OUT) == 0, "cdvdman: sceCdStRead with no stream reads nothing")
+	check(fn("cdvdman", 56, 64, 4, BUF) == 1 && fn("cdvdman", 60) == 0, "cdvdman: sceCdStInit, no stream runs")
+	check(fn("cdvdman", 59, lsn, 0) == 1 && fn("cdvdman", 60) == 64, "cdvdman: sceCdStStart, the ring full")
+	iop.iop_u32(OUT)^ = 0xff
+	check(fn("cdvdman", 57, 2, BUF, 1, OUT) == 2 && w(OUT) == 0, "cdvdman: sceCdStRead gives the two sectors asked for")
+	check(w(BUF) == 0x01010101 && w(BUF + SECTOR) == 0x02020202, "cdvdman: the stream's first two sectors")
+	check(fn("cdvdman", 57, 1, BUF, 1, OUT) == 1 && w(BUF) == 0x03030303, "cdvdman: the next read goes on")
+	check(fn("cdvdman", 58, lsn + 4) == 1 && fn("cdvdman", 57, 1, BUF, 1, 0) == 1 && w(BUF) == 0x05050505, "cdvdman: sceCdStSeek moves the stream")
+	check(fn("cdvdman", 67) == 1 && fn("cdvdman", 68) == 1 && fn("cdvdman", 61) == 1 && fn("cdvdman", 60) == 0, "cdvdman: the stream pauses, goes on and stops")
+	check(fn("cdvdman", 7, lsn) == 1 && fn("cdvdman", 21) == 1, "cdvdman: sceCdSeek is taken, no command left running")
+
+	// A module by its file's name, not started; what modload says of it.
+	check(fn("modload", 6, str(NAME, "cdrom0:\\NONE.IRX;1")) == ke(-203), "modload: LoadModule of no file is KE_NOFILE")
+	id := fn("modload", 6, str(NAME, "cdrom0:\\INNER.IRX;1"))
+	base := module_base(i32(id))
+	check(i32(id) > 0 && base != 0, "modload: LoadModule links the disc's file")
+	check(fn("modload", 17, id, BUF) == 0 && string(cstring(&iop.iop_ram[BUF])) == "inner" && w(BUF + 60) == id && w(BUF + 72) == base, "modload: ReferModuleStatus")
+	check(fn("modload", 17, 999, BUF) == ke(-202), "modload: ReferModuleStatus of no module")
+	check(fn("modload", 23, base + 4) == id && fn("modload", 23, 0x1fffff) == ke(-202), "modload: SearchModuleByAddress")
+	check(fn("sysmem", 9, base + 4) == base && fn("sysmem", 10, base + 4) >= 0x100, "sysmem: the block a module is in")
+
+	// The same from the EE: LOADFILE's searches and its reads and writes of
+	// IOP memory, and the IOP heap server's load of a file.
+	ee :: proc(sid, fno: u32, words: []u32, s := "", s_at := 0) -> u32 {
+		buf: [0x200]u8
+		w := ([^]u32)(raw_data(buf[:]))
+		copy(w[:len(words)], words)
+		copy(buf[s_at:], s)
+		check(iop.sif.servers[sid](fno, buf[:], 0x200), fmt.tprintf("rpc %08x fno %d served", sid, fno))
+		return w[0]
+	}
+	check(ee(0x80000006, 9, {}, "inner", 8) == id && ee(0x80000006, 9, {}, "none", 8) == ke(-202), "loadfile: SearchModuleByName")
+	check(ee(0x80000006, 10, {base + 4}) == id && ee(0x80000006, 10, {0x1fffff}) == ke(-202), "loadfile: SearchModuleByAddress")
+	iop.iop_u32(OUT)^ = 0x11223344
+	check(ee(0x80000006, 2, {OUT, 0, 0xffffffaa}) == 0 && w(OUT) == 0x112233aa, "loadfile: a byte set")
+	check(ee(0x80000006, 2, {OUT + 2, 1, 0xffffbbcc}) == 0 && w(OUT) == 0xbbcc33aa, "loadfile: a halfword set")
+	check(ee(0x80000006, 3, {OUT, 0}) == 0xaa && ee(0x80000006, 3, {OUT + 2, 1}) == 0xbbcc && ee(0x80000006, 3, {OUT, 2}) == 0xbbcc33aa, "loadfile: values read")
+	check(ee(0x80000003, 3, {BUF}, "cdrom0:\\DATA.BIN;1", 4) == 0 && w(BUF) == 0x01010101 && w(BUF + 5 * SECTOR - 4) == 0x05050505, "iop heap: a file loaded")
+	check(ee(0x80000003, 3, {BUF}, "cdrom0:\\NONE.BIN;1", 4) == 0xffffffff, "iop heap: no such file, -1")
+	check(fn("modload", 21, id) == id && module_base(i32(id)) == 0, "modload: UnloadModule")
+	check(fn("sysmem", 9, base + 4) & 0x80000000 != 0 && fn("sysmem", 9, 0xffffff00) == ke(-1), "sysmem: a free block, an address past RAM")
+
+	// The SIF's flags: the IOP's writes clear the EE's and set its own.
+	was := fn("sifman", 23)
+	check(fn("sifman", 24, 0x100) == was | 0x100 && iop.sif_reg_get(4) == was | 0x100, "sifman: sceSifSetSMFlag sets bits the EE sees")
+	iop.sif_reg_set(3, 0x30000)
+	check(fn("sifman", 21) & 0x30000 == 0x30000 && fn("sifman", 22, 0x10000) & 0x30000 == 0x20000, "sifman: sceSifSetMSFlag clears bits")
+	check(fn("sifcmd", 7, 5, 0x1234) == 0 && fn("sifcmd", 6, 5) == 0x1234, "sifcmd: sceSifSetSreg")
+
+	t := fn("timrman", 4, 1, 32, 1)
+	check(fn("timrman", 5, 1, 32, 0x10, 0x10) == ke(-150), "timrman: ReferHardTimer with none running")
+	check(fn("timrman", 17, t) == 0 && fn("timrman", 7, t, 0x10) == 0 && fn("timrman", 17, t) == 0x10, "timrman: GetTimerMode")
+	check(fn("timrman", 5, 1, 32, 0x10, 0x10) == t && fn("timrman", 6, t) == 0, "timrman: ReferHardTimer finds the running one")
+	check(fn("timrman", 11, t, 5000) == 0 && fn("timrman", 12, t) == 5000, "timrman: GetTimerCompare")
+	r3000.state.cycles += 10_000
+	check(fn("timrman", 9, t, 700) == 0 && fn("timrman", 10, t) == 700, "timrman: SetTimerCounter")
+	r3000.state.cycles += 50
+	check(fn("timrman", 10, t) == 750, "timrman: the counter goes on from it")
+
+	@(static) text: [64]u8
+	@(static) n: int
+	iop.stdio_hook = proc(s: string) {n += copy(text[n:], s)}
+	defer iop.stdio_hook = nil
+	fn("stdio", 6, 'a')
+	fn("stdio", 12, str(NAME, "bc"), 1)
+	fn("stdio", 9, 1, str(NAME, "%d."), 42)
+	check(string(text[:n]) == "abc42.", "stdio: putchar, fdputs and fdprintf")
+	check(fn("ioman", 7, 1, NAME, 3) == 3 && fn("ioman", 7, 9, NAME, 3) == ke(-9), "ioman: write to the text output, to no file")
+	check(fn("ioman", 16, str(NAME, "cdrom0:\\DATA.BIN;1"), BUF) == 0 && w(BUF + 8) == 5 * SECTOR, "ioman: getstat")
+	check(fn("thbase", 44, BUF, 64) == 0 && w(BUF + 4) == 32 && fn("thbase", 44, BUF, 32) == ke(-1), "thbase: ReferSystemStatus")
+	check(fn("thbase", 17, 200) == ke(-403) && fn("thbase", 17, 20) == 0, "thbase: iRotateThreadReadyQueue")
+	h := fn("heaplib", 4, 0x800, 0)
+	check(fn("heaplib", 8, h) >= 0x800 && fn("heaplib", 5, h) == 0, "heaplib: HeapTotalFreeSize")
+}
+
+test_vpool :: proc() {
+	fresh()
+	iop.th_init()
+	defer iop.th_init()
+	vp :: proc(fno: u32, args: ..u32) -> u32 {
+		for v, i in args {r3000.state.r[4 + i] = v}
+		v, ok := iop.hle_fn("thvpool", fno)
+		check(ok, fmt.tprintf("thvpool: fno %d served", fno))
+		return v
+	}
+	ke :: proc(e: i32) -> u32 {return u32(e)}
+	P, INFO :: 0x1f0000, 0x1f0100
+	param :: proc(attr, size: u32) -> u32 {
+		for v, i in ([3]u32{attr, 0x1234, size}) {iop.iop_u32(P + 4 * u32(i))^ = v}
+		return P
+	}
+	info :: proc(id: u32) -> (r: [5]u32) {
+		check(vp(11, id, INFO) == 0, "thvpool: ReferVplStatus served")
+		for &v, i in r {v = iop.iop_u32(INFO + 4 * u32(i))^}
+		return
+	}
+	free :: proc(id: u32) -> u32 {return info(id)[3]}
+	big := vp(4, param(0x200, 0x2000))
+	check(big > 0 && info(big) == {0x200, 0x1234, 8152, 8152, 0}, "thvpool: a pool of 0x2000 bytes has 8152 to give")
+	check(vp(4, param(2, 0x2000)) == ke(-401) && vp(4, param(0, 0)) == ke(-427), "thvpool: an attr bit retail lacks, no size")
+	for size in ([2]u32{0x40000000, 0x80000000}) {
+		id := vp(4, param(0x200, size))
+		check(id > 0 && info(id) == {0x200, 0x1234, ke(-4), ke(-4), 0}, "thvpool: a pool sysmem has no room for is made, its sizes -4")
+		check(vp(7, id, 8) == ke(-427) && vp(5, id) == 0, "thvpool: nothing comes from it")
+	}
+	id := vp(4, param(0, 0x1000))
+	for c in ([?][3]u32{{128, 0, 3920}, {129, 0, 3912}, {136, 0, 3912}, {137, 0, 3904}, {2048, 0, 2000}, {4096, ke(-427), 4056}, {ke(-1), 0, 4048}, {ke(-5), 0, 4048}, {ke(-8), ke(-400), 4056}, {ke(-128), ke(-400), 4056}, {0, ke(-427), 4056}}) {
+		b := vp(7, id, c[0])
+		check((b == c[1] || c[1] == 0 && i32(b) > 0) && free(id) == c[2], fmt.tprintf("thvpool: %d bytes give %d, %d free", i32(c[0]), i32(b), free(id)))
+		if i32(b) > 0 {check(vp(9, id, b) == 0 && free(id) == 4056, "thvpool: freed, all is free again")}
+	}
+	check(vp(7, 99, 8) == ke(-411) && vp(9, 99, 8) == ke(-411) && vp(5, 99) == ke(-411) && vp(11, 99, INFO) == ke(-411), "thvpool: an unknown id is KE_UNKNOWN_VPLID")
+	check(vp(8, id, 8) == ke(-100) && vp(12, id, INFO) == ke(-100), "thvpool: the i-calls off a handler are KE_ILLEGAL_CONTEXT")
+	// Four blocks, freed so that each joins the free one before, after, both.
+	b: [4]u32
+	for &x in b {x = vp(7, id, 1000)}
+	check(b[3] != 0 && b[0] % 8 == 0 && b[0] == b[1] + 1008 && b[1] == b[2] + 1008, "thvpool: blocks 8 bytes of header apart, the last bytes first")
+	check(vp(7, id, 100) == ke(-400) && free(id) == 24, "thvpool: no room left")
+	check(vp(9, id, b[1] + 8) == ke(-1) && vp(9, id, b[1]) == 0 && vp(9, id, b[1]) == ke(-1), "thvpool: FreeVpl of no block in use is refused")
+	check(vp(9, id, b[2]) == 0 && vp(7, id, 2008) == b[2], "thvpool: a block freed before a free one is one block with it")
+	check(vp(9, id, b[2]) == 0 && vp(9, id, b[0]) == 0 && vp(9, id, b[3]) == 0 && free(id) == 4056, "thvpool: all freed")
+	all := vp(7, id, 4048)
+	check(i32(all) > 0 && free(id) == 0, "thvpool: and joined to one")
+	// Its waiters: first come, one a free, when its size fits.
+	t1 := pool_waits(.Vpl, id, 4048)
+	t2 := pool_waits(.Vpl, id, 8, prio = 5)
+	check(info(id)[4] == 2, "thvpool: two waiters counted")
+	check(vp(9, id, all) == 0, "thvpool: the block freed")
+	w1, w2 := iop.th_find(t1), iop.th_find(t2)
+	check(w1.status == .Ready && w1.wake == all && w2.status == .Vpl && free(id) == 0, "thvpool: the first waiter has it")
+	check(vp(5, id) == 0 && w2.status == .Ready && w2.wake == ke(-425), "thvpool: DeleteVpl wakes the other with KE_WAIT_DELETE")
+	m := iop.th_mark()
+	_ = vp(4, param(0, 0x100))
+	iop.th_undo(m)
+	check(len(iop.iop_sched.vpls) == 1 && iop.iop_sched.vpls[0].id == big, "thvpool: th_undo drops the pools made since the mark")
+	_, total0 := iop.sys_free_sizes()
+	check(vp(5, big) == 0 && len(iop.iop_sched.vpls) == 0, "thvpool: DeleteVpl drops the pool")
+	_, total1 := iop.sys_free_sizes()
+	check(total1 >= total0 + 0x2000, "thvpool: and gives its memory back")
+}
+
+// A handler on a vblank interrupt's own line (RegisterIntrHandler 0, 11):
+// run at that edge with its argument once the line is on, again while it
+// returns nonzero, and refused where another handler is.
+test_vblank_line :: proc() {
+	fresh()
+	H, D :: 0x120000, 0x121000
+	start0, end0 := iop.ee_vblank_start, iop.ee_vblank_end
+	defer iop.ee_vblank_start, iop.ee_vblank_end = start0, end0
+	F :: u64(cpu.CYCLES_PER_FRAME)
+	now := r3000.state.cycles * 8
+	vbl_start, vbl_end = now + 1000 * 8, now + 9000 * 8
+	iop.ee_vblank_start, iop.ee_vblank_end = &vbl_start, &vbl_end
+	call :: proc(fno: u32, args: ..u32) -> u32 {
+		for v, i in args {r3000.state.r[4 + i] = v}
+		v, ok := iop.hle_fn("intrman", fno)
+		check(ok, fmt.tprintf("intrman: fno %d served", fno))
+		return v
+	}
+	// *(D) = a0; v0 = *(D + 4)
+	for w, i in ([?]u32{0x3c080012, 0x35081000, 0xad040000, 0x8d020004, 0x03e00008, 0}) {iop.iop_u32(H + 4 * u32(i))^ = w}
+	iop.iop_u32(D)^, iop.iop_u32(D + 4)^ = 0, 1
+	check(call(4, 0, 0, 0, 0) == 0 && call(4, 0, 0, 0, 0) == 0, "vblank line: a null handler registers, twice")
+	check(call(4, 0, 0x7fffffff, H, 0xaaaa) == 0 && call(4, 0, 0, H, 0xbbbb) == u32(0xffffff98) && call(4, 0, 0, 0, 0) == u32(0xffffff98), "vblank line: one handler a line, any mode")
+	check(call(4, ~u32(0), 0, H, 0) == u32(0xffffff9b), "vblank line: no such line")
+	check(iop.vbl_next_ee() == max(u64), "vblank line: not due before EnableIntr")
+	_ = call(6, 0)
+	check(iop.vbl_next_ee() == vbl_start, "vblank line: due at the kernel's next start")
+	r3000.state.cycles = vbl_start / 8
+	iop.vbl_intr_run()
+	check(iop.iop_u32(D)^ == 0xaaaa, "vblank line: run with its argument")
+	check(iop.vbl_next_ee() == (vbl_start + F + 7) / 8 * 8, "vblank line: next a frame on")
+	iop.iop_u32(D)^, iop.iop_u32(D + 4)^ = 0, 0
+	r3000.state.cycles += F / 8 + 1
+	iop.vbl_intr_run()
+	check(iop.iop_u32(D)^ == 0xaaaa && iop.vbl_next_ee() == max(u64), "vblank line: a return of 0 turns the line off")
+	check(call(5, 0) == 0 && call(5, 0) == u32(0xffffff97), "vblank line: released once")
+	fresh()
 }
 
 test_libsd :: proc() {
@@ -5802,6 +6178,32 @@ test_fileio_getstat :: proc() {
 	check(cmd == iop.FILEIO_REPLY && iop.sif.held[0].due == now + iop.CD_READ_EE, "disc read: the reply is held the drive's time for 3 sectors")
 	check(len(iop.sif.replies) == 0 && hold == iop.CD_ST_READ_EE, "disc read: none sent at once, the RPC_END held its round trip after")
 	drop_replies()
+	check(call(fio, 3, 1, EE_BUF, 0, 0) == 0 && call(fio, 3, 9, EE_BUF, 1, 0) == -9, "fileio: a write to the text output, and to no fd")
+
+	// The ROM's protocol, of a program that sent no init: the arguments alone
+	// in, the result alone out.
+	iop.fileio_reset()
+	rom :: proc(fio: iop.Rpc_Server, fno: u32, words: ..u32, name := "", at := 4) -> i32 {
+		buf: [0x120]u8
+		w := ([^]u32)(raw_data(buf[:]))
+		for x, i in words {w[i] = x}
+		copy(buf[at:], name)
+		check(fio(fno, buf[:], 0x120), fmt.tprintf("rom fileio: fno %d answers", fno))
+		return i32(w[0])
+	}
+	DATA :: 0x00102000
+	fd = rom(fio, 0, 1, name = "cdrom0:\\DATA\\SUB.TXT;1")
+	check(fd >= 2, "rom fileio: a file opens past the text output's fds")
+	mem.wr32(DATA, 7)
+	mem.wr32(DATA + 4, 7)
+	check(rom(fio, 4, u32(fd), 4, 0) == 4 && rom(fio, 2, u32(fd), EE_BUF, 0x100, DATA) == i32(len(discimg.SUB) - 4), "rom fileio: a seek and read")
+	check(string(mem.ram_slice(EE_BUF, 6)) == discimg.SUB[4:] && mem.rd32(DATA) == 0 && mem.rd32(DATA + 4) == 0, "rom fileio: the bytes, none left for the EE to copy")
+	check(iop.sif.call_hold == iop.CD_READ_EE, "rom fileio: a disc read's reply waits the drive's time")
+	iop.sif.call_hold = 0
+	check(rom(fio, 12, STAT, name = "cdrom0:\\BIG.BIN;1") == 0 && mem.rd32(STAT + 8) == discimg.BIG, "rom fileio: getstat")
+	check(rom(fio, 3, 1, EE_BUF, 0, 0) == 0 && rom(fio, 3, u32(fd), EE_BUF, 1, 0) == -9 && rom(fio, 1, u32(fd)) == 0 && rom(fio, 1, u32(fd)) == -9, "rom fileio: writes and closes")
+	check(rom(fio, 0, 2, name = "cdrom0:\\DATA\\SUB.TXT;1") == -2, "rom fileio: no write open")
+	iop.fileio_reset()
 }
 
 test_cdvd_search_server :: proc() {
@@ -5887,6 +6289,27 @@ test_cdvd_search_server :: proc() {
 	same_iop := true
 	for i in u32(0) ..< 2 * 2048 {same_iop &&= iop.iop_ram[IOP_DEST + i] == mem.ram_slice(READ_DEST + i, 1)[0]}
 	check(same_iop, "ReadIOPm: IOP memory holds the sectors the Read put in EE memory")
+	// ReadChain (0x0f): one entry to EE memory, one to IOP memory, the end,
+	// and the count of the bytes read.
+	chain: [788]u8
+	cw := ([^]u32)(raw_data(chain[:]))
+	copy(cw[:12], []u32{23, 1, READ_DEST + 0x2000, 24, 1, (IOP_DEST + 0x2000) | 1, 0xffffffff, 0xffffffff, 0xffffffff, 25, 1, READ_DEST})
+	cw[196] = READ_DEST + 0x4000
+	check(ncmd(0x0f, chain[:], 788), "ReadChain: served")
+	iop.sif.call_hold = 0
+	same_chain := mem.rd32(READ_DEST + 0x4000) == 2 * 2048
+	for i in u32(0) ..< 2048 {
+		same_chain &&= mem.ram_slice(READ_DEST + 0x2000 + i, 1)[0] == mem.ram_slice(READ_DEST + i, 1)[0]
+		same_chain &&= iop.iop_ram[IOP_DEST + 0x2000 + i] == iop.iop_ram[IOP_DEST + 2048 + i]
+	}
+	check(same_chain, "ReadChain: the sectors to either memory, up to the end mark")
+	check(!ncmd(0x0f, chain[:0x18], 0x18), "ReadChain: a short request is refused")
+	for fno in ([?]u32{6, 7, 8}) { // Standby, Stop, Pause
+		rw[0] = 0
+		check(ncmd(fno, rbuf[:], 0) && rw[0] == 1, "Standby, Stop, Pause: accepted")
+		scmd := iop.sif.servers[0x80000593]
+		check(scmd(0x0c, rbuf[:], 0) && rw[0] == (0 if fno == 7 else 0x0a), "Standby, Stop, Pause: the drive's status after")
+	}
 	check(stream(ncmd, 5, 64, 8, 0x80000) == 1, "stream: init")
 	check(stream(ncmd, 2, 0, 1, ST_DEST) == 0, "stream: a read with no stream takes nothing")
 	check(stream(ncmd, 6, 0, 0, 0) == 0, "stream: no status with no stream")
@@ -7283,6 +7706,8 @@ test_create_thread :: proc() {
 	for i in u32(0) ..< 0x200 / 4 {iop.iop_u32(at + 4 * i)^ = 0}
 	tid := create(0x02000008, 0, 0x130, 20)
 	check(i32(tid) > 0, "CreateThread: entry 0 and the least stack are taken")
+	check(tb_call(22, tid, P + 0x100) == 0 && iop.iop_u32(P + 0x11c)^ == 20 && iop.iop_u32(P + 0x120)^ == 0, "CreateThread: no current priority until it is started")
+	check(tb_call(46, tid) == 0x200 - 0x30, "GetThreadStackFreeSize: the fill not yet written over")
 	t := iop.th_find(tid)
 	check(t != nil && t.stack == at && t.stacksize == 0x200 && iop.iop_u32(P + 12)^ == 0x200, "CreateThread: the size rounded up to 256 and written back")
 	top := t.stack + 0x200 - 0x30
@@ -7389,7 +7814,15 @@ test_release_wait :: proc() {
 	}
 	t.status = .Dormant
 	check(tb_call(19, id) == neg(-iop.KE_NOT_WAIT), "release wait: a dormant thread is not waiting")
+	check(tb_call(18, id) == neg(-iop.KE_ILLEGAL_CONTEXT), "release wait: ReleaseWaitThread in a handler illegal")
 	s.intr = false
+	// 18 ReleaseWaitThread, the same from a thread.
+	t.status, t.wake = .Sleep, 0
+	check(tb_call(18, 0) == neg(-iop.KE_ILLEGAL_THID) && tb_call(18, id + 1) == neg(-iop.KE_UNKNOWN_THID), "release wait: 18 of thread 0, an unknown thread")
+	s.cur = id
+	check(tb_call(18, id) == neg(-iop.KE_ILLEGAL_THID), "release wait: 18 of the caller itself")
+	s.cur = 0
+	check(tb_call(18, id) == 0 && t.status == .Ready && t.wake == neg(-iop.KE_RELEASE_WAIT), "release wait: 18 ends a sleep")
 	fresh()
 }
 
@@ -8273,6 +8706,48 @@ test_mc_get_info_reboot :: proc() {
 	check(info(0) == -1 && info(0) == 0 && info(1) == -1 && mem.rd32(OUT) == 2, "mc getinfo: new card once per port, then the same card")
 	send_pkt(iop.SIF_CMD_RESET, 0, 0, 0) // an empty path at +24
 	check(info(0) == -1 && info(0) == 0 && info(1) == -1, "mc getinfo: an IOP reset makes each card new again")
+}
+
+// The ROM MCSERV's function numbers, as libmc sends them after its Init 0x70:
+// a save made, listed, read back and deleted, and GetInfo's own answer.
+test_mc_rom :: proc() {
+	SRC, DST, INFO :: 0x00110000, 0x00111000, 0x00112000
+	dir, err := os.make_directory_temp("", "ps_iop_mc_rom_*", context.allocator)
+	if err != nil {
+		check(false, "mc rom: no temp directory")
+		return
+	}
+	defer os.remove_all(dir)
+	root := iop.mc_root
+	defer iop.mc_root = root
+	iop.mc_root = dir
+	iop.mcserv_reboot()
+	mc :: proc(fno: u32, w: []u32, name := "") -> i32 {
+		buf: [0x420]u8
+		ww := ([^]u32)(raw_data(buf[:]))
+		for v, i in w {ww[i] = v}
+		if name != "" {copy(buf[0x14:], name)}
+		check(iop.sif.servers[0x80000400](fno, buf[:], 0x420), "mc rom: served")
+		return i32(ww[0])
+	}
+	check(mc(0x70, {0, 0, 0, 0, 0xffffff27}) == 0, "mc rom: Init")
+	fill :: proc(at, n: u32) {for i in u32(0) ..< n {mem.wr8(at + i, 0xcc)}}
+	fill(INFO, 0x94)
+	check(mc(0x78, {0, 0, 0, 1, 1, 0, 0, INFO}) == -1 && mem.rd32(INFO) == 2 && mem.rd32(INFO + 4) == 0x2000, "mc rom: GetInfo: a new card, its type and free space")
+	check(mem.rd32(INFO + 0x90) == 0xcccccccc, "mc rom: GetInfo: nothing past the 64 bytes of its answer")
+	check(mc(0x71, {1, 0, iop.MC_CREATE_DIR}, "/ROMSAVE") == iop.MC_OK, "mc rom: a directory made")
+	h := mc(0x71, {1, 0, iop.MC_CREAT | iop.MC_RDWR}, "/ROMSAVE/A")
+	check(h >= 0, "mc rom: Open")
+	copy(mem.ram_slice(SRC, 6), "SAVED!")
+	check(mc(0x74, {u32(h), 0, 0, 6, 0, 0, SRC}) == 6 && mc(0x7a, {u32(h)}) == iop.MC_OK, "mc rom: Write, Flush")
+	check(mc(0x75, {u32(h), 0, 0, 0, 2, 0}) == 2 && mc(0x73, {u32(h), 0, 0, 16, 0, 0, DST}) == 4 && string(mem.ram_slice(DST, 4)) == "VED!", "mc rom: Seek, Read")
+	check(mc(0x72, {u32(h)}) == iop.MC_OK, "mc rom: Close")
+	check(mc(0x7b, {1, 0, 0, 0, INFO}, "/ROMSAVE") == iop.MC_OK && mem.rd8(INFO) == '/', "mc rom: ChDir")
+	check(mc(0x76, {1, 0, 0, 1, DST}, "A") == 1 && string(cstring(raw_data(mem.ram_slice(DST + 0x20, 2)))) == "A", "mc rom: GetDir")
+	check(mc(0x79, {1, 0, 0, 0, 0}, "/ROMSAVE/A") == iop.MC_OK && mc(0x71, {1, 0, 1}, "/ROMSAVE/A") == -4, "mc rom: Delete")
+	buf: [0x30]u8
+	check(!iop.sif.servers[0x80000400](0x7e, buf[:], 0x30), "mc rom: raw pages are not served")
+	iop.mcserv_reboot()
 }
 
 sd_loaded, mcs_loaded, mcs_back: bool // not emulated state

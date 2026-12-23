@@ -141,6 +141,9 @@ sif_init :: proc() {
 	sif.servers[0x80000400] = mcserv_server
 	sif.servers[PADMAN_SID] = padman_server
 	sif.servers[PADMAN_SID_101] = padman_server_101
+	sif.servers[PADMAN_SID_ROM] = padman_server_rom
+	sif.servers[PADMAN_SID_ROM_EXT] = padman_server_rom_ext
+	for server, k in mtap_servers_rom {sif.servers[MTAP_SID_ROM + u32(k)] = server}
 	sif.servers[DBC_SID_900] = dbcman_900_server
 	sif.servers[DBC_SID_900_CALL] = dbcman_900_call_server
 	sif.servers[DBC_SID] = dbcman_server
@@ -596,6 +599,26 @@ loadfile_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 		w[0] = loadelf(path, section)
 		w[1], w[2], w[3] = 0, 0, 0
 		return true
+	case 2, 3: // SetVal {IOP address, type 0 to 2 for 1, 2 or 4 bytes, value}, reply 0; GetVal, reply the value
+		if w[1] > 2 {
+			w[0] = 0
+			return true
+		}
+		at := iop_mem(w[0], 1 << w[1])
+		if fno == 2 {
+			copy(at, buf[8:12])
+			w[0] = 0
+			return true
+		}
+		w[0] = 0
+		copy(buf[:4], at)
+		return true
+	case 9: // SearchModuleByName {?, ?, name[252]}, reply its id or KE_UNKNOWN_MODULE
+		w[0] = module_id_named(strings.truncate_to_byte(string(buf[8:][:252]), 0))
+		return true
+	case 10: // SearchModuleByAddress {address}, the same reply
+		w[0] = module_id_at(w[0])
+		return true
 	case 6: // LoadModuleBuffer {IOP address, arg length, unused[252], args[252]}:
 		// the EE copied the IRX image to IOP RAM first
 		name := irx_name(w[0])
@@ -741,6 +764,7 @@ fileio_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 		w[1] = 0 // one reply buffer
 		return true
 	}
+	if fileio.reply_buf == 0 {return fileio_legacy(fno, buf, send_size)}
 	result: i32
 	extra: [3]u32 // READ: unaligned head/tail sizes (zero: data goes straight to RAM)
 	stat: [FIO_STAT]u8 // GETSTAT: the reply carries it after the EE address
@@ -762,8 +786,8 @@ fileio_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 		gd_file_load(.Ee, f.file, pos, w[4], tmp[:got])
 		result = i32(got)
 		if f.rom == nil {hold = CD_READ_EE}
-	case 3: // WRITE {hdr, fd, buffer, size, unaligned size, data...}: read-only disc
-		result = -EBADF
+	case 3: // WRITE {hdr, fd, buffer, size, unaligned size, data...}
+		result = fileio_write(w[3], w[4], w[5], w[6], buf, 0x1c)
 	case 4: // SEEK {hdr, fd, offset, whence, slot}
 		result = fileio_seek(w[3], i32(w[4]), w[5])
 	case 23: // DEVCTL {hdr, name[0x400], cmd, ...}: only the disc drive is
@@ -799,6 +823,68 @@ fileio_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 	if hold != 0 {sif.call_hold = CD_ST_READ_EE}
 	w[0] = 1 // accepted; zero makes the EE library return EAGAIN
 	return true
+}
+
+// The FILEIO of the console's ROM and of the first SDKs' modules, which a
+// program uses that sends no init (fno 255): each call's arguments with no
+// header, its result in the RPC's reply itself. ps2sdk's fileio (fio*) and
+// launch titles call it.
+@(private = "file")
+fileio_legacy :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
+	w := ([^]u32)(raw_data(buf))
+	result: i32
+	switch fno {
+	case 0: // OPEN {flags, name}
+		result = fileio_open(string(cstring(&buf[4])), w[0], first = 2)
+	case 1: // CLOSE {fd}
+		result = fileio_close(w[0])
+	case 2: // READ {fd, buffer, size, EE read data}
+		f := fileio_file(w[0])
+		// The bytes of the buffer's cache lines it only shares, which its EE
+		// library copies when the reply comes: none, all of them are in RAM.
+		if d := w[3]; d != 0 {
+			mem.wr32(d, 0)
+			mem.wr32(d + 4, 0)
+		}
+		if f == nil {result = -EBADF; break}
+		tmp := make([]u8, fileio_left(f, w[2]), context.temp_allocator)
+		pos := f.pos
+		got := fileio_read(f, tmp)
+		copy(mem.ram_slice(w[1], u32(got)), tmp[:got])
+		gd_file_load(.Ee, f.file, pos, w[1], tmp[:got])
+		result = i32(got)
+		if f.rom == nil {sif.call_hold = CD_READ_EE}
+	case 3: // WRITE {fd, buffer, size, unaligned size, data}
+		result = fileio_write(w[0], w[1], w[2], w[3], buf, 0x10)
+		// The caller waits an RPC's round trip, as it does on the console.
+		sif.call_hold = CD_ST_READ_EE
+	case 4: // LSEEK {fd, offset, whence}
+		result = fileio_seek(w[0], i32(w[1]), w[2])
+	case 12: // GETSTAT {EE stat buffer, name}
+		stat: [FIO_STAT]u8
+		result = fileio_getstat(string(cstring(&buf[4])), stat[:])
+		if result >= 0 {copy(mem.ram_slice(w[0], FIO_STAT), stat[:])}
+	case:
+		return false
+	}
+	if cpu.debug == 2 {fmt.eprintfln("fileio: ROM fno %d -> %d", fno, result)}
+	w[0] = u32(result)
+	return true
+}
+
+// Writes `size` bytes at EE address `src` to fd, the first `head` of them,
+// which share a cache line, sent in buf from `at`. Only the console's text
+// output, fds 0 to 2 when no file has them, takes a write: it goes to the
+// host's stdout. The disc is read-only.
+@(private = "file")
+fileio_write :: proc(fd, src, size, head: u32, buf: []u8, at: int) -> i32 {
+	if fd > 2 || fileio_file(fd) != nil {return -EBADF}
+	n := min(head, 16, size)
+	if a := src + n; a & 0x0fffffff < mem.RAM_SIZE && size - n <= mem.RAM_SIZE - a & 0x0fffffff {
+		fmt.print(string(buf[at:][:n]))
+		fmt.print(string(mem.ram_slice(a, size - n)))
+	}
+	return i32(size)
 }
 
 // Close every IOP file and forget the reply buffer, which was in the old
@@ -986,7 +1072,7 @@ disc_lookup :: proc(name: string, layer: u8) -> (e: disc.Entry, ok: bool) {
 }
 
 @(private)
-fileio_open :: proc(name: string, flags: u32) -> i32 {
+fileio_open :: proc(name: string, flags: u32, first := 0) -> i32 {
 	file: Disc_File
 	path: string
 	ok: bool
@@ -1002,8 +1088,9 @@ fileio_open :: proc(name: string, flags: u32) -> i32 {
 	}
 	if cpu.debug >= 1 {fmt.eprintfln("fileio: open \"%s\" -> %s lba %d (%d bytes)", name, path, file.lba, file.size)}
 	gd_note(file, file.lba, name)
+	for len(fileio.files) < first {append(&fileio.files, Iop_File{})} // the text output's fds
 	for &e, i in fileio.files {
-		if !file_in_use(e) {
+		if i >= first && !file_in_use(e) {
 			e = {file, 0}
 			return i32(i)
 		}
@@ -1031,20 +1118,24 @@ file_in_use :: proc(file: Disc_File) -> bool {
 }
 
 // The ROM's version, which rom0:ROMVER holds: 4 digits of version, the
-// region (A: America), the console type (C: retail) and the date, YYYYMMDD,
+// region (A: America, E: Europe), the console type (C: retail) and the date, YYYYMMDD,
 // then a line feed and a NUL, 16 bytes. A game reads it to learn the region
 // and how new the ROM is: Ghost Recon: Jungle Storm reads it a byte at a
 // time to the NUL and takes the 8 digits before the line feed as the date,
 // before it saves a profile. Our own value, of a 2.30 ROM.
 @(private)
 rom_romver := "0230AC20080101\n\x00"
+// The same of a European console, which a disc for one runs on (disc_pal).
+@(private)
+rom_romver_pal := "0230EC20080101\n\x00"
 
 // A file of the IOP's ROM by its name after `rom0:`: only ROMVER is served.
 // The game reads it as any other file, through the same fds.
 @(private)
 rom_file :: proc(name: string) -> (file: Disc_File, ok: bool) {
 	if name != "ROMVER" {return {}, false}
-	return {rom = transmute([]u8)rom_romver, size = i64(len(rom_romver))}, true
+	ver := disc_pal ? rom_romver_pal : rom_romver
+	return {rom = transmute([]u8)ver, size = i64(len(ver))}, true
 }
 
 // The disc image disc_image_open opened (host state, like disc_files), and
@@ -1054,6 +1145,12 @@ rom_file :: proc(name: string) -> (file: Disc_File, ok: bool) {
 image: disc.Disc
 @(private)
 image_found: [2]map[string]disc.Entry
+
+// The open image is a European game's, by its serial's third letter (SLES,
+// SCES) or, with no Sony serial, a VMODE of PAL: the console is then a
+// European one, which starts in PAL (kernel_init) and whose ROM says so
+// (rom_file). Host state, the disc's.
+disc_pal: bool
 
 // Read the disc's files and sectors from a disc image (a .iso, or a .cue
 // or .bin of 2048-byte data) in place of disc_dir. False, with the reason
@@ -1067,6 +1164,11 @@ disc_image_open :: proc(path: string) -> bool {
 		return false
 	}
 	image = d
+	if cnf, has := disc.system_cnf(&image, context.temp_allocator); has && cnf.ps2 {
+		s := cnf.serial
+		sony := len(s) == 10 && s[0] == 'S' && (s[1] == 'L' || s[1] == 'C')
+		disc_pal = s[2] == 'E' if sony else strings.equal_fold(cnf.vmode, "PAL")
+	}
 	return true
 }
 
@@ -1082,6 +1184,7 @@ disc_image_close :: proc() {
 		found = nil
 	}
 	disc.close(&image)
+	disc_pal = false
 }
 
 // Find a disc file by its IOP name (`cdrom0:\DIR\FILE.EXT;1`) in a layer's
@@ -1232,6 +1335,12 @@ iop_heap_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 	case 2: // free {address} -> 0
 		iop_heap_free(w[0])
 		w[0] = 0
+	case 3: // load {address, path[252]}: the whole file there -> 0, -1 with no such file
+		path := strings.truncate_to_byte(string(buf[4:][:252]), 0)
+		data, ok := disc_file(path, context.temp_allocator)
+		if cpu.debug >= 1 || !ok {fmt.eprintfln("sif: load \"%s\" to IOP memory %x: %v", path, w[0], ok ? "done" : "no such file")}
+		if ok {copy(iop_mem(w[0], u32(len(data))), data)}
+		w[0] = 0 if ok else 0xffffffff
 	case 4: // alloc with a placement {size, type, address} -> address, 0 on failure
 		w[0] = iop_heap_alloc_at(w[1], w[0], w[2])
 	case:
@@ -1394,8 +1503,11 @@ cdvd_ncmd_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 		if w[1] != 0 {return false}
 		if w[4] != 0 {slice.zero(mem.ram_slice(w[4], 16))}
 		w[0] = 1
-	case 0x05: // Seek {lsn}
+	case 0x05, 0x06, 0x08: // Seek {lsn}, Standby, Pause
 		cd_spin()
+		w[0] = 1
+	case 0x07: // Stop
+		iop_cd.stopped = true
 		w[0] = 1
 	case 0x09: w[0] = cd_stream(w[3], w[0], w[1], w[2]) // Stream {lsn, sectors, buffer, cmd, mode[3]}
 	case 0x0d: // ReadIOPm {lsn, sectors, IOP buffer, mode[4]}: a Read into IOP memory
@@ -1404,17 +1516,43 @@ cdvd_ncmd_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 			return false
 		}
 		if cpu.debug >= 1 {fmt.eprintfln("cdvd: IOP read lsn %x sectors %d -> %x", w[0], w[1], w[2])}
-		sector: [DISC_SECTOR]u8
-		for k in 0 ..< min(w[1], IOP_RAM_SIZE / DISC_SECTOR) {
-			disc_sectors(w[0] + k, sector[:])
-			copy(iop_ram_at(w[2] + k * DISC_SECTOR, DISC_SECTOR), sector[:])
-		}
+		cd_read_iop(w[0], w[1], w[2])
 		sif.call_hold = CD_READ_EE
 		w[0] = 1
 	case 0x0e: w[0] = 2 // DiskReady (non-blocking): 2 is ready, 6 not ready
+	case 0x0f:
+		// ReadChain {{lsn, sectors, buffer}[65], mode[4], EE address of the
+		// bytes read so far}: reads up to the first entry with a word of all
+		// ones, 64 at most. A buffer's bit 0 set is one in IOP memory.
+		if len(buf) < 788 {return false}
+		if buf[782] != 0 {
+			fmt.eprintfln("cdvd: read chain with data pattern %d", buf[782])
+			return false
+		}
+		done: u32
+		for k in 0 ..< 64 {
+			e := w[k * 3:][:3]
+			if e[0] == 0xffffffff || e[1] == 0xffffffff || e[2] == 0xffffffff {break}
+			if cpu.debug >= 1 {fmt.eprintfln("cdvd: chain read lsn %x sectors %d -> %08x", e[0], e[1], e[2])}
+			if e[2] & 1 != 0 {cd_read_iop(e[0], e[1], e[2] &~ 1)} else {disc_read(e[0], e[1], e[2])}
+			done += e[1] * DISC_SECTOR
+		}
+		if w[196] != 0 {([^]u32)(raw_data(mem.ram_slice(w[196], 4)))[0] = done}
+		sif.call_hold = CD_READ_EE
+		w[0] = 1
 	case: return false
 	}
 	return true
+}
+
+// Disc sectors into IOP memory.
+@(private = "file")
+cd_read_iop :: proc(lsn, sectors, at: u32) {
+	sector: [DISC_SECTOR]u8
+	for k in 0 ..< min(sectors, IOP_RAM_SIZE / DISC_SECTOR) {
+		disc_sectors(lsn + k, sector[:])
+		copy(iop_ram_at(at + k * DISC_SECTOR, DISC_SECTOR), sector[:])
+	}
 }
 
 // cdvdfsv SearchFile {file[0x24], path[256], EE address of the request,

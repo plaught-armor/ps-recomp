@@ -236,7 +236,13 @@ frsqrt :: proc(a, b: f32) -> f32 {
 // is the f32 result (53 >= 2 * 24 + 2). The model follows
 // PS2Recomp's ps2_runtime_macros.h (GPLv3), checked there and in
 // tests/fpu against real-PS2 results from ps2autotests. Left to the host:
-// the hardware rounds differently in the last bit now and then.
+// the hardware rounds toward zero, and its multiplier can lose one more
+// unit of the last place, so a result here is now and then one off. With
+// FPU_EXACT=1 (fpu_exact) every add, subtract and multiply comes out as the
+// console's instead, at several times the cost (exact_add, exact_mul). A
+// divide or root is the host's either way: DIV.S and SQRT.S give all of
+// ps2autotests' results so, RSQRT.S is one off in some, whose rounding is
+// not known.
 //
 // fadd, fsub, fmul, fpdiv and fsqrt in recomp/r5900 FAST_HELPERS are inline
 // copies of fpu_add, fpu_sub, fpu_mul, fpu_div and fpu_sqrt, fwide of
@@ -252,7 +258,6 @@ fspecial :: #force_inline proc "contextless" (x: f32) -> bool {
 	return t != 0 && t - 0x00800000 >= 0x7f000000
 }
 
-@(private)
 to_f64 :: proc "contextless" (x: f32) -> f64 {
 	u := transmute(u32)x
 	switch u & 0x7f800000 {
@@ -279,11 +284,19 @@ from_f64 :: proc "contextless" (d: f64) -> f32 {
 	return f32(d)
 }
 
-Fpu_Op :: enum u8 {Add, Sub, Mul, Div, Sqrt}
+// Madd and Msub are the second step of a multiply-add: a the accumulator, b
+// the product. The Exact ones are the console's to the last bit.
+Fpu_Op :: enum u8 {Add, Sub, Mul, Div, Sqrt, Madd, Msub, Exact_Add, Exact_Sub, Exact_Mul, Exact_Madd, Exact_Msub}
+
+// FPU_EXACT=1: the EE's FPU to the last bit (exact_add, exact_mul). Set at
+// init; native code is compiled for one or the other (r5900.fpu_exact).
+fpu_exact: bool
 
 // The f64 path of the operations, for operands or results with exponent 0
 // or 255. The divisor of a Div is never zero; Sqrt is sqrt(|a|) for an a
-// of exponent 255 and ignores b.
+// of exponent 255 and ignores b. A Madd or Msub whose product went past the
+// largest value gives that product, whatever the accumulator holds, as the
+// hardware's.
 fpu_slow :: proc "contextless" (op: Fpu_Op, a, b: f32) -> f32 {
 	when FALLBACK_COUNT {fallback_fpu_slow[op] += 1}
 	x, y := to_f64(a), to_f64(b)
@@ -293,9 +306,133 @@ fpu_slow :: proc "contextless" (op: Fpu_Op, a, b: f32) -> f32 {
 	case .Mul: return from_f64(x * y)
 	case .Div: return from_f64(x / y)
 	case .Sqrt: return from_f64(math.sqrt(abs(x)))
+	case .Madd, .Msub:
+		p := transmute(u32)b ~ (op == .Msub ? 0x80000000 : 0)
+		if p & 0x7fffffff == FMAX {return transmute(f32)p}
+		return from_f64(x + to_f64(transmute(f32)p))
+	case .Exact_Add: return exact_add(a, b)
+	case .Exact_Sub: return exact_add(a, transmute(f32)(transmute(u32)b ~ 0x80000000))
+	case .Exact_Mul: return exact_mul(a, b)
+	case .Exact_Madd, .Exact_Msub:
+		p := transmute(u32)b ~ (op == .Exact_Msub ? 0x80000000 : 0)
+		if p & 0x7fffffff == FMAX {return transmute(f32)p}
+		return exact_add(a, transmute(f32)p)
 	}
 	return 0
 }
+
+// The f64 value d cut to an EE float, every exponent a number: rounded
+// toward zero, past the largest value that, below 2^-126 a zero.
+rtz_ee :: proc "contextless" (d: f64) -> f32 {
+	b := transmute(u64)d
+	sign, e := u32(b >> 32) & 0x80000000, i32(b >> 52 & 0x7ff) - 1023 + 127
+	if e <= 0 {return transmute(f32)sign}
+	if e > 255 {return transmute(f32)(sign | FMAX)}
+	return transmute(f32)(sign | u32(e) << 23 | u32(b >> 29) & 0x7fffff)
+}
+
+// a + b as the EE adds: the operand with the smaller exponent keeps one bit
+// below the other's last and loses the rest (all of them 25 or more
+// exponents down), then the sum, which f64 holds exactly, rounds toward
+// zero. The one bit shows in a difference: the EFU's sums (vu/lower/efu)
+// need it, and PCSX2 keeps it too; cpu/ee_fpu's results fit with and
+// without it.
+exact_add :: proc "contextless" (a, b: f32) -> f32 {
+	big, small := transmute(u32)a, transmute(u32)b
+	if small & 0x7f800000 > big & 0x7f800000 {big, small = small, big}
+	d := (big >> 23 & 0xff) - (small >> 23 & 0xff)
+	if d >= 25 {small &= 0x80000000} else if d > 1 && small & 0x7f800000 != 0 {small &~= (u32(1) << (d - 1)) - 1}
+	return rtz_ee(to_f64(transmute(f32)big) + to_f64(transmute(f32)small))
+}
+
+// a * b as the EE multiplies: the 48-bit product of the mantissas from a
+// radix-4 Booth multiplier that leaves out the carries of its low columns,
+// so that the product can come out one unit of bit 15 short, and then a
+// unit of the last place once it is cut. The order counts: 1 * x can be
+// below x, x * 1 is x. The tree is that of PCSX2's software float (GPLv3);
+// it gives ps2autotests' products (cpu/ee_fpu muldiv) and, through the EFU,
+// all of its ESIN results (vu/lower/efu), which nearest and plain truncation
+// do not. It matters only where the bits the cut drops are less than that
+// unit, one product in 256 of random ones: the others leave it out.
+exact_mul :: proc "contextless" (a, b: f32) -> f32 {
+	ua, ub := transmute(u32)a, transmute(u32)b
+	sign := (ua ~ ub) & 0x80000000
+	ea, eb := i32(ua >> 23 & 0xff), i32(ub >> 23 & 0xff)
+	if ea == 0 || eb == 0 {return transmute(f32)sign}
+	ma, mb := ua & 0x7fffff | 0x800000, ub & 0x7fffff | 0x800000
+	m := u64(ma) * u64(mb)
+	if m & (m >> 47 != 0 ? 0xffffff : 0x7fffff) < 0x8000 {m = exact_mantissa(ma, mb, m)}
+	e := ea + eb - 127
+	if m >> 47 != 0 {
+		m >>= 1
+		e += 1
+	}
+	if e <= 0 {return transmute(f32)sign}
+	if e > 255 {return transmute(f32)(sign | FMAX)}
+	return transmute(f32)(sign | u32(e) << 23 | u32(m >> 23) & 0x7fffff)
+}
+
+// The product of two 24-bit mantissas, `full` exactly, as exact_mul's
+// multiplier gives it.
+@(private)
+exact_mantissa :: proc "contextless" (a, b: u32, full: u64) -> u64 {
+	// Digit i of b, -2 to 2, times a, in place, a negative one as its
+	// complement with the 1 still to add in neg.
+	digit :: #force_inline proc "contextless" (a, b: u32, i: u32) -> (v, neg: u32) {
+		t := (b << 1 >> (2 * i)) & 7
+		if t == 0 || t == 7 {return 0, 0}
+		v = a << (2 * i)
+		if t == 3 || t == 4 {v += v}
+		if t >= 4 {
+			neg = 1 << (2 * i)
+			v ~= -neg
+		}
+		return
+	}
+	// Three numbers to two, the sum's bits and its carries.
+	csa :: #force_inline proc "contextless" (a, b, c: u32) -> (lo, hi: u32) {
+		u := a ~ b
+		return u ~ c, ((u & c) | (a & b)) << 1
+	}
+	v0, _ := digit(a, b, 0)
+	v1, _ := digit(a, b, 1)
+	v2, _ := digit(a, b, 2)
+	v3, _ := digit(a, b, 3)
+	v4, _ := digit(a, b, 4)
+	v5, n5 := digit(a, b, 5)
+	v6, n6 := digit(a, b, 6)
+	v7, n7 := digit(a, b, 7)
+	l0, h0 := csa(v1, v2, v3)
+	l1, h1 := csa(v4 &~ 0x7ff, v5 &~ 0xfff, v6)
+	// Bits left out above, put where a carry leaves room.
+	h1 |= n6 | v5 & 0x800
+	v7 |= v5 & 0x400 + n5
+	l2, h2 := csa(v0, l0, h0)
+	l3, h3 := csa(v7, l1, h1)
+	l4, h4 := csa(h2, l3, h3)
+	l5, h5 := csa(l2, l4, h4)
+	low := l5 &~ 0x7fff + (h5 + n7) &~ 0x7fff
+	return full - (u64(low) ~ full) & 0x8000
+}
+
+// The EE's ADD.S, SUB.S and MUL.S, and the sum of a MADD.S or
+// MSUB.S from the accumulator and the product, as fpu_exact says.
+ee_add :: #force_inline proc "contextless" (a, b: f32) -> f32 {return fpu_exact ? exact_add(a, b) : fpu_add(a, b)}
+ee_sub :: #force_inline proc "contextless" (a, b: f32) -> f32 {return fpu_exact ? fpu_slow(.Exact_Sub, a, b) : fpu_sub(a, b)}
+ee_mul :: #force_inline proc "contextless" (a, b: f32) -> f32 {return fpu_exact ? exact_mul(a, b) : fpu_mul(a, b)}
+ee_madd :: #force_inline proc "contextless" (acc, p: f32) -> f32 {
+	if fpu_exact || transmute(u32)p & 0x7fffffff == FMAX {return fpu_slow(fpu_exact ? .Exact_Madd : .Madd, acc, p)}
+	return fpu_add(acc, p)
+}
+ee_msub :: #force_inline proc "contextless" (acc, p: f32) -> f32 {
+	if fpu_exact || transmute(u32)p & 0x7fffffff == FMAX {return fpu_slow(fpu_exact ? .Exact_Msub : .Msub, acc, p)}
+	return fpu_sub(acc, p)
+}
+
+// MAX.S and MIN.S: the words as sign and magnitude, whole, so +0 is above
+// -0. Both negative turn the integer order round.
+ee_max :: #force_inline proc "contextless" (a, b: u32) -> u32 {return (i32(a) >= i32(b)) != (a & b >> 31 != 0) ? a : b}
+ee_min :: #force_inline proc "contextless" (a, b: u32) -> u32 {return (i32(a) <= i32(b)) != (a & b >> 31 != 0) ? a : b}
 
 // a + b when a, b or the host sum r has exponent 255, so that one operand
 // is 2^127 or more: the host sum of the halves with the exponent put back,
@@ -380,7 +517,7 @@ fpu_rsqrt :: proc "contextless" (a, b: f32) -> f32 {
 	return fpu_div(a, fpu_sqrt(b))
 }
 
-// Order of EE floats for C.cond, MAX and MIN: sign and magnitude as a
+// Order of EE floats for C.cond: sign and magnitude as a
 // signed integer, every exponent-0 value 0.
 fkey :: #force_inline proc "contextless" (x: f32) -> i32 {
 	u := transmute(u32)x

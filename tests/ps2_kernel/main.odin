@@ -43,6 +43,8 @@ import "ps:core"
 ENTRY :: 0x00100000
 IDLER :: ENTRY + 4 // a thread that blocks nobody but exits as the last one runnable
 ALARM :: ENTRY + 8 // its alarm handler, which wakes the main thread
+EXITER :: ENTRY + 16 // a thread that ends as the last one runnable, by ExitThread or by returning
+REVIVER :: ENTRY + 20 // its alarm handler, which starts it again
 EXEC :: ENTRY + 12 // the program that ExecPS2s into itself
 PATCH :: ENTRY + 0x80 // the word of its text it changes
 PARAM :: 0x00200000
@@ -77,6 +79,77 @@ idler :: proc() {
 	sys(0x24) // nothing else is ready, so the kernel idles on this thread
 	fmt.eprintln("fail: ExitDeleteThread returned")
 	os.exit(1)
+}
+
+REVIVES :: 3000 // more than a coroutine's stack has room for, one inside the other
+
+exiter_id: u32
+exiter_returns: bool
+
+exiter :: proc() {
+	r := &cpu.state.r
+	if n := int(cpu.reg(r, 4).d[0]); n != ran {fail("fail: run %d of the exiter got argument %d", ran, n)}
+	if sp := cpu.reg(r, 29).d[0]; sp != STACK + 0x1000 - 16 {fail("fail: run %d of the exiter got sp %x", ran, sp)}
+	ran += 1
+	cpu.reg(r, 29).d[0] -= 0x40 // not the sp a start sets
+	sys(0x29, exiter_id, 90) // ChangeThreadPriority: undone by a start
+	sys(0x18, 1, REVIVER)
+	if exiter_returns {return}
+	sys(0x23)
+	fail("fail: ExitThread returned")
+}
+
+reviver :: proc() {
+	if ran == REVIVES {
+		sys(transmute(u32)i32(-0x34), 1) // iWakeupThread(main)
+	} else if r := sys(transmute(u32)i32(-0x22), exiter_id, u32(ran)); r != i64(exiter_id) {
+		fail("fail: iStartThread of the thread that ended returned %d", r)
+	}
+}
+
+// A thread that ended while no other could run is started again by an
+// interrupt handler, over and over, from its entry with a start's registers;
+// then from another thread. The calls on a dormant thread that retail
+// refuses, a self-suspend that runs on, and handlers in the order asked.
+thread_end_test :: proc() {
+	k := &kernel.k
+	mem.wr32(PARAM + 4, EXITER)
+	mem.wr32(PARAM + 20, 100)
+	for returns in ([2]bool{false, true}) {
+		exiter_returns, ran = returns, 0
+		id := u32(sys(0x20, PARAM))
+		exiter_id = id
+		t := k.threads[id]
+		sys(0x22, id, 0)
+		sys(0x32) // SleepThread: idle on the exiter's stack
+		if ran != REVIVES {fail("fail: the exiter ran %d times, want %d", ran, REVIVES)}
+		if t.status != .Dormant || t.prio != 100 && !returns {fail("fail: the exiter ended %v, priority %d", t.status, t.prio)}
+		for n in ([5]u32{0x25, 0x33, 0x37, 0x39, 0x2d}) {
+			if r := sys(n, id); r != -1 {fail("fail: syscall %x on a dormant thread returned %d", n, r)}
+		}
+		ran = 0
+		if r := sys(0x22, id, 0); r != i64(id) {fail("fail: StartThread after the end returned %d", r)}
+		sys(0x32)
+		if ran != REVIVES {fail("fail: the exiter restarted ran %d times", ran)}
+		if r := sys(0x21, id); r != i64(id) {fail("fail: DeleteThread after the end returned %d", r)}
+	}
+	t := k.current
+	if r := sys(0x37, u32(t.id)); r != i64(t.id) || t.status != .Suspend {fail("fail: SuspendThread of itself returned %d, %v", r, t.status)}
+	if r := sys(0x39, u32(t.id)); r != i64(t.id) || t.status != .Run {fail("fail: ResumeThread of itself returned %d, %v", r, t.status)}
+	if r := sys(0x39, u32(t.id)); r != -1 {fail("fail: ResumeThread of a running thread returned %d", r)}
+
+	saved := k.intc
+	k.intc = nil
+	a := sys(0x10, 2, 0x1000, transmute(u32)i32(-1))
+	b := sys(0x10, 2, 0x1004, 0)
+	c := sys(0x10, 2, 0x1008, u32(a))
+	d := sys(0x10, 2, 0x100c, 999)
+	for want, i in ([4]i64{b, c, a, d}) {
+		if i64(k.intc[i].id) != want {fail("fail: handler %d is %d, want %d", i, k.intc[i].id, want)}
+	}
+	delete(k.intc)
+	k.intc = saved
+	fmt.println("ok threads end, start again and refuse; handler order")
 }
 
 alarm :: proc() {
@@ -684,6 +757,58 @@ sema_reuse :: proc() {
 	fmt.println("ok sema-reuse", SEMA_LOOPS, "semas, id", first, "blocks", n, "bytes", b)
 }
 
+// The ROM's rarer calls: each returns, and what one stores another reads.
+rom_calls :: proc() {
+	OUT :: PARAM + 0x100
+	want :: proc(got, v: i64, what: string) {
+		if got != v {fail("fail: %s gave %d, want %d", what, got, v)}
+	}
+	// ResetEE, whose resets are writes to the units' registers.
+	@(static) resets: [dynamic]u32
+	saved, saved_vu := mem.hw_write, mem.vu_mem_addr
+	mem.vu_mem_addr = proc(a: u32) -> rawptr {return nil}
+	mem.hw_write = proc(a: u32, v: u64, size: int) {if v != 0 {append(&resets, a)}}
+	sys(0x01, 0x7f)
+	mem.hw_write, mem.vu_mem_addr = saved, saved_vu
+	if fmt.tprint(resets) != fmt.tprint([]u32{0x10003c10, 0x10003000, 0x10003810, 0x10002010}) {fail("fail: ResetEE wrote %v", resets)}
+	want(sys(0x0a, 3, 0x100000), 3, "AddSbusIntcHandler")
+	want(sys(0x0a, 3, 0x100000), -1, "AddSbusIntcHandler of a cause that has one")
+	want(sys(0x0a, 16, 0x100000), -1, "AddSbusIntcHandler of no cause")
+	want(sys(0x0b, 3), 3, "RemoveSbusIntcHandler")
+	want(sys(0x0a, 3, 0x100000), 3, "AddSbusIntcHandler after it")
+	sys(0x0b, 3)
+	mem.wr32(PARAM + 4, 1)
+	mem.wr32(PARAM + 8, 0)
+	id := sys(0x40, PARAM) // CreateSema
+	want(sys(0x47, u32(id), OUT), id, "ReferSemaStatus")
+	want(sys(0x49, u32(id)), id, "iDeleteSema")
+	want(sys(0x47, u32(id), OUT), -408, "ReferSemaStatus of a deleted one")
+	for set, i in ([2]u32{0x4e, 0x4f}) { // SetGsHParam, SetGsVParam
+		b := u32(i) * 16
+		sys(set, b + 1, b + 2, b + 3, b + 4)
+	}
+	for get, i in ([2]u32{0x4c, 0x4d}) {
+		sys(get, OUT, OUT + 4, OUT + 8, OUT + 12)
+		for j in u32(0) ..< 4 {want(i64(mem.rd32(OUT + 4 * j)), i64(u32(i) * 16 + j + 1), "GetGsParam")}
+	}
+	old := sys(0x63, 16) // GetCop0(Config)
+	want(sys(0x60, 2), old, "KSeg0")
+	want(sys(0x63, 16), old &~ 7 | 2, "Config after KSeg0")
+	want(sys(0x66, u32(old)), old &~ 7 | 2, "CpuConfig")
+	want(sys(0x63, 16), old, "Config after CpuConfig")
+	mem.wr32(OUT, 9)
+	cpu.reg(&cpu.state.r, 8).d[0] = OUT + 12
+	sys(0x80, 2, OUT, OUT + 4, OUT + 8) // _GetGsDxDyOffset
+	want(i64(mem.rd32(OUT)), 0, "_GetGsDxDyOffset")
+	want(sys(0x82), 0, "_InitTLB")
+	// One not implemented is a gap, and the program goes on.
+	key := core.Compat_Key{.Syscall, 0x72, 0}
+	n := core.compat.calls[key].n
+	want(sys(0x72, 1), 0, "SetPgifHandler")
+	want(i64(core.compat.calls[key].n - n), 1, "SetPgifHandler's compat rows")
+	fmt.println("ok rom calls")
+}
+
 main :: proc() {
 	mem.mem_init()
 	kernel.kernel_init()
@@ -695,9 +820,12 @@ main :: proc() {
 	cpu.register(IDLER, idler)
 	cpu.register(ALARM, alarm)
 	cpu.register(EXEC, exec_prog)
+	cpu.register(EXITER, exiter)
+	cpu.register(REVIVER, reviver)
 	cpu.interp_hook = exec_interp
 	kernel.exec_boot()
 	exec_boot_packed()
+	rom_calls()
 	sema_reuse()
 
 	mem.wr32(PARAM + 4, ENTRY)
@@ -746,6 +874,8 @@ main :: proc() {
 	}
 	fmt.println("ok SleepThread returns the id")
 
+	thread_end_test()
+
 	// _print: the format in a0, then a1-a3 and t0-t3.
 	FMT :: PARAM + 0x100
 	STR :: PARAM + 0x200
@@ -778,11 +908,81 @@ main :: proc() {
 	vsync_flag_test()
 	loadfile_version_test()
 	osd_config_test()
+	video_test()
 
 	// ExecPS2 frees the coroutine the program ran on, so it is not the host's.
 	main_t.co = core.co_create(proc(_: rawptr) {exec_prog()}, nil)
 	core.co_switch(main_t.co)
 	fail("fail: the program's coroutine returned")
+}
+
+// SetGsCrt moves the vblanks, the scan line clocks and the sound of a vblank
+// between NTSC's rate and PAL's, both ways, asked for in a field and in a
+// blank; NTSC to NTSC leaves every edge where it was.
+video_test :: proc() {
+	k := &kernel.k
+	NTSC, PAL := cpu.VIDEO_NTSC, cpu.VIDEO_PAL
+	saved := k.intc
+	k.intc = nil // no handler of an earlier test runs in the frames below
+	defer k.intc = saved
+	// To the next edge, vblank start or end, and past its events.
+	edge :: proc() -> (at: u64, start: bool) {
+		k := &kernel.k
+		at, start = min(k.vblank_start, k.vblank_end), k.vblank_start < k.vblank_end
+		cpu.state.cycles = at
+		kernel.run_events()
+		return
+	}
+	// Ten frames' starts a frame apart, each a blank before its end, and each
+	// vblank's sound its own frame's.
+	frames :: proc(v: cpu.Video, what: string) {
+		for {if _, start := edge(); !start {break}} // to an end
+		last: u64
+		for i in 0 ..< 10 {
+			s, ok := edge()
+			from, to := kernel.mix_span()
+			e, is_start := edge()
+			if !ok || is_start || e - s != v.blank {fail("fail: %s: blank of %d cycles, want %d", what, e - s, v.blank)}
+			if i > 0 && s - last != v.frame {fail("fail: %s: frame of %d cycles, want %d", what, s - last, v.frame)}
+			if from != to || to != e {fail("fail: %s: sound mixed to %d, want %d", what, from, e)}
+			last = s
+		}
+	}
+	frames(NTSC, "NTSC at boot")
+	s0, e0 := k.vblank_start, k.vblank_end
+	sys(0x02, 1, 2, 1)
+	if k.vblank_start != s0 || k.vblank_end != e0 || cpu.video != NTSC {fail("fail: SetGsCrt NTSC on NTSC moved the schedule")}
+
+	// Timer 3 counts lines and keeps its count at the switch.
+	mem.timer_write(3, 0x10, 0x83)
+	mem.timer_write(3, 0x00, 0)
+	cpu.state.cycles += 10 * NTSC.line
+	sys(0x02, 1, 3, 1)
+	if n := mem.timer_count(3); n != 10 {fail("fail: %d lines counted as SetGsCrt went to PAL, want 10", n)}
+	cpu.state.cycles += 5 * PAL.line
+	if n := mem.timer_count(3); n != 15 {fail("fail: %d lines counted after 5 PAL ones, want 15", n)}
+	if PAL.frame * 50 != cpu.EE_CLOCK {fail("fail: PAL is not 50 Hz")}
+	frames(PAL, "PAL from a field")
+	if _, start := edge(); !start {fail("fail: no vblank start")}
+	end := k.vblank_end
+	sys(0x02, 1, 0x50, 0) // 480p, in the blank
+	if k.vblank_end != end {fail("fail: a mode set in the blank moved its end")}
+	frames(NTSC, "480p from a blank")
+	edge()
+	sys(0x02, 0, 0x53, 0)
+	frames(PAL, "576p from a blank")
+	sys(0x02, 1, 2, 1)
+	frames(NTSC, "NTSC from PAL")
+
+	// SMODE2: INT and FFMD as asked, in any mode, what it held gone; a
+	// program's own write after the call stands until the next.
+	smode2 := (^u64)(&mem.gsregs[0x20])
+	for c in ([?][4]u32{{1, 2, 1, 3}, {1, 2, 0, 1}, {0, 2, 1, 2}, {0, 0x50, 0, 0}, {1, 3, 1, 3}, {1, 0x51, 0, 1}, {1, 2, 1, 3}}) {
+		smode2^ = 0xf
+		sys(0x02, c[0], c[1], c[2])
+		if smode2^ != u64(c[3]) {fail("fail: SetGsCrt(%d, %x, %d): SMODE2 %x, want %x", c[0], c[1], c[2], smode2^, c[3])}
+	}
+	fmt.println("ok PAL and NTSC timing")
 }
 
 // libscf's sceScfGetLanguage: (param >> 16) & 0x1f when the version (bits

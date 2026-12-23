@@ -41,6 +41,10 @@
 //   memory and scratchpad cleared; LoadExecPS2 of a missing file, fatal; and
 //   a program that changes a word of its recompiled text and ExecPS2s into
 //   itself, which turns the function table off.
+// - compat_folders: play --compat on a library of one folder per game: a
+//   .cue and its .bin once, each disc of a multi-disc set with an .m3u once, a
+//   .bin of the same name as another folder's track, a disc three folders
+//   down once though a copy lies beside it, and nothing from a dot folder.
 // - compat_learned: play --compat on a PS1 disc with LEARN records (one of
 //   them twice) compiles its learned code before the child starts: a fake
 //   child finds the blob and key stored. Then, the blob removed, the real
@@ -236,6 +240,7 @@ main :: proc() {
 	test_interpreted()
 	test_settings()
 	test_compat()
+	test_compat_folders()
 	test_compat_learned()
 	test_compat_cards()
 	test_quit()
@@ -1804,6 +1809,45 @@ test_compat_cards :: proc() {
 	check(name, found && row == before, fmt.tprintf("bad value ran: %v", row))
 }
 
+@(private = "file")
+test_compat_folders :: proc() {
+	name := "compat_folders"
+	dir, _ := filepath.join({tmp, "compat_folders"}, context.temp_allocator)
+	file :: proc(name, dir, path: string, data: []u8) -> string {
+		full, _ := filepath.join({dir, path}, context.temp_allocator)
+		_ = os.make_directory_all(filepath.dir(full))
+		if os.write_entire_file(full, data) != nil {check(name, false, fmt.tprintf("cannot write %s", full))}
+		return full
+	}
+	cue :: proc(bin: string) -> []u8 {
+		return transmute([]u8)fmt.tprintf("FILE \"%s\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n", bin)
+	}
+	// Each a disc of its own: a loop after one more nop than the last.
+	want := [?]string {
+		file(name, dir, "One/one.cue", cue("one.bin")),
+		file(name, dir, "Two/Two (Disc 1).cue", cue("Two (Disc 1).bin")),
+		file(name, dir, "Two/Two (Disc 2).cue", cue("Two (Disc 2).bin")),
+		file(name, dir, "Loose/one.bin", cnf_disc("", 0, 0, 0, 0x1000ffff, 0)),
+		file(name, dir, "PS2/a/b/deep.iso", ps2_disc(0, 0x1000ffff, 0)),
+	}
+	file(name, dir, "One/one.bin", cnf_disc("", 0x1000ffff, 0))
+	file(name, dir, "Two/Two (Disc 1).bin", cnf_disc("", 0, 0x1000ffff, 0))
+	file(name, dir, "Two/Two (Disc 2).bin", cnf_disc("", 0, 0, 0x1000ffff, 0))
+	file(name, dir, "Two/Two.m3u", transmute([]u8)string("Two (Disc 1).cue\nTwo (Disc 2).cue\n"))
+	file(name, dir, "PS2/a/b/deep copy.iso", ps2_disc(0, 0x1000ffff, 0))
+	file(name, dir, ".trash/gone.iso", cnf_disc("", 0, 0, 0, 0, 0x1000ffff, 0))
+	loop, _ := filepath.join({dir, "PS2", "up"}, context.temp_allocator)
+	_ = os.symlink(dir, loop) // where the system allows one: a way back up
+
+	out, errs, ok := run_compat(name, {dir, "4"})
+	check(name, ok && strings.count(out, "\n") == len(want), fmt.tprintf("stdout:\n%s\nstderr:\n%s", out, errs))
+	for path in want {
+		id := id_of(path)
+		check(name, id != "" && strings.count(out, id) == 1, fmt.tprintf("%s, %q, ran %d times", path, id, strings.count(out, id)))
+	}
+	check(name, strings.count(errs, "is the same disc as") == 1, fmt.tprintf("stderr:\n%s", errs))
+}
+
 // play --compat on a disc with LEARN records: the parent compiles, never
 // the child.
 @(private = "file")
@@ -1938,9 +1982,9 @@ test_compat :: proc() {
 		// Opcode 0x3f is reserved.
 		{"fatal.iso", cnf_disc("", 0xfc000000), "ps1", "fatal", "1", "", "", "", ""},
 		{"ps2_loop.iso", ps2_disc(), "ps2", "stalled", "1", "", "", "", "stalled: no picture shown"},
-		// li v1, 1; syscall; b .; nop: ResetEE, which only the retail ROM
+		// li v1, 12; syscall; b .; nop: Interrupt2Iop, which only the retail ROM
 		// has (checked below), then loop. compat.log says where it was made.
-		{"ps2_stub.iso", ps2_disc(0x24030001, 0x0000000c, 0x1000ffff, 0), "ps2", "stalled", "1", "syscall 1=1", "", "\"pc\":\"00100004\",\"ra\":\"", "stalled: no picture shown"},
+		{"ps2_stub.iso", ps2_disc(0x2403000c, 0x0000000c, 0x1000ffff, 0), "ps2", "stalled", "1", "syscall 12=1", "", "\"pc\":\"00100004\",\"ra\":\"", "stalled: no picture shown"},
 		// Opcode 0x3b is not an EE instruction.
 		{"ps2_fatal.iso", ps2_disc(0xec000000), "ps2", "fatal", "1", "", "", "", ""},
 		{"loadexec.iso", loadexec_disc(), "ps1", "stalled", "1", "", "80010100:", "", "stalled: no picture shown"},
@@ -1960,9 +2004,9 @@ test_compat :: proc() {
 		{"ps2_dark.iso", ps2_disc(..PS2_DARK[:]), "ps2", "stalled", "1", "", "", "", "stalled: nothing drawn"},
 		{"ps2_sleep.iso", ps2_disc(..PS2_SLEEP[:]), "ps2", "stalled", "1", "", "", "", "stalled: nothing drawn"},
 	}
-	// ps2_stub needs a syscall the HLE lacks that stops a run outside
-	// COMPAT; one the kernel implements stubs nothing.
-	check(name, kernel.ROM_ONLY_SYSCALLS[1] == "ResetEE", "syscall 1 is no longer one only the retail ROM has")
+	// ps2_stub needs a syscall the HLE lacks; one the kernel implements
+	// stubs nothing.
+	check(name, kernel.ROM_ONLY_SYSCALLS[12] == "Interrupt2Iop", "syscall 12 is no longer one only the retail ROM has")
 	ids: [len(fixtures)]string
 	for f, k in fixtures {
 		path, _ := filepath.join({dir, f.file}, context.temp_allocator)

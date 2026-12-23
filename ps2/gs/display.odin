@@ -6,7 +6,7 @@ import "core:fmt"
 import "core:math/bits"
 
 DISP_W :: 640
-DISP_H :: 512
+DISP_H :: 576 // PAL's whole picture; most games show 448 (NTSC) or 512 (PAL)
 
 screen: [DISP_W * DISP_H]u32
 // Headless with no picture wanted this vblank: scanout returns the size

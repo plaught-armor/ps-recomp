@@ -371,10 +371,13 @@ ee_trace :: proc() -> bool {
 
 // An EE blob's key set, set, with "trace" added when its code checks
 // kernel.trace_on (r5900.trace_entries), so a traced run and an untraced
-// one never take each other's blob. Temp allocated.
+// one never take each other's blob, and "fpu" when its FPU is the console's
+// to the last bit (r5900.fpu_exact), likewise. Temp allocated.
 ee_key :: proc(set: string) -> string {
-	if !r5900.trace_entries {return set}
-	return "trace" if set == "" else fmt.tprintf("%s trace", set)
+	key := set
+	if r5900.trace_entries {key = "trace" if key == "" else fmt.tprintf("%s trace", key)}
+	if r5900.fpu_exact {key = "fpu" if key == "" else fmt.tprintf("%s fpu", key)}
+	return key
 }
 
 // The EE functions the mods of PS2 disc directory dir hook, one hex address

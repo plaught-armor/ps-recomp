@@ -177,9 +177,8 @@ vu0_ctrl_read :: proc(n: u8) -> u32 {
 	case 20: return vu0.r
 	case 21: return transmute(u32)vu0.i
 	case 22: return transmute(u32)vu0.q
-	case 26: return vu0.tpc
+	case 26: return vu0.tpc >> 3 // in pairs, as CMSAR0 takes it
 	case 27: return vu0.cmsar
-	case 28: return vu0.fbrst
 	case 29: return u32(vu0_parked) // VPU-STAT: VU0 runs while parked, VU1 is idle
 	case 31: return vu1.cmsar
 	}
@@ -194,14 +193,14 @@ vu0_ctrl_write :: proc(n: u8, v: u32) {
 		// What a parked microprogram waits for: it goes on from its loop.
 		if vu0_parked {vu0_exec(vu0.tpc, true)}
 	case 16:
-		vu0.status = v
-		vu0_status_stale = 0 // every bit written whole
-	case 18: vu0.clip = v
+		// Only the sticky bits are the program's to write.
+		vu0.status = vu0.status & 0x3f | v & 0xfc0
+		vu0_status_stale &= 0x3f
+	case 18: vu0.clip = v & 0xffffff
 	case 20: vu0.r = v & 0x7fffff
 	case 21: vu0.i = transmute(f32)v
 	case 22: vu0.q = transmute(f32)v
-	case 27: vu0.cmsar = v
-	case 28: vu0.fbrst = v
+	case 27: vu0.cmsar = v & 0xffff
 	case 31: vu1_start(v)
 	}
 }
@@ -246,6 +245,16 @@ vadd :: #force_inline proc "contextless" (a, b: [4]f32) -> [4]f32 {
 @(private)
 vmul :: #force_inline proc "contextless" (a, b: [4]f32) -> [4]f32 {
 	return {ps2_mul(a.x, b.x), ps2_mul(a.y, b.y), ps2_mul(a.z, b.z), ps2_mul(a.w, b.w)}
+}
+
+// VCLIP's six bits for the lanes x, y and z of s against +-|w|, from their
+// words: exponent 255 is an ordinary large number and exponent 0 a zero.
+vu_clip :: #force_inline proc "contextless" (s: [4]u32, w: u32) -> (f: u32) {
+	lim := max(w & 0x7fffffff, 0x7fffff) + 1
+	for x, k in ([3]u32{s.x, s.y, s.z}) {
+		if x & 0x7fffffff >= lim {f |= (1 + x >> 31) << (2 * u32(k))}
+	}
+	return
 }
 
 // VU0 macro instruction (COP2 with CO set).
@@ -386,13 +395,7 @@ vu_op :: proc(v: ^Vu, w: u32, pc: u32 = VU_PC_MACRO) #no_bounds_check {
 	case 0x1d: put_raw(v, ft, dest, {abs(s.x), abs(s.y), abs(s.z), abs(s.w)})
 	case 0x1e: put_acc(v, dest, vmul(cs, splat(ci)))
 	case 0x1f: // VCLIP
-		lim := abs(t.w)
-		f: u32 = 0
-		for k in 0 ..< 3 {
-			if s[k] > lim {f |= 1 << (2 * u32(k))}
-			if s[k] < -lim {f |= 2 << (2 * u32(k))}
-		}
-		v.clip = ((v.clip << 6) | f) & 0xffffff
+		v.clip = ((v.clip << 6) | vu_clip(su, tu.w)) & 0xffffff
 	case 0x20: put_acc(v, dest, vadd(cs, splat(cq)))
 	case 0x21: put_acc(v, dest, vadd(v.acc.f, vmul(cs, splat(cq))))
 	case 0x22: put_acc(v, dest, vadd(cs, splat(ci)))
@@ -461,7 +464,7 @@ vu_op :: proc(v: ^Vu, w: u32, pc: u32 = VU_PC_MACRO) #no_bounds_check {
 	case 0x42: v.r = v.vf[fs].u[fsf] & 0x7fffff // VRINIT
 	case 0x43: v.r = (v.r ~ v.vf[fs].u[fsf]) & 0x7fffff // VRXOR
 	// Micro mode only from here on.
-	case 0x64: put_raw(v, ft, dest, splat(v.p)) // MFP
+	case 0x64: put_bits(v, ft, dest, transmute([4]u32)splat(v.p)) // MFP: P's word as it is
 	case 0x68: // XTOP (VU1 only)
 		if v != &vu1 {cpu.fatal("vu0: XTOP %08x does not exist on VU0", w)}
 		if it != 0 {v.vi[it] = u16(vifs[1].top)}
@@ -469,20 +472,10 @@ vu_op :: proc(v: ^Vu, w: u32, pc: u32 = VU_PC_MACRO) #no_bounds_check {
 	case 0x6c: // XGKICK (VU1 only)
 		if v != &vu1 {cpu.fatal("vu0: XGKICK %08x does not exist on VU0", w)}
 		vu1_xgkick(v.vi[is])
-	case 0x70: vu_p_issue(v, vclamp(cs.x * cs.x + cs.y * cs.y + cs.z * cs.z), 0x0) // ESADD
-	case 0x71: vu_p_issue(v, cpu.fdiv(1, cs.x * cs.x + cs.y * cs.y + cs.z * cs.z), 0x1) // ERSADD
-	case 0x72: vu_p_issue(v, math.sqrt(cs.x * cs.x + cs.y * cs.y + cs.z * cs.z), 0x2) // ELENG
-	case 0x73: vu_p_issue(v, cpu.frsqrt(1, cs.x * cs.x + cs.y * cs.y + cs.z * cs.z), 0x3) // ERLENG
-	case 0x74: vu_p_issue(v, math.atan(cpu.fdiv(cs.y, cs.x)), 0x4) // EATANxy
-	case 0x75: vu_p_issue(v, math.atan(cpu.fdiv(cs.z, cs.x)), 0x5) // EATANxz
-	case 0x76: vu_p_issue(v, vclamp(cs.x + cs.y + cs.z + cs.w), 0x6) // ESUM
-	case 0x78: vu_p_issue(v, math.sqrt(abs(cs[fsf])), 0x8) // ESQRT
-	case 0x79: vu_p_issue(v, cpu.frsqrt(1, cs[fsf]), 0x9) // ERSQRT
-	case 0x7a: vu_p_issue(v, cpu.fdiv(1, cs[fsf]), 0xa) // ERCPR
 	case 0x7b: // WAITP
-	case 0x7c: vu_p_issue(v, math.sin(cs[fsf]), 0xc) // ESIN
-	case 0x7d: vu_p_issue(v, math.atan(cs[fsf]), 0xd) // EATAN
-	case 0x7e: vu_p_issue(v, vclamp(math.exp(-cs[fsf])), 0xe) // EEXP
+	case 0x70 ..= 0x76, 0x78 ..= 0x7a, 0x7c ..= 0x7e: // the EFU
+		key := (w >> 4) & 0x7c | w & 3
+		vu_p_issue(v, vu_efu(key, su, fsf), key - 0x70)
 	case:
 		cpu.fatal("vu%d: unknown op %08x", v == &vu1 ? 1 : 0, w)
 	}
@@ -742,8 +735,8 @@ vu1_status_read :: proc(reader: Vu_Status_Reader, pc: u32, bits: u32) {
 
 // VU0's twin of vu1_status_stale: compiled VU0 code keeps only the status
 // bits of its program's kept, and the others are stale once it has run,
-// until a write sets them whole: CTC2 of vi16 (vu0_ctrl_write) every bit,
-// FSSET the sticky bits 6-11, and an upper op that writes MAC, in the
+// until a write sets them whole: CTC2 of vi16 (vu0_ctrl_write) and FSSET
+// the sticky bits 6-11, and an upper op that writes MAC, in the
 // interpreter (vu_put_flags) or EE macro code, Z, S, U and O (bits 0-3; it
 // ORs the sticky copies, which stay stale). A read of a stale bit is a
 // compat row (Vu0_Status) on every run, and said once on stderr.

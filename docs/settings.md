@@ -29,6 +29,7 @@ variable always wins over both.
 |---|---|---|
 | `PS_NATIVE` **L** | Both | `0` runs the game through the interpreter instead of as native code. Slower; for checking a bug. |
 | `PS_PLAIN` | PS1 | `1` runs the whole game in the plain interpreter, which follows the console's CPU most closely and is much slower. Without it, a game changes over by itself when it does something native code cannot follow, such as an exception handler of its own; `0` refuses to, and the game stops there. |
+| `PS_FPU_EXACT` | PS2 | `1` makes the main processor's float adds, subtracts and multiplies come out as the console's to the last bit. Without it a result is now and then one unit of the last place off, which few games notice: try it when a character walks through a wall, a recorded demo goes its own way or a scripted scene never ends. It is slower: an add costs two to four times as much and a multiply more. Put it in the disc's own `settings.tsv`. The vector units are not affected. |
 | `PS_IRX` **L** | PS2 | A game's own sound and I/O modules run on an emulated copy of the console's I/O processor. `0` turns that off: each module is answered as loaded, without running. |
 | `PS_HOLD_VU1` | PS2 | A VIF1 transfer to the vector unit ends, and a GS FINISH it sends raises, only once the vector unit has run that long, as on the console. Games that wait on that pace their frames by it. `0` ends them at once. |
 | `PS_LEARN` | Both | See [Learned code](#learned-code). |

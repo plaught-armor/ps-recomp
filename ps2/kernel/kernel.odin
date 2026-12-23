@@ -15,8 +15,6 @@ import cpu "../cpu"
 import iop "../iop"
 import mem "../mem"
 
-CYCLES_PER_LINE :: cpu.CYCLES_PER_FRAME / 262
-
 INTR_STACK_TOP :: 0x00080000
 
 // The syscall table lives in kernel memory, where programs find it by
@@ -55,6 +53,13 @@ Thread :: struct {
 	syscall_pc: u32,
 	regs:       cpu.Cpu,
 	co:         ^core.Coroutine,
+	// Ended by ExitThread: its coroutine is parked in that call for good, so
+	// a restart needs a new one. Unused under FLAT.
+	exited:     bool,
+	// Started again while it was still the current thread: it had ended, and
+	// the machine idled where it stood. regs hold the start's registers,
+	// which the machine has yet to take.
+	restarted:  bool,
 }
 
 Sema :: struct {
@@ -105,6 +110,8 @@ k: struct {
 	// ConfigParam (SetOsdConfigParam, GetOsdConfigParam) and the 0x80-byte
 	// Config2 block (SetOsdConfigParam2, GetOsdConfigParam2), as OSDSYS
 	// leaves them for a game.
+	sbus:         [16]u32, // AddSbusIntcHandler's handlers, by cause
+	gs_param:     [2][4]u32, // SetGsHParam's and SetGsVParam's
 	osd_config:   u32,
 	osd_config2:  [OSD_CONFIG2_SIZE]u8,
 	vblank_start: u64, // next vblank start
@@ -118,6 +125,12 @@ k: struct {
 	// interrupt taken uses them once (vsync_flag_fire).
 	vsync_flag:   u32,
 	vsync_csr:    u32,
+	// The video mode's rate is PAL's (video_set). False in a state file from
+	// before it was kept, whose schedule was always NTSC's.
+	pal:          bool,
+	// The vblank end the host's sound is mixed up to, 0 before the first
+	// (mix_span).
+	mixed:        u64,
 }
 
 // ConfigParam: English (language 1, bits 16-20), version 2 (bits 13-15),
@@ -156,8 +169,12 @@ kernel_init :: proc() {
 	// Libraries test IE to tell thread context from interrupt context.
 	cpu.state.cop0[12] = STATUS_USER
 	for n in u32(0) ..< 256 {mem.wr32(SYSCALL_TABLE + n * 4, 0x80001000 + n * 8)}
-	k.vblank_start = cpu.CYCLES_PER_FRAME - 22 * CYCLES_PER_LINE
-	k.vblank_end = cpu.CYCLES_PER_FRAME
+	// A PAL console shows PAL from power on; the program may ask for another
+	// mode (SetGsCrt).
+	k.pal = iop.disc_pal
+	video_load()
+	k.vblank_start = cpu.video.frame - cpu.video.blank
+	k.vblank_end = cpu.video.frame
 	iop.ee_vblank_start, iop.ee_vblank_end = &k.vblank_start, &k.vblank_end
 	update_next_event()
 }
@@ -165,47 +182,34 @@ kernel_init :: proc() {
 // ------------------------------------------------------------- syscalls
 
 // Syscalls the retail kernel (SCPH-90001) defines that this HLE does not
-// implement, with their ps2sdk names. A program calling one expects an effect
-// we do not provide, so it stops the run; numbers the retail table leaves
-// undefined only print and return, as retail does.
+// implement, with their ps2sdk names. A call to one is said on stderr,
+// counted as a gap and returns 0, and the program goes on without its
+// effect: stopping it there would help no player. Numbers the retail table
+// leaves undefined only print and return, as retail does.
 //
 // Generated from a syscall index of that BIOS (one row per table slot:
 // number, ps2sdk names, handler, size, verdict against this file, note):
 //   awk -F'\t' '$5=="UNHANDLED" {n=$2; gsub(/-/,"",n); if (n=="") n="?";
 //     printf "\t%s = \"%s\",\n", $1, n}' ee_syscalls.tsv
-// then 0x75 (_print), 0x0b, 0x0d and 0x0e removed, since this file implements them.
+// then those this file implements since removed.
 @(rodata)
-ROM_ONLY_SYSCALLS := [0x83]string {
-	0x01 = "ResetEE",
+ROM_ONLY_SYSCALLS := [?]string {
 	0x05 = "ResumeIntrDispatch",
 	0x09 = "RFU009",
-	0x0a = "AddSbusIntcHandler",
 	0x0c = "Interrupt2Iop",
 	0x0f = "SetVInterruptHandler",
 	0x3b = "RFU059",
-	0x49 = "iDeleteSema",
-	0x4c = "GetGsHParam",
-	0x4d = "GetGsVParam",
-	0x4e = "SetGsHParam",
-	0x4f = "SetGsVParam",
 	0x50 = "CreateEventFlag",
 	0x51 = "DeleteEventFlag",
 	0x52 = "SetEventFlag",
 	0x53 = "iSetEventFlag",
-	0x60 = "KSeg0",
 	0x65 = "?",
-	0x66 = "CpuConfig",
 	0x69 = "RFU105",
-	0x6a = "iCpuConfig",
 	0x6c = "SetCPUTimerHandler",
 	0x6d = "SetCPUTimer",
-	0x6e = "SetOsdConfigParam2",
-	0x6f = "GetOsdConfigParam2",
 	0x72 = "SetPgifHandler",
 	0x7b = "_ExecOSD",
 	0x7d = "PSMode",
-	0x80 = "_GetGsDxDyOffset",
-	0x82 = "_InitTLB",
 }
 
 syscall :: proc(pc: u32) {
@@ -244,8 +248,15 @@ syscall :: proc(pc: u32) {
 		return
 	}
 	switch abs(n) {
-	case 0x02: // SetGsCrt(interlace, mode, field)
+	case 0x01: reset_ee(a0)
+	case 0x02:
+		// SetGsCrt(interlace, mode, ffmd): the mode, and SMODE2's INT and
+		// FFMD (1 frame, 0 field) as asked, DPMS 0. ps2sdk's programs leave
+		// SMODE2 to it (libgs and graph pass the register's own values);
+		// the display's timing registers it also loads are not read here.
 		fmt.eprintfln("kernel: SetGsCrt(%d, %d, %d)", a0, a1, a2)
+		(^u64)(&mem.gsregs[0x20])^ = u64(a0 & 1 | (a2 & 1) << 1)
+		video_set(a1 & 0xff == 0x03 || a1 & 0xff == 0x53 || a1 & 0xff == 0x73) // PAL, 576p, DVD PAL
 	// They return only under FLAT, with v0 set for the new program.
 	case 0x06: load_exec(a0, a1, a2); return
 	case 0x07: exec_ps2(a0, a2, a3); return
@@ -253,15 +264,21 @@ syscall :: proc(pc: u32) {
 		cpu.fatal("program exited with %d", i32(a0))
 	case 0x0b:
 		// RemoveSbusIntcHandler(cause): retail clears the cause's slot and
-		// returns the cause, or -1 for a cause of 16 or more. AddSbusIntcHandler
-		// stops the run, so no slot is ever set here, and only the return
-		// remains. Gran Turismo 4 removes cause 0 at start-up.
+		// returns the cause, or -1 for a cause of 16 or more. Gran Turismo 4
+		// removes cause 0 at start-up.
 		ret = a0 < 16 ? i64(a0) : -1
+		if a0 < 16 {k.sbus[a0] = 0}
+	case 0x0a:
+		// AddSbusIntcHandler(cause, handler): the cause, or -1 for a cause of
+		// 16 or more or one that has a handler. The handler is kept and never
+		// called: only a program of ours on the IOP would raise the cause.
+		ret = a0 < 16 && k.sbus[a0] == 0 ? i64(a0) : -1
+		if ret >= 0 {k.sbus[a0] = a1}
 	case 0x0d: ret = i64(set_exception_handler(a0, a1, 1, 3)) // SetVTLBRefillHandler
 	case 0x0e: ret = i64(set_exception_handler(a0, a1, 4, EXC_LAST)) // SetVCommonHandler
-	case 0x10: ret = add_handler(&k.intc, a0, a1, a3)
+	case 0x10: ret = add_handler(&k.intc, a0, a1, i32(a2), a3)
 	case 0x11: ret = remove_handler(&k.intc, a0, i32(a1))
-	case 0x12: ret = add_handler(&k.dmac, a0, a1, a3)
+	case 0x12: ret = add_handler(&k.dmac, a0, a1, i32(a2), a3)
 	case 0x13: ret = remove_handler(&k.dmac, a0, i32(a1))
 	case 0x14, 0x1a: // EnableIntc
 		if mem.intc_mask & (1 << a0) == 0 {mem.intc_mask |= 1 << a0; ret = 1}
@@ -300,11 +317,15 @@ syscall :: proc(pc: u32) {
 		ret = i64(k.heap_end)
 	case 0x3e: ret = i64(k.heap_end) // EndOfHeap
 	case 0x40: ret = create_sema(a0)
-	case 0x41: ret = delete_sema(i32(a0))
+	case 0x41, 0x49: ret = delete_sema(i32(a0)) // DeleteSema, iDeleteSema
 	case 0x42, 0x43: ret = signal_sema(i32(a0))
 	case 0x44: ret = wait_sema(i32(a0))
 	case 0x45, 0x46: ret = poll_sema(i32(a0))
 	case 0x47, 0x48: ret = refer_sema(i32(a0), a1)
+	case 0x4c, 0x4d: // GetGsHParam, GetGsVParam(four pointers): what the Set stored
+		for v, i in k.gs_param[abs(n) - 0x4c] {mem.wr32(u32(cpu.reg(&c.r, u32(4 + i)).d[0]), v)}
+	case 0x4e, 0x4f: // SetGsHParam, SetGsVParam(four values): the picture's place on the TV, which has none here
+		for &v, i in k.gs_param[abs(n) - 0x4e] {v = u32(cpu.reg(&c.r, u32(4 + i)).d[0])}
 	case 0x4a: k.osd_config = mem.rd32(a0) // SetOsdConfigParam(*param)
 	case 0x4b: mem.wr32(a0, k.osd_config) // GetOsdConfigParam(*param)
 	case 0x6e, 0x6f: osd_config2(a0, a1, a2, n == 0x6e) // Set/GetOsdConfigParam2(buf, size, offset)
@@ -312,6 +333,14 @@ syscall :: proc(pc: u32) {
 		list := abs(n) <= 0x5d ? &k.intc : &k.dmac
 		for &h in list {if h.id == i32(a0) || h.id == i32(a1) {h.enabled = abs(n) & 1 == 0}}
 	case 0x5b: ret = i64(mem.rd32(SYSCALL_TABLE + (a0 & 0xff) * 4)) // GetEntryAddress
+	case 0x60, 0x66, 0x6a:
+		// KSeg0(mode) sets Config's low 3 bits, the cache mode of kseg0;
+		// CpuConfig(config), iCpuConfig all of it. Only what a GetCop0 or
+		// mfc0 reads back, as below. The old Config.
+		ret = i64(c.cop0[16])
+		config := abs(n) == 0x60 ? c.cop0[16] &~ 7 | a0 & 7 : a0
+		c.cop0[16] = config
+		for t in k.threads {if t != nil {t.regs.cop0[16] = config}}
 	case 0x61, 0x62: // EnableCache(mask), DisableCache(mask)
 		// Retail sets or clears Config's ICE and DCE (bits 16, 17) by the
 		// mask's bits 0 and 1, after invalidating a cache it turns on or
@@ -353,27 +382,44 @@ syscall :: proc(pc: u32) {
 	case 0x75: // _print(format, ...)
 		f, ok := guest_string(a0, PRINT_MAX_STRING)
 		fmt.eprint("[_print] ", ok ? print_format(f, 5) : "?\n", sep = "")
+	case 0x80:
+		// _GetGsDxDyOffset(mode, dx, dy, dw, dh): how far this console shifts
+		// and widens the picture of a mode; none.
+		for r in u32(5) ..= 8 {mem.wr32(u32(cpu.reg(&c.r, r).d[0]), 0)}
+	case 0x82: // _InitTLB: the map never changes
 	case 0x7e: ret = 0 // MachineType
 	case 0x7f: ret = mem.RAM_SIZE // GetMemorySize
 	case:
-		// One the retail ROM has stops the game, except under COMPAT: it
-		// returns 0 like the rest, and compat counts it as a gap. One the
+		// One the retail ROM has and this has not returns 0 like the rest,
+		// and compat counts it as a gap. One the
 		// retail table leaves undefined (the TLB calls 0x55-0x58 among them)
 		// only prints and returns there too, so it is no gap and goes
 		// uncounted. A number past the table is counted: it was never checked.
 		// pc is in the library's stub, a leaf: ra is its caller.
 		m := abs(n)
 		if m >= len(ROM_ONLY_SYSCALLS) || ROM_ONLY_SYSCALLS[m] != "" {
-			stub := core.compat_unknown(.Syscall, u32(n), pc = pc, ra = u32(cpu.reg(&cpu.state.r, 31).d[0]))
-			if m < len(ROM_ONLY_SYSCALLS) && !stub {
-				cpu.fatal("unimplemented syscall %d %s (a0 %08x a1 %08x) at %08x", n, ROM_ONLY_SYSCALLS[m], a0, a1, pc)
-			}
+			core.compat_unknown(.Syscall, u32(n), pc = pc, ra = u32(cpu.reg(&cpu.state.r, 31).d[0]))
 		}
-		fmt.eprintfln("kernel: undefined syscall %d (a0 %08x a1 %08x) at %08x ra %08x",
-			n, a0, a1, pc, u32(cpu.reg(&c.r, 31).d[0]))
+		name := m < len(ROM_ONLY_SYSCALLS) ? ROM_ONLY_SYSCALLS[m] : ""
+		fmt.eprintfln("kernel: %s syscall %d %s (a0 %08x a1 %08x) at %08x ra %08x",
+			name == "" ? "undefined" : "unimplemented", n, name, a0, a1, pc, u32(cpu.reg(&c.r, 31).d[0]))
 	}
 	_ = t0
 	cpu.reg(&c.r, 2).d[0] = u64(ret)
+}
+
+// ResetEE(units): the units its bits name back to their reset state, through
+// the registers a program would do it by: bit 0 the DMA channels, 2 VIF1,
+// 3 the GIF, 5 VIF0, 6 the IPU. The vector units (1 and 4) run a program to
+// its end when it starts, so there is none to stop.
+reset_ee :: proc(units: u32) {
+	if units & 1 != 0 {
+		for ch in ([10]u32{0x8000, 0x9000, 0xa000, 0xb000, 0xb400, 0xc000, 0xc400, 0xc800, 0xd000, 0xd400}) {mem.wr32(0x10000000 | ch, 0)}
+	}
+	if units & 4 != 0 {mem.wr32(0x10003c10, 1)} // VIF1_FBRST.RST
+	if units & 8 != 0 {mem.wr32(0x10003000, 1)} // GIF_CTRL.RST
+	if units & 0x20 != 0 {mem.wr32(0x10003810, 1)} // VIF0_FBRST.RST
+	if units & 0x40 != 0 {mem.wr32(0x10002010, 1 << 30)} // IPU_CTRL.RST
 }
 
 // The highest ExcCode the kernel's exception table has a slot for: 13, trap.
@@ -588,7 +634,17 @@ thread_main :: proc(arg: rawptr) {
 		cpu.thread_call(t.entry)
 		t.status = .Dormant
 		reschedule()
+		if t.restarted {thread_restart_regs(t)}
 	}
+}
+
+// The current thread was started again as the machine idled at its end: its
+// registers and call records are the start's.
+@(private)
+thread_restart_regs :: proc(t: ^Thread) {
+	t.restarted = false
+	cpu.mod_inner, cpu.interp_top, cpu.learned_top = nil, nil, nil
+	cpu.state_restore(&t.regs)
 }
 
 start_thread :: proc(id: i32, arg: u32) -> i64 {
@@ -609,23 +665,38 @@ start_thread :: proc(id: i32, arg: u32) -> i64 {
 	when core.FLAT {
 		flat_start(t, t.entry, .Thread)
 	} else {
+		if t.exited && t != k.current {
+			core.co_kill(t.co)
+			t.co = nil
+		}
 		if t.co == nil {t.co = core.co_create(thread_main, t)}
 	}
+	t.restarted = t == k.current
+	if t != k.current {t.exited = false}
 	make_ready(t)
 	reschedule()
-	return i64(id)
+	return i64(t.id)
 }
 
 exit_thread :: proc() {
 	t := k.current
 	t.status = .Dormant
-	if t.id == 1 {cpu.fatal("main thread exited")}
+	t.prio = t.init_prio
+	t.exited = true
 	reschedule()
 	// FLAT: the switch commits after the syscall, and a restart begins at
 	// the entry (start_thread).
-	when core.FLAT {return}
-	// Restarted: run the entry again on a fresh frame of thread_main.
-	cpu.fatal("exited thread %d resumed", t.id)
+	when !core.FLAT {
+		// Started again while the machine idled here: the run goes on on a new
+		// coroutine, which frees this one (reap).
+		if !t.restarted {cpu.fatal("exited thread %d resumed", t.id)}
+		t.exited = false
+		thread_restart_regs(t)
+		k.exec.dead_co = t.co
+		t.co = core.co_create(thread_main, t)
+		core.co_switch(t.co)
+		cpu.fatal("exited thread %d resumed", t.id)
+	}
 }
 
 // ExitDeleteThread: end the current thread and free its slot, so the id can
@@ -633,7 +704,6 @@ exit_thread :: proc() {
 // thread runs next frees it (reap).
 exit_delete_thread :: proc() {
 	t := k.current
-	if t.id == 1 {cpu.fatal("main thread exited")}
 	// Every resume point reaps, so a second death cannot find one pending.
 	if k.dead != nil {cpu.fatal("thread %d deleted with thread %d not yet freed", t.id, k.dead.id)}
 	t.status = .Dormant
@@ -663,13 +733,15 @@ reap :: proc() {
 
 terminate_thread :: proc(id: i32) -> i64 {
 	t := thread(id)
-	if t == nil || t == k.current {return KE_ERROR}
+	if t == nil || t == k.current || t.status == .Dormant {return KE_ERROR}
 	unwait(t)
+	t.wait = .None
 	t.status = .Dormant
+	t.prio = t.init_prio
 	// The coroutine is parked inside a syscall; drop it so a restart begins
 	// anew.
 	when !core.FLAT {if t.co != nil {core.co_kill(t.co); t.co = nil}}
-	return i64(id)
+	return i64(t.id)
 }
 
 change_priority :: proc(id: i32, prio: i32) -> i64 {
@@ -730,7 +802,7 @@ sleep_thread :: proc() -> i64 {
 
 wakeup_thread :: proc(id: i32) -> i64 {
 	t := thread(id)
-	if t == nil || t == k.current && !cpu.in_interrupt {return KE_ERROR}
+	if t == nil || t == k.current && !cpu.in_interrupt || t.status == .Dormant {return KE_ERROR}
 	if t.wait == .Sleep {
 		wake(t, t.id) // sleep_thread's result
 		reschedule()
@@ -740,14 +812,18 @@ wakeup_thread :: proc(id: i32) -> i64 {
 	return i64(t.id)
 }
 
+// A thread not suspended yet, and started. The running thread's own suspend
+// takes hold as the kernel next leaves it: until then it runs on, and a wait
+// it blocks in ends the suspension (ps2autotests kernel/ee/thread/suspend:
+// status 08 right after the call, 01 after a wait).
 suspend_thread :: proc(id: i32) -> i64 {
 	t := thread(id)
 	if t == nil {return KE_ERROR}
 	#partial switch t.status {
-	case .Wait:  t.status = .Wait_Suspend
+	case .Wait: t.status = .Wait_Suspend
 	case .Ready, .Run: t.status = .Suspend
+	case: return KE_ERROR
 	}
-	reschedule()
 	return i64(t.id)
 }
 
@@ -757,6 +833,7 @@ resume_thread :: proc(id: i32) -> i64 {
 	#partial switch t.status {
 	case .Wait_Suspend: t.status = .Wait
 	case .Suspend: make_ready(t); reschedule()
+	case: return KE_ERROR
 	}
 	return i64(t.id)
 }
@@ -834,7 +911,7 @@ reschedule :: proc() {
 	for {
 		next := pick_thread()
 		if next != nil {
-			if next != k.current {switch_to(next)}
+			if next != k.current {switch_to(next)} else {next.status = .Run}
 			return
 		}
 		// FLAT: idling runs events, where a snapshot may be loaded, and
@@ -857,7 +934,7 @@ switch_to :: proc(next: ^Thread) {
 		flat_switch(next)
 	} else {
 		cur := k.current
-		cur.regs = cpu.state
+		if !cur.restarted {cur.regs = cpu.state}
 		cpu.mod_inners[cur.id], cpu.mod_inner = cpu.mod_inner, cpu.mod_inners[next.id]
 		cpu.interp_tops[cur.id], cpu.interp_top = cpu.interp_top, cpu.interp_tops[next.id]
 		cpu.learned_tops[cur.id], cpu.learned_top = cpu.learned_top, cpu.learned_tops[next.id]
@@ -932,12 +1009,16 @@ create_sema :: proc(param: u32) -> i64 {
 delete_sema :: proc(id: i32) -> i64 {
 	s := sema(id)
 	if s == nil {return KE_UNKNOWN_SEMID}
+	woken := false
 	for t in k.threads[:k.thread_end] {
-		if t != nil && t.wait == .Sema && t.wait_id == id {wake(t, KE_ERROR)}
+		if t != nil && t.wait == .Sema && t.wait_id == id {
+			wake(t, KE_ERROR)
+			woken = true
+		}
 	}
 	k.semas[id] = nil
 	if len(k.sema_spare) < SEMA_SPARE_MAX {append(&k.sema_spare, s)} else {free(s)}
-	reschedule()
+	if woken {reschedule()}
 	return i64(id)
 }
 
@@ -1001,10 +1082,24 @@ refer_sema :: proc(id: i32, info: u32) -> i64 {
 
 // --------------------------------------------- interrupts and the clock
 
-add_handler :: proc(list: ^[dynamic]Handler, cause, fn, arg: u32) -> i64 {
+// AddIntcHandler, AddDmacHandler: a cause's handlers run in list order, and
+// the new one goes at the end for next -1, first for 0, else before the
+// handler with that id (at the end when none has it).
+add_handler :: proc(list: ^[dynamic]Handler, cause, fn: u32, next: i32, arg: u32) -> i64 {
 	id := k.next_handler
 	k.next_handler += 1
-	append(list, Handler{id = id, cause = cause, fn = fn, arg = arg, gp = u32(cpu.reg(&cpu.state.r, 28).d[0]), enabled = true})
+	at := len(list)
+	if next == 0 {
+		at = 0
+	} else if next != -1 {
+		for h, n in list {
+			if h.id == next && h.cause == cause {
+				at = n
+				break
+			}
+		}
+	}
+	inject_at(list, at, Handler{id = id, cause = cause, fn = fn, arg = arg, gp = u32(cpu.reg(&cpu.state.r, 28).d[0]), enabled = true})
 	return i64(id)
 }
 
@@ -1022,7 +1117,7 @@ set_alarm :: proc(time, fn, arg: u32) -> i64 {
 	id := k.next_alarm
 	k.next_alarm += 1
 	append(&k.alarms, Alarm{
-		id = id, deadline = cpu.state.cycles + u64(time) * CYCLES_PER_LINE, time = time,
+		id = id, deadline = cpu.state.cycles + u64(time) * cpu.video.line, time = time,
 		fn = fn, arg = arg, gp = u32(cpu.reg(&cpu.state.r, 28).d[0]),
 	})
 	update_next_event()
@@ -1053,6 +1148,40 @@ osd_config2 :: proc(buf, size, offset: u32, set: bool) {
 	for i in 0 ..< n {
 		if set {k.osd_config2[offset + i] = mem.rd8(buf + i)} else {mem.wr8(buf + i, k.osd_config2[offset + i])}
 	}
+}
+
+// Whether the mode's rate is PAL's 50 Hz or NTSC's 59.94, from now on: the
+// vblank and scan line schedules move to it. The field running keeps its
+// next edge and has the new mode's blank after it; in a blank, the end stays
+// and the field after it is the new mode's.
+video_set :: proc(pal: bool) {
+	if pal == k.pal {return}
+	in_blank := k.vblank_end < k.vblank_start
+	old := cpu.video
+	k.pal = pal
+	video_load()
+	if in_blank {
+		k.vblank_start = k.vblank_end + cpu.video.frame - cpu.video.blank
+	} else {
+		k.vblank_end = k.vblank_start + cpu.video.blank
+	}
+	mem.timer_line_changed(old.line)
+	iop.iop_video_changed()
+	update_next_event()
+}
+
+// cpu.video from the mode k holds.
+@(private)
+video_load :: proc() {
+	cpu.video = cpu.VIDEO_PAL if k.pal else cpu.VIDEO_NTSC
+}
+
+// The EE cycles of sound the host mixes at this vblank: from where the last
+// one's ended to this one's end. In one mode that is a frame.
+mix_span :: proc() -> (from, to: u64) {
+	to = k.vblank_end
+	from = to - cpu.video.frame if k.mixed == 0 else k.mixed
+	return min(from, to), to
 }
 
 // Call a guest interrupt handler with the interrupted state preserved.
@@ -1115,7 +1244,7 @@ run_events :: proc() {
 	now := cpu.state.cycles
 	vblank := now >= k.vblank_start
 	if vblank {
-		k.vblank_start += cpu.CYCLES_PER_FRAME
+		k.vblank_start += cpu.video.frame
 		k.frame += 1
 		mem.gs_csr |= 0x8 // VSINT
 		mem.gs_csr ~= 0x2000 // FIELD
@@ -1146,13 +1275,14 @@ run_events :: proc() {
 run_events_rest :: proc(inner: ^cpu.Mod_Inner, dirty: u32, now: u64, vblank: bool) {
 	if vblank {
 		vblank_hook_host()
+		k.mixed = k.vblank_end
 		iop.pad_update()
 		iop.dbcman_vblank()
 		iop.fmod_vblank()
 		if cpu.debug != 0 && k.frame % 120 == 0 {dump_threads()}
 	}
 	if now >= k.vblank_end {
-		k.vblank_end += cpu.CYCLES_PER_FRAME
+		k.vblank_end += cpu.video.frame
 		mem.intc_raise(mem.INTC_VBLANK_END)
 	}
 	for n := 0; n < len(k.alarms); {
@@ -1275,6 +1405,7 @@ kernel_snap :: proc() {
 	// The table follows the state an exec left (exec.odin).
 	append(&core.snap_hooks, core.Snap_Hook{save = proc(_: int) {}, load = proc(_: int) {
 		cpu.dispatch_set(!k.exec.text_off)
+		video_load()
 		// wasm32: and the functions ram holds as booted (exec.odin).
 		when ODIN_ARCH == .wasm32 {if !k.exec.text_off && k.exec.text_ok {text_apply("snapshot load")}}
 	}})
