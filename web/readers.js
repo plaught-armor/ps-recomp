@@ -144,6 +144,7 @@ export async function dataLoad() {
 // before that file is written and written again after, and a save cut short
 // leaves no key beside a blob it does not match. Workers only; throws on a
 // full quota.
+const BLOB = /^discs\/[^/]+\/[^/]+\.bin$/;
 export async function dataSave(files, gone) {
 	const journal = await Journal.open();
 	try {
@@ -157,7 +158,11 @@ export async function dataSave(files, gone) {
 		const touched = new Set(list.filter(([path]) => !path.endsWith(".key")).map(([path]) => dirOf(path)));
 		const keys = list.filter(([path]) => path.endsWith(".key") && touched.has(dirOf(path)));
 		if (keys.length > 0) await put(keys.map(([path]) => ({ path, remove: true })));
-		for (const [path, bytes] of list) await put([{ path, size: bytes.length, parts: [[0, bytes]] }]);
+		for (const [path, bytes] of list) {
+			const ops = [{ path, size: bytes.length, parts: [[0, bytes]] }];
+			if (BLOB.test(path)) await journal.direct(ops);
+			else await put(ops);
+		}
 	} finally {
 		await journal.close();
 	}

@@ -247,6 +247,14 @@ export class Journal {
 		this.running = null;
 	}
 
+	// A change made in the files at once, not kept in the journal: for a file
+	// too large to write twice that something else says is whole (a native
+	// blob its key names, readers.js dataSave).
+	async direct(ops) {
+		await this.settled();
+		await apply(this.root, ops);
+	}
+
 	// Once every change is in the files; throws what kept one out.
 	async settled() {
 		while (this.running !== null) await this.running;
@@ -365,7 +373,7 @@ export async function statesList() {
 		const runs = new Set();
 		for (const m of await stateHeads(dir)) {
 			if (runs.has(m.run)) continue;
-			if (m.cards !== await cardsVer(m.dir)) {
+			if (!m.dir || m.cards !== await cardsVer(m.dir)) {
 				stale.add(disc);
 				continue;
 			}
@@ -401,7 +409,7 @@ export async function stateOpen(disc, run, log) {
 	const dir = await stateDir(disc, false).catch(notFound);
 	if (!dir) return null;
 	for (const m of await stateHeads(dir)) {
-		if (m.run !== run || m.cards !== await cardsVer(m.dir)) continue;
+		if (m.run !== run || !m.dir || m.cards !== await cardsVer(m.dir)) continue;
 		const h = await (await dir.getFileHandle(String(m.slot))).createSyncAccessHandle();
 		const buf = new Uint8Array(BLOCK);
 		const read = (at, n) => {

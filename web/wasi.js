@@ -161,7 +161,7 @@ export class Wasi {
 		this.mounts = new Set([discDir, this.data]);
 		this.fds = new Map([[3, { node: this.out, pos: 0, preopen: "." }]]);
 		this.next = 4;
-		this.discDir = ""; // the disc's directory in /data, "discs/<id>", once made
+		this.discDir = ""; // the run's disc's directory in /data, "discs/<id>": the one it last named a path in
 		this.sleeper = null; // an Int32Array on a SharedArrayBuffer, for Atomics.wait
 		this.memory = null;
 		this.view = null;
@@ -295,6 +295,8 @@ export class Wasi {
 	// Walks a relative path from a directory fd. Returns {parent, name, node}
 	// (node undefined when the last component is missing) or an errno.
 	resolve(fd, path) {
+		const disc = /^\/?data\/(discs\/[^/]+)(\/|$)/.exec(path);
+		if (disc !== null) this.discDir = disc[1];
 		const f = this.fds.get(fd);
 		if (!f) return ERR.BADF;
 		if (!isDir(f.node)) return ERR.NOTDIR;
@@ -566,11 +568,7 @@ export class Wasi {
 				return ERR.SUCCESS;
 			},
 			path_create_directory: (fd, path, len) => {
-				const name = this.str(path, len);
-				// The run's disc's directory: each run makes sure of it.
-				const m = /^data\/(discs\/[^/]+)$/.exec(name.replace(/^\/|\/$/g, ""));
-				if (m !== null) this.discDir = m[1];
-				const r = this.resolve(fd, name);
+				const r = this.resolve(fd, this.str(path, len));
 				if (typeof r === "number") return r;
 				if (r.node) return ERR.EXIST;
 				if (!r.parent.writable) return ERR.ROFS;

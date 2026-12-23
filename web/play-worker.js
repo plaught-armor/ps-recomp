@@ -357,9 +357,15 @@ onmessage = async ({ data }) => {
 		if (writer !== null && keepState && discName !== undefined) {
 			const busy = new Int32Array(new SharedArrayBuffer(4));
 			const keep = (ptr, len, frame) => {
-				Atomics.store(busy, 0, 1);
 				const dir = wasi.discDir;
-				writer.port.postMessage({ state: { ptr, len, frame, dir, cards: dir ? cardsOf(dir) : 0 }, busy });
+				// Without it nothing would tell the state from one older
+				// than the cards.
+				if (dir === "") {
+					postMessage({ unkept: "the disc's directory is not known" });
+					return;
+				}
+				Atomics.store(busy, 0, 1);
+				writer.port.postMessage({ state: { ptr, len, frame, dir, cards: cardsOf(dir) }, busy });
 			};
 			state = new HostState({ control, held, keep, busy, every: stateMs, post: (m) => postMessage(m) });
 			held = null; // the state's to close
