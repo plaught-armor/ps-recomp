@@ -38,6 +38,9 @@ odin run tests/vu_rz -collection:ps=. -o:speed   # x86-64 only
 odin run tests/vu_round -collection:ps=. -o:speed
 odin build tests/vu_round -collection:ps=. -o:speed -target:wasi_wasm32 -target-features:atomics,bulk-memory -extra-linker-flags:"--export-table --growable-table --shared-memory --import-memory --export-memory --max-memory=4294967296" -out:vu_round.wasm
 node tests/vu_bench/run.mjs vu_round.wasm
+odin run tests/ee_loops -collection:ps=. -o:speed
+odin build tests/ee_loops -collection:ps=. -target:wasi_wasm32 -target-features:atomics,bulk-memory -extra-linker-flags:"--export-table --growable-table --shared-memory --import-memory --export-memory --max-memory=4294967296" -out:ee_loops.wasm
+node tests/vu_bench/run.mjs ee_loops.wasm
 odin run tests/vu_text -collection:ps=.
 odin run tests/ee_emit -collection:ps=.
 odin run tests/spu -collection:ps=.
@@ -202,6 +205,7 @@ from the jobs beside it.
 | `vu_rz` | x86-64 only: SSE addps, mulps and the MADD/MSUB guard under MXCSR round toward zero, as recomp/vu's round_zero spans emit them, against ps2_add and ps2_mul |
 | `vu_round` | ADD, SUB, MUL, MADD and MSUB as the native backend emits them against ps2_add and ps2_mul, 100 million results from operands drawn near each rounding rule, on the host and built for `wasi_wasm32`; `prove.py` (z3) proves the wasm32 sequences for every operand pair |
 | `vu_bench` | Not a test: ns a vertex of four VU1 loops (transform, light, clip flags, GIF packing) through the native backend, on the host, in V8 (`node tests/vu_bench/run.mjs`) and in JavaScriptCore, the engine Safari has (`jsc -m tests/vu_bench/run.mjs`); it fails when a loop's result is not the interpreter's |
+| `ee_loops` | Random EE functions with loops (2,000, or the argument) through the native backend against ps2.exec_insn: registers, memory and cycles; `ee_native` runs one instruction a function and never sees registers held across a loop. Then ns an iteration of five loops (CRC, sort, 64-bit hash, a matrix on the FPU, a quadword copy), on the host, in V8 and in JavaScriptCore as `vu_bench` |
 | `vu_text` | `.vutext`'s programs as the conversion finds them: a bundle of MPGs that cannot be placed from micro address 0 is left out and the scan goes on; a conversion whose VU half fails (a bad capture, a bad `.vutext`) still writes the EE blob, and the VU programs alone fail |
 | `spu` | SPU2 voices through the port API, sound RAM in snapshots |
 | `ps2_kernel` | EE kernel threads, ExecPS2, SetVSyncFlag, EnableCache and DisableCache, FlushCache's text check |

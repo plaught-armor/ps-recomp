@@ -77,10 +77,15 @@ Wasm :: struct {
 	touched:  [dynamic]Mirror_Range, // mirror_touch's, of the next call
 	has_touched: bool,
 	syncs:    [dynamic]Mirror_Range, // of the Sync items, lo ..< hi each
+	fields:   [FIELDS_MAX]Wasm_Field, // the open function's (wasm_field.odin)
+	n_fields: int,
+	keep_fields: bool, // the call being emitted leaves them alone
 	shared_math: bool, // the open function calls the ps2_* routines (Asm.shared_math)
 	math:     [Wasm_Math]Label, // the routines' labels; bound when math_used
 	math_used: bit_set[Wasm_Math],
 	routine:  bool, // a ps2_* routine is being emitted
+	fpu:      [Wasm_Fpu]Label, // fpu_op's rare paths, as math
+	fpu_used: bit_set[Wasm_Fpu],
 }
 
 // The fields of import base that a function keeps in wasm locals from its
@@ -174,6 +179,8 @@ Wasm_Item_Kind :: enum u8 {
 	Br_If,
 	Sync_Out, // the mirrored fields of Wasm.syncs[lo:hi] to memory
 	Sync_In, // and from it
+	Fields_Out, // the field locals written to the state
+	Fields_In, // and all from it
 }
 
 // A 5-byte function index field at `at`, to be the index label is bound to.
@@ -212,7 +219,7 @@ L_REG :: 2 // A, B, C, T, LD
 L_CACHE :: 7 // CACHE_MAX
 @(private = "file")
 L_D :: 11 // the dispatch region
-@(private = "file")
+@(private)
 L_T0 :: 12
 @(private = "file")
 L_T1 :: 13
@@ -220,7 +227,7 @@ L_T1 :: 13
 L_ACC :: 14 // mac64's sum
 @(private = "file")
 L_W :: 15
-@(private = "file")
+@(private)
 L_C64 :: 16 // Asm.cached64
 @(private)
 L_V :: 17 // V0 to V4
@@ -254,11 +261,11 @@ S_X :: 6
 
 @(private)
 I32 :: 0x7f
-@(private = "file")
+@(private)
 I64 :: 0x7e
 @(private)
 V128 :: 0x7b
-@(private = "file")
+@(private)
 VOID :: 0x40
 
 // Scalar opcodes.
@@ -280,7 +287,7 @@ OP_BR :: 0x0c
 OP_BR_IF :: 0x0d
 @(private = "file")
 OP_BR_TABLE :: 0x0e
-@(private = "file")
+@(private)
 OP_RETURN :: 0x0f
 @(private = "file")
 OP_CALL :: 0x10
@@ -290,7 +297,7 @@ OP_CALL_INDIRECT :: 0x11
 OP_SELECT :: 0x1b
 @(private)
 I32_LOAD :: 0x28
-@(private = "file")
+@(private)
 I64_LOAD :: 0x29
 @(private = "file")
 I32_LOAD8_S :: 0x2c
@@ -304,7 +311,7 @@ I32_LOAD16_U :: 0x2f
 I64_LOAD32_U :: 0x35
 @(private)
 I32_STORE :: 0x36
-@(private = "file")
+@(private)
 I64_STORE :: 0x37
 @(private = "file")
 I32_STORE8 :: 0x3a
@@ -312,17 +319,17 @@ I32_STORE8 :: 0x3a
 I32_STORE16 :: 0x3b
 @(private = "file")
 I64_STORE32 :: 0x3e
-@(private = "file")
+@(private)
 I32_EQZ :: 0x45
-@(private = "file")
+@(private)
 I32_EQ :: 0x46
-@(private = "file")
+@(private)
 I32_LT_U :: 0x49
 @(private = "file")
 I32_NE :: 0x47
-@(private = "file")
+@(private)
 I32_GE_U :: 0x4f
-@(private = "file")
+@(private)
 I32_OR :: 0x72
 @(private = "file")
 I64_LT_U :: 0x54
@@ -330,17 +337,17 @@ I64_LT_U :: 0x54
 F32_LT :: 0x5d
 @(private = "file")
 I32_CLZ :: 0x67
-@(private = "file")
+@(private)
 I32_ADD :: 0x6a
-@(private = "file")
+@(private)
 I32_SUB :: 0x6b
 @(private)
 I32_AND :: 0x71
-@(private = "file")
+@(private)
 I32_SHL :: 0x74
 @(private = "file")
 I32_SHR_U :: 0x76
-@(private = "file")
+@(private)
 I32_XOR :: 0x73
 @(private = "file")
 I64_ADD :: 0x7c
@@ -348,29 +355,29 @@ I64_ADD :: 0x7c
 I64_SUB :: 0x7d
 @(private = "file")
 I64_MUL :: 0x7e
-@(private = "file")
+@(private)
 I64_AND :: 0x83
-@(private = "file")
+@(private)
 I64_OR :: 0x84
-@(private = "file")
+@(private)
 I64_XOR :: 0x85
-@(private = "file")
+@(private)
 I64_SHL :: 0x86
 @(private = "file")
 I64_SHR_S :: 0x87
-@(private = "file")
+@(private)
 I64_SHR_U :: 0x88
-@(private = "file")
+@(private)
 I32_WRAP :: 0xa7
-@(private = "file")
+@(private)
 I64_EXTEND_S :: 0xac
-@(private = "file")
+@(private)
 I64_EXTEND_U :: 0xad
 @(private = "file")
 F32_CONVERT_S :: 0xb2
-@(private = "file")
+@(private)
 I32_REINTERPRET :: 0xbc
-@(private = "file")
+@(private)
 F32_REINTERPRET :: 0xbe
 
 // SIMD opcodes, after the 0xfd prefix.
@@ -593,7 +600,7 @@ wa_get :: proc(a: ^Asm, l: int) {wa_local(a, 0x20, l)}
 wa_set :: proc(a: ^Asm, l: int) {wa_local(a, 0x21, l)}
 @(private)
 wa_tee :: proc(a: ^Asm, l: int) {wa_local(a, 0x22, l)}
-@(private = "file")
+@(private)
 wa_global :: proc(a: ^Asm, k: int) {wa_local(a, 0x23, k)}
 
 @(private)
@@ -607,7 +614,7 @@ wa_i32 :: proc(a: ^Asm, v: u32) {
 	wa_sleb(&a.code, i64(i32(v)))
 }
 
-@(private = "file")
+@(private)
 wa_i64 :: proc(a: ^Asm, v: i64) {
 	emit8(a, 0x42)
 	wa_sleb(&a.code, v)
@@ -731,12 +738,7 @@ wasm_br_cmp :: proc(a: ^Asm, c: Cond, r1, r2: Reg, l: Label) {
 
 wasm_br_state64_below :: proc(a: ^Asm, off: u32, limit: int, l: Label) {
 	wa_flush(a)
-	if off == a.cached64 {
-		wa_get(a, L_C64)
-	} else {
-		wa_state(a)
-		wa_mem(a, I64_LOAD, 3, off)
-	}
+	wa_push64(a, off)
 	wa_global(a, limit)
 	wa_mem(a, I64_LOAD, 3, 0)
 	emit8(a, I64_LT_U)
@@ -745,12 +747,7 @@ wasm_br_state64_below :: proc(a: ^Asm, off: u32, limit: int, l: Label) {
 
 wasm_br_state64_below_field :: proc(a: ^Asm, off, limit: u32, l: Label) {
 	wa_flush(a)
-	if off == a.cached64 {
-		wa_get(a, L_C64)
-	} else {
-		wa_state(a)
-		wa_mem(a, I64_LOAD, 3, off)
-	}
+	wa_push64(a, off)
 	wa_state(a)
 	wa_mem(a, I64_LOAD, 3, limit)
 	emit8(a, I64_LT_U)
@@ -786,6 +783,7 @@ wasm_func_begin :: proc(a: ^Asm, state: string) -> int {
 	w.mirror = a.mirror
 	if a.mirror.base != "" {w.mirror_k = imp(a, a.mirror.base)}
 	w.shared_math = a.shared_math
+	wa_fields_begin(a)
 	cache_sync(a, false)
 	return idx
 }
@@ -857,26 +855,22 @@ wasm_cache_imm :: proc(a: ^Asm, k: int, v: u32) {
 // ---------------------------------------------------------------- scalar
 
 wasm_state_load :: proc(a: ^Asm, dst: Reg, off: u32) {
+	if wa_field_load32(a, dst, off) {return}
 	wa_state(a)
 	wa_mem(a, I32_LOAD, 2, off)
 	wa_set(a, wa_reg(dst))
 }
 
 wasm_state_store :: proc(a: ^Asm, off: u32, src: Reg) {
+	if wa_field_store32(a, off, src) {return}
 	wa_state(a)
 	wa_get(a, wa_reg(src))
 	wa_mem(a, I32_STORE, 2, off)
 }
 
 wasm_state64_cond :: proc(a: ^Asm, c: Cond, dst: Reg, x, y: u32, zero: bool) {
-	wa_state(a)
-	wa_mem(a, I64_LOAD, 3, x)
-	if zero {
-		wa_i64(a, 0)
-	} else {
-		wa_state(a)
-		wa_mem(a, I64_LOAD, 3, y)
-	}
+	wa_push64(a, x)
+	if zero {wa_i64(a, 0)} else {wa_push64(a, y)}
 	emit8(a, COND_OP[c] + 0x0b) // the i64 compare: each sits 0x0b past its i32 one
 	wa_set(a, wa_reg(dst))
 }
@@ -1022,6 +1016,7 @@ wasm_vec_ldst :: proc(a: ^Asm, v: Vreg, off: u32, store: bool, base: string) {
 		wa_set(a, l if store else wa_vreg(v))
 		return
 	}
+	assert(base != "" || wa_field_at(a, off) == nil, "native: a vector access of a field in a local")
 	wa_global(a, a.wa.st if base == "" else imp(a, base))
 	if store {
 		wa_get(a, wa_vreg(v))
@@ -1803,6 +1798,8 @@ wa_field :: proc(a: ^Asm, s: Slow) -> int {
 wa_slow_seq :: proc(a: ^Asm, s: Slow) {
 	s := s
 	if s.w >= .B64 || s.unal != .None {s.state = a.state}
+	field := s.w >= .B64 && s.base == ""
+	if field && !s.zero && (s.store || s.unal != .None) {wa_field_spill(a, s.off, true)}
 	// The routine only says whether the runtime call is needed: one for
 	// every charge.
 	key := s
@@ -1820,11 +1817,14 @@ wa_slow_seq :: proc(a: ^Asm, s: Slow) {
 	emit8(a, OP_IF, VOID)
 	wa_runtime(a, s)
 	emit8(a, OP_END)
+	if field && !s.store {wa_field_spill(a, s.off, false)}
 }
 
 // The runtime call of slow routine s.
 @(private = "file")
 wa_runtime :: proc(a: ^Asm, s: Slow) {
+	a.wa.keep_fields = true
+	defer a.wa.keep_fields = false
 	if s.w >= .B64 {
 		mov_imm(a, .B, s.n)
 		access_call(a, s.charge, s.slow, .A, .B)
@@ -1841,8 +1841,10 @@ wasm_load :: proc(a: ^Asm, s: Slow) {
 	wa_i32(a, r.outside)
 	emit8(a, I32_AND)
 	emit8(a, OP_IF, VOID)
+	field := s.w == .B64 && s.base == "" && wa_field_at(a, s.off) != nil
 	if r.mirror_mask == 0 && r.window == "" {
 		wa_runtime(a, s)
+		if field {wa_field_spill(a, s.off, false)}
 	} else {
 		wa_slow_seq(a, s)
 	}
@@ -1851,6 +1853,10 @@ wasm_load :: proc(a: ^Asm, s: Slow) {
 		wa_ram_at(a, wa_reg(.A), r.size - 1)
 		wa_load_at(a, s, 0)
 		wa_set(a, wa_reg(.A))
+	} else if field {
+		wa_ram_at(a, wa_reg(.A), r.size - 1)
+		emit8(a, I64_LOAD, 3, 0)
+		wa_set64_end(a, s.off)
 	} else {
 		wa_global(a, a.wa.st if s.base == "" else imp(a, s.base))
 		wa_ram_at(a, wa_reg(.A), r.size - 1)
@@ -2318,6 +2324,8 @@ wasm_finalize :: proc(a: ^Asm) {
 				ci += 1
 			}
 		case .Bind:
+		case .Fields_Out, .Fields_In:
+			wa_fields_emit(w, body, it.kind == .Fields_Out)
 		case .Sync_Out, .Sync_In:
 			mir_emit(w, body, w.syncs[it.lo:it.hi], it.kind == .Sync_Out)
 		case .Br, .Br_If:
@@ -2393,15 +2401,16 @@ wa_section :: proc(m: ^[dynamic]u8, id: u8, body: []u8) {
 	append(m, ..body)
 }
 
-// a.code as the body of a routine of its own, with n v128 locals.
+// a.code as the body of a routine of its own, of function type type, with n
+// locals of value type local.
 @(private = "file")
-wasm_routine :: proc(a: ^Asm, n: u8, type: int) {
+wasm_routine :: proc(a: ^Asm, n, local: u8, type: int) {
 	w := &a.wa
 	w.n_funcs += 1
 	emit8(a, OP_END)
 	lo := len(w.out)
 	wa_uleb(&w.out, 1)
-	append(&w.out, n, V128)
+	append(&w.out, n, local)
 	at := len(w.out)
 	append(&w.out, ..a.code[:])
 	for c in w.calls {append(&w.fixes, Wasm_Fix{at + c.at, c.label})}
@@ -2459,14 +2468,23 @@ wasm_finish :: proc(a: ^Asm) -> []u8 {
 		clear(&a.code)
 		w.set_hi = -1 // no fusion with the last routine's set
 		wa_emit_math(a, op)
-		wasm_routine(a, 3, wa_type(a, v2, V128))
+		wasm_routine(a, 3, V128, wa_type(a, v2, V128))
 	}
 	if w.has_far {
 		bind_at(a, w.far_at, w.n_funcs)
 		clear(&a.code)
 		w.set_hi = -1
 		wa_emit_far(a)
-		wasm_routine(a, 2, wa_type(a, v2, V128))
+		wasm_routine(a, 2, V128, wa_type(a, v2, V128))
+	}
+	// The EE FPU's (wasm_field.odin fpu_op), of type (a, b: i32) -> i32.
+	for op in Wasm_Fpu {
+		if op not_in w.fpu_used {continue}
+		bind_at(a, w.fpu[op], w.n_funcs)
+		clear(&a.code)
+		w.set_hi = -1
+		wa_emit_fpu(a, op)
+		wasm_routine(a, 1, I64, wa_type(a, {I32, I32}, I32))
 	}
 	clear(&a.code)
 	// Each call's 5-byte slot shrinks to its index's shortest uleb when the

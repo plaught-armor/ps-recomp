@@ -228,6 +228,8 @@ Asm :: struct {
 	// op rather than hold it inline (wasm_ps2.odin).
 	mirror:      Mirror,
 	shared_math: bool,
+	fields:      [FIELDS_MAX]Wasm_Field, // field_locals', of the functions begun from here
+	n_fields:    int,
 	// x86-64: the vector ISA its code may use (core/isa host), in the
 	// blob header; None on the other archs. Every op has an SSE2 form.
 	isa:       isa.Isa,
@@ -697,6 +699,7 @@ cache_sync :: proc(a: ^Asm, store: bool) {
 		}
 	}
 	if a.cached64 != NO_CACHE64 {wasm_cache64_sync(a, store)}
+	if a.arch == .Wasm32 {wa_fields_sync(a, store)}
 }
 
 // Index of an import slot, added on first use.
@@ -956,7 +959,8 @@ near_end :: proc(a: ^Asm) {
 
 // Return from the function.
 ret :: proc(a: ^Asm) {
-	if a.arch == .Wasm32 {
+	// A function with fields in locals writes them back in one place.
+	if a.arch == .Wasm32 && a.wa.n_fields == 0 {
 		wasm_ret(a)
 		return
 	}
