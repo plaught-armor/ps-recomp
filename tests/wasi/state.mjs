@@ -5,12 +5,13 @@
 //
 // One run keeps a state at vblank `at` (default 100) and one at `then`
 // (200). Another goes on from the first in a process of its own, and keeps
-// one at `then` too: the two of `then` have to be the same machine. It
-// prints the bytes that differ, and exits 1 on a PS1 disc if any does. A PS2
-// state's bytes hold where the machine's objects lie in memory, which is
-// not the same in the two runs, so it compares the picture hashes of the
-// vblanks after the state instead. The disc is converted first, so the runs
-// are the page's; CONVERT=0 leaves it interpreted.
+// one at `then` too: the two of `then` have to be the same machine. On a PS1
+// disc it compares their bytes. A PS2 state's hold where the machine's
+// objects lie in memory, which is not the same in the two runs, so it
+// compares the hashes PS_DUMP_HASH writes at each present after the state
+// instead, which needs PS_HEADLESS=0 and a disc that draws. It exits 1 at a
+// difference, or with nothing to compare. The disc is converted first, so
+// the runs are the page's; CONVERT=0 leaves it interpreted.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -56,7 +57,10 @@ if (psx) {
 	console.log(`pc ${pc.join(" and ")}`);
 	exit(ranges.length === 0 && pc[0] === pc[1] ? 0 : 1);
 }
-const hashes = (dir) => readFileSync(join(dir, "hashes.tsv"), "utf8").trim().split("\n");
+const hashes = (dir) => new Map(readFileSync(join(dir, "hashes.tsv"), "utf8").trim().split("\n").filter(Boolean).filter((l) => Number(l.split("\t")[1]) > at).map((l) => [l.split("\t").slice(0, 2).join(" "), l]));
 const x = hashes(one), y = hashes(two);
-console.log(`hash lines: ${x.length} and ${y.length}; last\n  ${x.at(-1)}\n  ${y.at(-1)}`);
-exit(0);
+const both = [...y.keys()].filter((k) => x.has(k));
+const off = both.filter((k) => x.get(k) !== y.get(k));
+console.log(`${both.length} hashes (picture, memory, cycles) of the vblanks after the state compared, ${off.length} differ${off.length > 0 ? `, the first at ${off[0]}:\n  ${x.get(off[0])}\n  ${y.get(off[0])}` : ""}`);
+if (both.length === 0) console.log("nothing to compare: the disc draws nothing in these vblanks");
+exit(both.length > 0 && off.length === 0 ? 0 : 1);
