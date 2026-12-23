@@ -112,6 +112,9 @@ jobs:
           odin run tests/psx_cover -collection:ps=. -out:psx_cover_test${{ runner.os == 'Windows' && '.exe' || '' }}
           odin run tests/psx_timer -collection:ps=. -out:psx_timer_test${{ runner.os == 'Windows' && '.exe' || '' }}
           odin run tests/psx_cdrom -collection:ps=. -out:psx_cdrom_test${{ runner.os == 'Windows' && '.exe' || '' }}
+          odin run tests/psx_mdec -collection:ps=. -out:psx_mdec_test${{ runner.os == 'Windows' && '.exe' || '' }}
+          odin run tests/psx_pads -collection:ps=. -out:psx_pads_test${{ runner.os == 'Windows' && '.exe' || '' }}
+          odin run tests/psx_plain -collection:ps=. -out:psx_plain_test${{ runner.os == 'Windows' && '.exe' || '' }}
           odin run tests/psx_pass_irq -collection:ps=. -out:psx_pass_irq_test${{ runner.os == 'Windows' && '.exe' || '' }}
           odin run tests/psx_access_cycles -collection:ps=. -out:psx_access_cycles_test${{ runner.os == 'Windows' && '.exe' || '' }}
           odin run tests/psx_access_cycles -collection:ps=. -define:PS_FLAT=true -out:psx_access_cycles_flat_test${{ runner.os == 'Windows' && '.exe' || '' }}
