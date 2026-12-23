@@ -35,6 +35,8 @@ pad_art: struct {
 	// The face buttons, the bars then the thumbs (Pad_Layout), at rest and
 	// held.
 	keys: [12][2]Pad_Sprite,
+	// The menu's button, at rest and held.
+	menu: [2]Pad_Sprite,
 	// The ring a tap on the picture leaves.
 	mark: Pad_Sprite,
 	// Each stick's ring, and its cap at rest and held; and a port's stick.
@@ -294,6 +296,11 @@ pad_art_ready :: proc(ren: ^sdl.Renderer, l: Pad_Layout, picture: sdl.Rect) -> (
 			s = part_sprite(PAD_PARTS[i], b.cx, b.cy, {b.hw, b.hh}, over, u, held == 1)
 		}
 	}
+	if m := l.menu; m != {} {
+		for &s, held in pad_art.menu {
+			s = part_sprite(.Menu, m[0], m[1], {m[2], m[3]}, on(picture, m[0], m[1], m[2], m[3]), u, held == 1)
+		}
+	}
 	for &s, i in pad_art.sticks {
 		at := l.sticks[i]
 		if at.z <= 0 {
@@ -327,9 +334,10 @@ pad_art_ready :: proc(ren: ^sdl.Renderer, l: Pad_Layout, picture: sdl.Rect) -> (
 
 // Every sprite pad_art holds.
 @(private = "file")
-pad_sprites :: proc() -> (all: [2 * (len(pad_art.keys) + len(pad_art.arms)) + 9]Pad_Sprite) {
+pad_sprites :: proc() -> (all: [2 * (len(pad_art.keys) + len(pad_art.arms)) + 11]Pad_Sprite) {
 	all[0], all[1], all[2] = pad_art.mark, pad_art.ring, pad_art.knob
-	n := 3
+	all[3], all[4] = pad_art.menu[0], pad_art.menu[1]
+	n := 5
 	for s in pad_art.sticks {
 		all[n], all[n + 1], all[n + 2] = s.ring, s.cap[0], s.cap[1]
 		n += 3
@@ -388,6 +396,11 @@ pad_draw :: proc(l: Pad_Layout, held: Buttons, opacity: f32) {
 	for b, i in l.bars {
 		pad_sprite_draw(pad_art.keys[len(l.face) + i][b.button in held ? 1 : 0], opacity)
 	}
+	menu := 0
+	for f in touch_fingers {
+		menu |= 1 if f.down && f.menu else 0
+	}
+	pad_sprite_draw(pad_art.menu[menu], opacity)
 	if !touch_sticks {
 		return
 	}

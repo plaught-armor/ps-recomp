@@ -52,6 +52,8 @@ public class PlayActivity extends SDLActivity {
     // The console's message, once it quit after Back's library, to start
     // the app again when this process ends (ANDROID_RELAUNCH).
     static final int RELAUNCH = COMMAND_USER + 2;
+    // The touch pad's MENU button (ANDROID_MENU): what Back does in a game.
+    static final int MENU = COMMAND_USER + 3;
     // Back's codes for the console (core/back.odin Back): hold, then the
     // player's answer.
     private static final int BACK_HOLD = 0;
@@ -205,6 +207,10 @@ public class PlayActivity extends SDLActivity {
     protected boolean onUnhandledMessage(int command, Object param) {
         if (command == FORGET) {
             forget(param instanceof Integer && (Integer) param != 0);
+            return true;
+        }
+        if (command == MENU) {
+            onBackPressed();
             return true;
         }
         if (command == RELAUNCH) {
