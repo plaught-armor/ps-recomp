@@ -12,8 +12,10 @@ Run `play-bin` with no disc to open it:
   window. Drag a folder to add every image in it.
 - The launcher remembers where each image is. It never copies or moves
   the file.
-- **The list looks like the PS2 memory card browser:** one item per game
-  on a grey gradient, five to a row, sorted by title. The selected item
+- **The list looks like the PS2 memory card browser:** one item per game,
+  five to a row, sorted by title. It is drawn as a console of the time drew
+  its menus ([the look](look.md)): few polygons, soft textures, a small
+  picture shown as large as the window. The selected item
   glows. The title is the image's file name without its tags, such as
   `(USA)` or `(Disc 1)`. A name that is all tags shows the serial.
 - **Each item** is a 3D object that moves while it is selected: the icon
@@ -25,8 +27,8 @@ Run `play-bin` with no disc to open it:
   that animates at the console's pace. A case has the game's cover art on
   its front, or its title when there is no cover: upright with a blue
   spine for PS2, square with a grey spine for PS1. An icon turns a full
-  turn every 6 s; a case swings 60 degrees each way, so its blank back
-  never shows.
+  turn every 6 s; a case swings 26 degrees each way. After a minute with
+  nothing pressed it stands still, and nothing is drawn.
   A save state's picture is never a game's picture.
 - **Discs of a set** are one item, with the disc count in its corner:
   files whose names differ only in their tags, one with `(Disc N)`. Disc 1
@@ -34,10 +36,13 @@ Run `play-bin` with no disc to open it:
   A `.cue` and its `.bin` are one disc.
 - **One title in several regions** gets the region added, such as
   `God Hand (Japan)`.
-- **A moved or deleted image** shows as missing, in red. You can take it
-  off the list; its saves are kept.
+- **A moved or deleted image** shows as missing. You can take it off the
+  list; its saves are kept.
+- **After the last game** is a blank disc, **Insert a disc**. It opens the file
+  picker on Android; a desktop window has none, and says to drop a file.
 - **The selected game's title** is at the top right, with its disc's
-  serial and its result from [the compatibility check](compat.md) under it.
+  serial under it, and how its last [automatic check](compat.md) ended:
+  **Not tried yet** for a game neither checked nor played.
   The top left shows how many games the library has.
 
 ## Cover art
@@ -101,6 +106,10 @@ waits for the download.
 
 ## Playing
 
+The first start of a disc converts its code, which takes from seconds to
+minutes. A loading screen shows meanwhile; **Stop** or Esc goes back to the
+list. It has no progress line, as the conversion does not say how far it is.
+
 Start a disc and the launcher hides until the game ends. If the game
 fails, the launcher shows the last line it printed. Everything it printed
 is kept in `play.log` (see [Where your files go](settings.md#where-your-files-go)).
@@ -137,21 +146,27 @@ same into a folder you name. The folder must be missing or empty.
 
 ## Keys
 
-| Action | Keyboard | Controller | Mouse |
+The foot of the picture shows the buttons of the device used last: a keyboard,
+a PlayStation, Xbox or Nintendo controller, or a finger. Each is also a button
+for the mouse and a finger.
+
+| Action | Keyboard | Controller | Mouse or finger |
 |---|---|---|---|
-| Move between games (list) | Arrows | D-pad or left stick | Wheel (a row at a time) |
+| Move between games (list) | Arrows | D-pad or left stick | Wheel (a row at a time), or drag |
 | Move up or down (settings) | Up / Down | D-pad or left stick | Wheel |
 | Move a page | Page Up / Page Down | L2 / R2 (LT / RT) | |
-| Play the disc (list) | Return | A | Double-click the block |
+| Play the disc (list) | Return | A (cross) | **Play**, or double-click the game |
 | Play the disc (either screen) | | Start | |
 | Pick another disc of a set (list) | [ / ] | L1 / R1 (LB / RB) | |
-| Open the settings (list) | Tab | X | |
-| Switch this disc / all discs (settings) | Tab | X | |
+| Options: settings, export, remove, insert | S | Y (triangle) | **Options**, or a long press on a game |
+| What the memory cards hold | A | X (square) | **Saves** |
+| Open the settings (list) | Tab | in Options | in Options |
+| Switch this disc / all discs (settings) | Tab | X (square) | **This disc**, **All discs** |
 | Change a setting | Left / Right, or Return for the next choice | D-pad or left stick left / right, or A | Double-click the row |
-| Clear a setting (settings) | Delete | Y | |
-| Export the disc (list) | X | Y | |
-| Take a missing disc off the list | Delete | Y | |
-| Back to the list | Esc or Backspace | B | |
+| Clear a setting (settings) | Delete | Y (triangle) | **Clear** |
+| Export the disc (list) | X | in Options | in Options |
+| Take a missing disc off the list | Delete | in Options | in Options |
+| Back to the list | Esc or Backspace | B (circle) | **Back**, or beside a panel |
 
 ## Not yet tested
 
