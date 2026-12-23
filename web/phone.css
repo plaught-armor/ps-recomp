@@ -7,7 +7,7 @@
 #phone[hidden], #phone [hidden] { display: none !important; }
 html.phone { color-scheme: dark; background: #282828; }
 body.phone {
-	--text: #e8e8e8; --soft: #dcdcd6; --title: #f0d048; --bad: #ffc4c4; --line: #ffffff40; --shadow: 0 2px 0 #18181a, 0 0 6px #000a;
+	--text: #e8e8e8; --soft: #dcdcd6; --title: #f0d048; --bad: #ffc4c4; --line: #ffffff2e; --shadow: 0 2px 0 #18181a, 0 0 6px #000a;
 	position: fixed; inset: 0; overflow: hidden; overscroll-behavior: none; background: #282828; color: var(--text);
 	font: 400 1.0625rem/1.35 Inter, "M PLUS 1p", sans-serif; letter-spacing: 0.02em; -webkit-text-size-adjust: 100%;
 	-webkit-tap-highlight-color: transparent; touch-action: manipulation;
@@ -24,9 +24,30 @@ body.phone > main { display: none; }
 #phone button { font: inherit; letter-spacing: inherit; color: inherit; -webkit-user-select: none; user-select: none; touch-action: manipulation; }
 #phone button:focus-visible, #phone summary:focus-visible, #phone select:focus-visible, #phone input:focus-visible, #ph-pick:focus-within { outline: 2px solid var(--title); outline-offset: 2px; }
 
+/* The launcher's module draws the page (launcher.js): the HTML under it is
+   there for its words and controls alone. Until it has come, or has not, a
+   plain grey. */
+#phone.wait { background: linear-gradient(170deg, #5a5a55 0, #4d4d4a 34%, #3a3a3a 72%, #282828 100%); }
+#phone.wait > section, #phone.face > :is(#ph-home, #ph-busy, .ph-over) { visibility: hidden; }
+#ph-launcher { position: absolute; left: 0; top: 0; z-index: 2; touch-action: none; -webkit-user-select: none; user-select: none; }
+#ph-list { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#ph-ring { position: absolute; z-index: 3; box-sizing: border-box; border: 2px solid var(--title); border-radius: 3px; pointer-events: none; }
+/* The controls as the launcher draws them (pad.js art): both pictures of a
+   button are there, and the pressed one shows while it is. */
+.pad.drawn .ctl { background: none; box-shadow: none; }
+.pad.drawn .ctl::before, .pad.drawn .ctl > :not(.art, .nub) { display: none; }
+.pad.drawn .nub { inset: 0; background: none; box-shadow: none; }
+.pad .art { position: absolute; }
+.pad .art canvas, .face #ph-body canvas { display: block; width: 100%; height: 100%; }
+.pad .art canvas + canvas, .pad .art.on canvas:not(:last-child) { display: none; }
+.pad .art.on canvas:last-child { display: block; }
+.face #ph-body { border: 0; background: none; }
+.face #ph-menu-open canvas { width: 55.68px; height: 55.68px; margin: -3.84px; }
+#ph-safe { position: absolute; visibility: hidden; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+
 /* What panels and cards are made of. */
 .ph-card, .ph-sheet, #ph-edit, #phone dialog, #phone #ph-continue {
-	border: 1px solid var(--line); border-radius: 3px; background: linear-gradient(#1c1c1ff2, #121214f7); box-shadow: 0 4px 18px #0007; box-sizing: border-box; color: var(--text);
+	border: 1px solid var(--line); border-radius: 3px; background: linear-gradient(#19191bf2, #151517f7); box-shadow: 0 4px 18px #0007; box-sizing: border-box; color: var(--text);
 }
 .ph-card { padding: 0.875rem 1rem; display: grid; gap: 0.625rem; overflow-wrap: anywhere; }
 #phone .ph-bad { color: var(--bad); }
@@ -112,8 +133,8 @@ body.phone > main { display: none; }
 #phone #ph-continue.on { border-color: #ffffffb0; box-shadow: 0 0 18px #ffffff66; }
 #ph-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 0.5rem; padding: 0.625rem max(1rem, env(safe-area-inset-right)) max(1.125rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left)); }
 #ph-foot button { display: flex; align-items: center; gap: 0.5625rem; min-height: 48px; padding: 0 0.375rem; border: 0; background: none; font-size: 1.125rem; text-shadow: inherit; cursor: pointer; }
-#phone kbd { flex: none; box-sizing: border-box; display: grid; place-items: center; min-width: 30px; height: 30px; padding: 0 4px; border-radius: 15px; background: radial-gradient(circle at 38% 30%, #4a4b50, #17181b 70%); box-shadow: inset 0 1px 0 #fff3, 0 2px 4px #0008; font: 700 0.9375rem/1 Inter, sans-serif; letter-spacing: 0; text-shadow: none; }
-#phone kbd.keys { border-radius: 6px; padding: 0 9px; font-weight: 400; font-size: 0.8125rem; height: 28px; background: linear-gradient(#47484d, #2c2d31); box-shadow: 0 0 0 1px #0009, inset 0 1px 0 #fff4, 0 2px 4px #0008; }
+#phone kbd { flex: none; box-sizing: border-box; display: grid; place-items: center; min-width: 30px; height: 30px; padding: 0 4px; border-radius: 15px; background: #26272a; box-shadow: 0 0 0 1px #0008, 0 2px 3px #0005; font: 700 0.9375rem/1 Inter, sans-serif; letter-spacing: 0; text-shadow: none; }
+#phone kbd.keys { border-radius: 6px; padding: 0 9px; font-weight: 400; font-size: 0.8125rem; height: 28px;  }
 #ph-foot kbd.xA { color: #8fd14f; }
 #ph-foot kbd.xX { color: #7fb4ff; }
 #ph-foot kbd.xY { color: #f5d13d; }
@@ -190,13 +211,13 @@ body.phone > main { display: none; }
    for a PS2 disc and light grey for a PS1 one. Sideways the same buttons are
    over the picture, which shows through. */
 #ph-stage {
-	--bt: radial-gradient(circle at 36% 26%, #55565c, #232428 60%, #151619); --bt-on: radial-gradient(circle at 50% 60%, #0d0e10, #1b1c20 70%, #2c2d32);
-	--edge: #000c; --word: #c6c8cf; --hi: #ffffff2b; --well: #0000004d;
+	--bt: linear-gradient(#303135, #2a2b2e); --bt-on: #141416;
+	--edge: #0008; --word: #c6c8cf; --hi: #0000; --well: #0000001c;
 	background: #000; overflow: hidden;
 }
-#ph-stage.ps1 { --bt: radial-gradient(circle at 36% 26%, #6b6b70, #3d3d42 60%, #2c2c30); --bt-on: radial-gradient(circle at 50% 60%, #1d1d20, #2b2b2f 70%, #414146); --edge: #0006; }
-#ph-stage.ps1.upright { --word: #34343a; --hi: #ffffff90; --well: #00000026; }
-#ph-stage.ps1:not(.upright) { --bt: radial-gradient(circle at 36% 26%, #f0efeb, #cfcec9 60%, #b4b3ae); }
+#ph-stage.ps1 { --bt: linear-gradient(#4b4b4f, #444448); --bt-on: #232326; }
+#ph-stage.ps1.upright { --word: #34343a; }
+#ph-stage.ps1:not(.upright) { --bt: #cfcec9; }
 #ph-stage, #ph-menu, #ph-edit { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 #ph-body { display: none; position: absolute; inset: 0; border-top: 1px solid var(--hi); background: radial-gradient(#0000 60%, #00000014 62%) 0 0 / 3px 3px, linear-gradient(#2a2b2f, #17181b 40%, #0e0f11); }
 .ps1 #ph-body { background: radial-gradient(#0000 60%, #00000014 62%) 0 0 / 3px 3px, linear-gradient(#d2d1cd, #bdbcb8 45%, #a3a29e); }
@@ -212,7 +233,7 @@ body.phone > main { display: none; }
 .pad .ctl { position: absolute; left: 0; top: 0; will-change: transform; pointer-events: none; opacity: var(--pad-opacity, 0.6); line-height: 1; color: #e2e3e8; }
 .pad .ctl.off { display: none; }
 #ph-stage:not(.upright) .pad:not(.editing) .ctl:is(.on, :has(.on)) { opacity: max(0.85, var(--pad-opacity, 0.6)); }
-.pad .key { position: absolute; inset: 1px; display: grid; place-items: center; box-sizing: border-box; border-radius: 9px; background: var(--bt); box-shadow: 0 0 0 2px var(--edge), 0 0 0 3px var(--hi), 0 4px 6px #0007, inset 0 1px 0 #ffffff30; }
+.pad .key { position: absolute; inset: 1px; display: grid; place-items: center; box-sizing: border-box; border-radius: 9px; background: var(--bt); box-shadow: 0 0 0 1px var(--edge), 0 2px 3px #0005; }
 .pad .round .key { border-radius: 50%; }
 .pad .key { color: #fff; }
 /* With no grey body behind them, a PS1 disc's buttons are grey themselves. */
@@ -223,29 +244,27 @@ body.phone > main { display: none; }
 .pad .face .key { inset: auto; transform: translate(-50%, -50%); border-radius: 50%; }
 .pad .face svg { width: 50%; height: 50%; stroke-width: 2.2; }
 /* The d-pad and the face buttons sit in a round hollow. */
-.pad .dpad::before, .pad .face::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--well); box-shadow: inset 0 4px 10px #0006, 0 1px 0 var(--hi); }
-.pad .arm { position: absolute; inset: 7%; width: 86%; height: 86%; overflow: visible; filter: drop-shadow(0 3px 3px #0007); }
-.pad .arm-key { fill: #2b2c31; stroke: var(--edge); stroke-width: 2; }
+.pad .dpad::before, .pad .face::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--well); box-shadow: inset 0 3px 8px #0003; }
+.pad .arm { position: absolute; inset: 7%; width: 86%; height: 86%; overflow: visible; filter: drop-shadow(0 2px 2px #0005); }
+.pad .arm-key { fill: #2d2e31; stroke: var(--edge); stroke-width: 2; }
 .ps1 .pad .arm-key { fill: #45454a; }
-.pad .arm-lip { stroke: #ffffff40; stroke-width: 1.5; }
+.pad .arm-lip { display: none; }
 .pad .arm-mark { fill: #c4c6cd; }
 .pad .small .key { inset: 52% 12% 8%; border-radius: 5px; }
 .pad .small[data-id="start"] .key { clip-path: polygon(8% 0, 92% 50%, 8% 100%); }
 .pad .word { position: absolute; left: 0; right: 0; top: 14%; text-align: center; text-transform: uppercase; font-size: 0.6875rem; letter-spacing: 0.04em; color: var(--word); }
 /* Over the picture its words have a dark behind them. */
 #ph-stage:not(.upright) .word { left: 50%; right: auto; translate: -50%; padding: 3px 4px; border-radius: 3px; background: #1c1c1e; color: #fff; }
-.pad .stick { border-radius: 50%; box-sizing: border-box; background: radial-gradient(circle, #0000 52%, var(--well) 54%); box-shadow: inset 0 5px 12px #0008, 0 1px 0 var(--hi); }
-.pad .nub { position: absolute; inset: 15%; border-radius: 50%; background: radial-gradient(circle at 50% 50%, #2c2d31 0 42%, #4b4c52 60%, #222327 74%); box-shadow: 0 6px 10px #000a, 0 0 0 1px var(--hi), inset 0 1px 0 #ffffff38; }
-/* Pressed: down in its hole, dark, with a light ring a thumb does not hide. */
-.pad .key.on { background: var(--bt-on); box-shadow: 0 0 0 2px var(--edge), 0 0 0 4px #ffffffb0, 0 0 14px 4px #ffffff66, inset 0 4px 8px #000c; color: #fff; }
-.pad .key.on > * { transform: translateY(1px) scale(0.92); }
-.pad .face .key.on { transform: translate(-50%, -47%) scale(0.96); }
+.pad .stick { border-radius: 50%; box-sizing: border-box; background: radial-gradient(circle, #0000 52%, var(--well) 54%); box-shadow: inset 0 3px 8px #0003; }
+.pad .nub { position: absolute; inset: 15%; border-radius: 50%; background: radial-gradient(#0000 48%, #35363a 49% 51%, #0000 52%) #2b2c2f; box-shadow: 0 0 0 1px var(--edge), 0 2px 3px #0005; }
+/* Pressed: dark, a point lower, its mark larger and stronger. */
+.pad .key.on { background: var(--bt-on); box-shadow: 0 0 0 1px var(--edge); color: #fff; }
+.pad .key.on > * { transform: translateY(1px) scale(1.12); }
+.pad .face .key.on { transform: translate(-50%, calc(-50% + 1px)); }
 .pad .face .key.on svg { stroke-width: 3; filter: brightness(1.35); }
-.pad .small .key.on { background: #fff; }
-.pad .arm.on { filter: drop-shadow(0 0 5px #fffc); }
-.pad .arm.on .arm-key { fill: #101114; stroke: #ffffffc0; }
+.pad .arm.on { filter: none; translate: 0 1px; }
+.pad .arm.on .arm-key { fill: var(--bt-on); }
 .pad .arm.on .arm-mark { fill: #fff; }
-.pad .stick.on .nub { box-shadow: 0 2px 5px #000a, 0 0 0 2px #ffffffa0, 0 0 14px #ffffff55; }
 .pad.editing .ctl { outline: 1.5px dashed #e8e8e8; outline-offset: 3px; }
 .ps1.upright .pad.editing .ctl { outline-color: #26262a; }
 .pad.editing .ctl.off { display: block; opacity: 0.25; }
@@ -255,7 +274,7 @@ body.phone > main { display: none; }
 	position: absolute; width: 48px; height: 48px; margin: -24px 0 0 -24px; padding: 0; border: 0; background: none; cursor: pointer;
 	display: grid; place-content: center; justify-items: center; gap: 6px; font-size: 0.8125rem; line-height: 1; color: var(--word); touch-action: none;
 }
-#ph-menu-open i { width: 26px; height: 6px; border-radius: 3px; background: #e23b34; box-shadow: 0 0 10px #ff4a40, 0 0 0 1px #0008; }
+#ph-menu-open i { width: 26px; height: 6px; border-radius: 3px; background: #e23b34; }
 #ph-stage:not(.upright) #ph-menu-open { opacity: 0.85; }
 #ph-stage:not(.upright) #ph-menu-open span { padding: 3px 5px; border-radius: 3px; background: #1c1c1e; color: #fff; }
 #ph-toast {

@@ -66,6 +66,10 @@ game&rsquo;s own bytes, your file names or your browser. Its first rows:</p>
 <!-- The phone's page (phone.js, phone.css), in place of the one above; a
 test version's page on every device. -->
 <div id="phone" hidden>
+<canvas id="ph-launcher" aria-hidden="true" hidden></canvas>
+<div id="ph-ring" hidden></div>
+<div id="ph-list" hidden></div>
+<div id="ph-safe"></div>
 <section id="ph-home">
 <header id="ph-top">
 <div><h1>Your games</h1><p id="ph-count"></p></div>
@@ -168,6 +172,15 @@ can turn that off.</p>
 <p id="ph-built"></p>
 <button id="ph-opts-close" type="button">Back<kbd class="keys" aria-hidden="true">Esc</kbd></button>
 </div>
+</section>
+<section id="ph-about" class="ph-over" hidden>
+<div class="ph-sheet"><h2>Help</h2><div></div><button id="ph-about-close" type="button">Back</button></div>
+</section>
+<section id="ph-extra" class="ph-over" hidden>
+<div class="ph-sheet"><h2>Game options</h2><div></div><button id="ph-extra-close" type="button">Back</button></div>
+</section>
+<section id="ph-app" class="ph-over" hidden>
+<div class="ph-sheet"><h2></h2><div></div><button id="ph-app-close" type="button">Back</button></div>
 </section>
 <section id="ph-remove" class="ph-over" role="alertdialog" aria-label="Remove this disc?" hidden>
 <div class="ph-sheet">

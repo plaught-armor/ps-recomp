@@ -104,7 +104,7 @@ for p in $programs; do
 done
 files="index.html page.css page.js worker.js readers.js wasi.js
 	play.html play.js play-worker.js store-worker.js store.js state.js band.js band-worker.js learn.js native.js sdl.js net.js keys.js layout.js present.js audio.js
-	own.js try.js disc-info.js phone.js phone.css pad.js disc-worker.js manifest.webmanifest icon-180.png icon-192.png icon-512.png icon-maskable.png
+	own.js try.js disc-info.js launcher.js phone.js phone.css pad.js disc-worker.js manifest.webmanifest icon-180.png icon-192.png icon-512.png icon-maskable.png
 	gs-gpu.js gs-gpu-page.js gs-gpu-worker.js gs-gpu-bench.js gs-gpu-core.wgsl gs-gpu-pixel.wgsl gs-gpu-raster.wgsl
 	gs-gpu-serial.wgsl gs-gpu-mem.wgsl gs-gpu-probe.wgsl gs-gpu-show.wgsl"
 for f in $files; do
@@ -158,6 +158,9 @@ if [ -n "$port$try" ]; then
 	rm "$out/page.js" "$out/worker.js" # the converter page's
 	files=$(printf '%s\n' $files | grep -vx -e page.js -e worker.js)
 fi
+# The launcher's own drawing for the phone's page (docs/launcher-module.md).
+OPT=${WEB_OPT:-speed} sh "$root/launcher/wasm/build.sh" "$out/launcher.wasm"
+files="$files launcher.wasm"
 wasms=
 for p in $programs; do wasms="$wasms $p.wasm"; done
 printf '%s\n' "$commit" > "$out/commit.txt"

@@ -27,6 +27,7 @@
 import { cueFiles, discInfo } from "./disc-info.js";
 import { CONTROL, EV } from "./layout.js";
 import { own, TRY } from "./own.js";
+import { DEVICE, line, loadLauncher, PAD_ROOM } from "./launcher.js";
 import { B, FACE, shape, TouchPad } from "./pad.js";
 import { PORT } from "./port.js";
 import { cardSaves, forget, storedFiles, storedNames, storeRoom } from "./readers.js";
@@ -64,6 +65,7 @@ function keep(key, value) {
 	}
 }
 const DISCS = own("ps-recomp-discs"); // name -> {size, played: ms, system, serial, saved: ms, dir}
+const PLAIN = own("ps-recomp-plain"); // of the tab: the launcher's module broke
 const SETTINGS = own("ps-recomp-phone");
 const INSERT = "+insert", CONTINUE = "+continue"; // not files' names
 const THUMBS = own("disc-pictures"); // Cache Storage; web/sw.js removes only its builds'
@@ -148,6 +150,12 @@ export class Phone {
 	// touch: the main pointer is a finger, so the touch pad is shown.
 	constructor(touch) {
 		this.touch = touch;
+		// The launcher's own drawing (web/launcher.js), null for this page's
+		// HTML: it waits, unseen, until one of them is known.
+		this.face = null;
+		$("home").parentNode.classList.add("wait");
+		this.facing = new URLSearchParams(location.search).get("launcher") === "0" || sessionStorage.getItem(PLAIN) ? Promise.resolve(null) :
+			loadLauncher({ touch, used: (d) => this.used(d), command: (c) => this.asked(c), stepped: (open) => this.stepped(open), failed: (e) => this.plain(e) });
 		this.settings = load(SETTINGS, { full: ANDROID, turn: "auto", loud: false, noHint: false });
 		this.host = null; // attach's
 		this.state = "home"; // home, busy, play or ended
@@ -195,11 +203,110 @@ export class Phone {
 		document.getElementById("phone").append(document.getElementById("send-dialog"));
 		$("log").append(document.getElementById("log"));
 		$("built").append(...document.getElementById("commit").childNodes);
-		this.home();
+		this.facing.then((face) => {
+			this.face = face;
+			this.known();
+			this.home();
+		});
+	}
+
+	// The page is drawn by the launcher's module, or by its own HTML.
+	known() {
+		const root = $("home").parentNode;
+		root.classList.remove("wait");
+		root.classList.add(this.face ? "face" : "html");
+		if (!this.face) return;
+		// Help and the options of the build are panels of their own there.
+		$("about").querySelector(".ph-sheet > div").append(...$("help").querySelectorAll("p"), $("built"));
+		$("extra").querySelector(".ph-sheet > div").append($("more"));
+		$("extra").querySelector("h2").textContent = PORT ? "Game options" : "New graphics";
+		$("app").querySelector(".ph-sheet > div").append($("hint-text"), $("install"));
+		$("app").querySelector("h2").textContent = $("hint-title").textContent;
+		for (const id of ["about", "extra", "app"]) $(`${id}-close`).addEventListener("click", () => this.shut());
+		this.face.m.device(DEVICE[this.device] ?? 0);
+		this.pad.drawn(this.face);
+		// What the page shows and hides, the module's picture follows.
+		const see = new MutationObserver(() => this.sync());
+		for (const e of root.children) if (e.tagName === "SECTION") see.observe(e, { attributes: true, attributeFilter: ["hidden"] });
+		this.sync();
+	}
+
+	sync() {
+		const p = this.front(), f = this.face, over = this.state === "play" || this.state === "ended";
+		if (!p) f.close();
+		else if (f.sheet !== p.firstElementChild) f.panel(p.firstElementChild, over);
+		if (this.state !== "busy") f.room(null);
+		f.show(p !== null || !over);
+	}
+
+	// The module broke: the page starts again with its own library, until its
+	// tab is closed. The game's place was kept when it was paused.
+	plain(e) {
+		console.error("launcher.wasm:", e);
+		sessionStorage.setItem(PLAIN, "1");
+		location.reload();
+	}
+
+	// After each press in the module; open: it shows a panel, which the
+	// browser's Back closes too.
+	stepped(open) {
+		if (this.state === "home" && open && !history.state?.panel) history.pushState({ panel: 1 }, "");
+	}
+
+	// What the module asks for, of the game chosen in it.
+	asked(command) {
+		if (this.state === "home") this.sel = this.face.key() ?? INSERT;
+		if (command === "launch") this.play();
+		else if (command === "restart") this.play(true);
+		else if (command === "add") this.insert();
+		else if (command === "remove") this.remove();
+		else if (command === "continue") $("continue").click();
+		else if (command === "saves") this.savesLines();
+		else if (command === "closed") this.back();
+	}
+
+	// Back, in a panel of the page's own.
+	back() {
+		if (this.front() === $("menu")) $("resume").click();
+		else this.shut();
+	}
+
+	// The library as the module takes it: a free game's cover is the page's.
+	shelf() {
+		const f = this.face, last = $("continue");
+		f.library(this.items.slice(0, -1).map(({ name, stored }) => {
+			const free = freeGame(name), info = this.about(name), state = this.states.get(name);
+			return {
+				key: name, title: title(name), system: this.systemOf(name) ?? "", serial: free?.serial ?? info.serial ?? "",
+				note: state ? `kept ${when(state.time)}` : this.stale.includes(name) ? "load your save in the game" : free ? "free" : "",
+				flags: (stored ? 2 + 8 : 0) | (state ? 4 : 0),
+			};
+		}));
+		this.items.slice(0, -1).forEach(({ name }, i) => freeGame(name)?.cover && f.cover(i, `free/${encodeURIComponent(freeGame(name).cover)}`));
+		if (PORT) f.send("heading", PORT.name);
+		f.send("version", $("version").hidden ? "" : $("version").textContent);
+		const rows = [["Help", "", () => this.open("about", $("about-close"))]];
+		if ($("more").childElementCount) rows.unshift([PORT ? "Game options" : "New graphics", "", () => this.open("extra", $("extra-close"))]);
+		if (!$("hint").hidden) rows.push([$("hint-title").textContent, "", () => this.open("app", $("app-close"))]);
+		f.options(rows);
+		const kept = !last.hidden && this.states.has(last.dataset.name);
+		f.resume(kept ? [title(last.dataset.name), last.querySelector("small").textContent] : null, last.querySelector("canvas"));
+		if (kept && !this.greeted) f.m.choose(-1, 0);
+		this.greeted = true;
+		// Two lines at most, so shorter than the HTML's; Help says the rest.
+		if (this.discs === 0) f.send("notice", PORT ? `It needs your own disc: ${PORT.disc}. ${this.touch ? "Tap" : "Click"} Insert a disc.` : TRY?.free.length ? `${TRY.free[0].name} is free: press Play. Or insert a disc of your own.` : "Insert a disc of your own: an .iso or .bin file, or a .cue with its .bin files.", 0);
+	}
+
+	savesLines() {
+		const { name, stored } = this.game(), state = stored ? this.states.get(name) : undefined, { dir } = this.about(name);
+		const lines = (n) => [line("Place in the game", state ? when(state.time) : "none yet"), ...n.map((k, i) => line(`Memory card ${i + 1}`, k === 0 ? "No saves yet" : k === 1 ? "1 save" : `${k} saves`))];
+		this.face.send("saves", lines([0, 0]));
+		if (dir) cardSaves(dir).then((n) => this.face.send("saves", lines(n)));
 	}
 
 	refused(why) {
 		const priv = "Open this page in the phone's own browser, up to date and not in a private tab.";
+		$("home").parentNode.classList.remove("wait");
 		$("refused").textContent = `This browser cannot run the player here. ${priv} (${why}.)`;
 		$("refused").hidden = false;
 		$("discs").hidden = true;
@@ -386,7 +493,7 @@ export class Phone {
 			go.querySelector("b").textContent = state ? "Continue" : "Play again";
 			go.querySelector("i").textContent = title(last);
 			go.querySelector("small").textContent = state ? when(state.time) : "";
-			this.picture(go.querySelector("canvas"), last);
+			await this.picture(go.querySelector("canvas"), last);
 		}
 		this.first();
 		// The free games not stored yet are on offer beside the stored discs.
@@ -396,6 +503,7 @@ export class Phone {
 		$("discs").replaceChildren(...this.items.slice(0, -1).map((i) => this.tile(i, info[i.name])), $("insert"));
 		this.fit();
 		this.select(this.items.some((i) => i.key === this.sel) ? this.sel : this.items[0].key);
+		if (this.face) this.shelf();
 		// Whose disc each is, once for a disc: a case has its console's shape.
 		for (const { name, stored } of this.items) {
 			if (!stored || info[name]?.system !== undefined) continue;
@@ -406,6 +514,7 @@ export class Phone {
 			$("discs").children[at].replaceWith(this.tile(this.items[at], this.about(name)));
 			this.count();
 			if (this.sel === name) this.select(name);
+			if (this.face) this.shelf();
 		}
 	}
 
@@ -574,7 +683,7 @@ export class Phone {
 
 	// The panel in front, or null.
 	front() {
-		return ["problem", "chosen", "remove", "opts", "saves", "menu"].map($).find((e) => !e.hidden) ?? null;
+		return ["problem", "chosen", "about", "extra", "app", "remove", "opts", "saves", "menu"].map($).find((e) => !e.hidden) ?? null;
 	}
 
 	open(id, first) {
@@ -582,7 +691,8 @@ export class Phone {
 		$(id).scrollTop = 0;
 		// Back closes it, as in an app.
 		if (this.state === "home" && !history.state?.panel) history.pushState({ panel: 1 }, "");
-		first.focus({ preventScroll: true });
+		if (this.face) this.face.first = first;
+		else first.focus({ preventScroll: true });
 	}
 
 	// Closes the panel in front, if it is one that can be left.
@@ -590,7 +700,9 @@ export class Phone {
 		const e = this.front();
 		if (e === $("chosen")) this.unpick();
 		else if (e && e !== $("menu")) e.hidden = true;
-		if (this.state === "home") this.current()?.focus({ preventScroll: true });
+		if (this.face) {
+			if (!e && this.face.m.get(6)) this.face.act("circle");
+		} else if (this.state === "home") this.current()?.focus({ preventScroll: true });
 	}
 
 	// The selected one's own control.
@@ -626,22 +738,26 @@ export class Phone {
 			this.open("remove", $("keep"));
 		});
 		$("keep").addEventListener("click", () => this.shut());
-		$("drop-yes").addEventListener("click", async () => {
-			const { name } = this.game();
+		$("drop-yes").addEventListener("click", () => {
 			$("remove").hidden = true;
-			try {
-				await forget(name);
-				await this.host.loadStates([name]);
-				const all = load(DISCS, {});
-				const { saved, dir } = all[name] ?? {}; // its memory cards stay
-				all[name] = dir ? { saved, dir } : undefined;
-				keep(DISCS, all);
-				await caches.open(THUMBS).then((c) => c.delete(this.thumb(name))).catch(() => {});
-			} catch (e) {
-				this.problem("The disc was not removed", plain(`${e.name}: ${e.message}`));
-			}
-			this.home();
+			this.remove();
 		});
+	}
+
+	async remove() {
+		const { name } = this.game();
+		try {
+			await forget(name);
+			await this.host.loadStates([name]);
+			const all = load(DISCS, {});
+			const { saved, dir } = all[name] ?? {}; // its memory cards stay
+			all[name] = dir ? { saved, dir } : undefined;
+			keep(DISCS, all);
+			await caches.open(THUMBS).then((c) => c.delete(this.thumb(name))).catch(() => {});
+		} catch (e) {
+			this.problem("The disc was not removed", plain(`${e.name}: ${e.message}`));
+		}
+		this.home();
 	}
 
 	// ---- the keys and a controller ----
@@ -652,6 +768,12 @@ export class Phone {
 		if (this.state !== "home" && this.state !== "busy" && !this.front()) return; // the game's
 		const at = document.activeElement, what = KEYS[e.code];
 		if (!what) return;
+		if (this.face) {
+			// Of the list, not seen, the browser presses the button.
+			if ((e.code === "Enter" || e.code === "Space") && this.face.list.contains(at)) return;
+			e.preventDefault();
+			return this.act({ triangle: "options", square: "saves" }[what] ?? what);
+		}
 		// A control's own keys stay its own.
 		if (/^(up|down|left|right)$/.test(what) && at?.matches("select, input[type=range]")) return;
 		if ((e.code === "Enter" || e.code === "Space") && at?.matches("button, summary, select, input")) return;
@@ -666,7 +788,7 @@ export class Phone {
 		const down = new Set();
 		for (const { id, buttons, axes } of pads) {
 			for (const [b, what] of PAD_ACTS) if (buttons[b]?.pressed) down.add(what);
-			if (buttons.some((b) => b.pressed)) this.used({ 4: "touch", 7: "touch", 5: "nintendo" }[this.host.padType(id)] ?? "xbox");
+			if (buttons.some((b) => b.pressed)) this.used({ 4: "sony", 7: "sony", 5: "nintendo" }[this.host.padType(id)] ?? "xbox");
 			const [x = 0, y = 0] = axes;
 			if (Math.max(Math.abs(x), Math.abs(y)) > 0.6) down.add(Math.abs(x) > Math.abs(y) ? (x > 0 ? "right" : "left") : y > 0 ? "down" : "up");
 		}
@@ -685,6 +807,9 @@ export class Phone {
 	used(device) {
 		if (device === this.device) return;
 		this.device = device;
+		this.face?.m.device(DEVICE[device]);
+		this.face?.kick();
+		if (device === "sony") device = "touch"; // the same shapes
 		for (const [id, k] of [["go", 0], ["opts-open", 1], ["saves-open", 2]]) {
 			const cap = $(id).querySelector("kbd");
 			cap.className = device;
@@ -700,6 +825,10 @@ export class Phone {
 
 	// what: a direction, or the button a console's own screens use for it.
 	act(what) {
+		if (this.face) {
+			if (this.state === "busy" && what === "circle") return this.busy?.stop?.();
+			return this.face.act(what);
+		}
 		const panel = this.front();
 		if (panel) return this.actIn(panel, what);
 		if (this.state === "busy") return what === "circle" && !$("busy-stop").hidden ? $("busy-stop").click() : undefined;
@@ -946,6 +1075,7 @@ export class Phone {
 	console(system) {
 		this.system = system ?? null;
 		$("stage").classList.toggle("ps1", system === "ps1");
+		this.pad.setSkin(system === "ps1");
 	}
 
 	// The run wrote one of its disc's memory cards, in dir of /data.
@@ -970,6 +1100,7 @@ export class Phone {
 	working({ title: head, step, part, text = "", note = "", stop, stopText = "", direct, moves = false }) {
 		if (this.state !== "busy") this.show("busy");
 		this.busy = { stop, direct };
+		this.face?.room({ step, title: head, text, note, part, still: !moves, buttons: [stop && [stopText, stop], direct && ["Play without storing it", direct]].filter(Boolean) });
 		$("room").classList.toggle("moves", moves);
 		$("busy-title").textContent = head;
 		$("busy-step").textContent = step;
@@ -1052,7 +1183,16 @@ export class Phone {
 		$("stage").classList.toggle("upright", L.portrait && pad);
 		$("body").style.top = `${p.y + p.h}px`;
 		Object.assign($("menu-open").style, { left: `${L.menu.x}px`, top: `${L.menu.y}px` });
+		$("opacity").max = this.face && !L.portrait ? "0.6" : "1"; // as they are drawn
 		$("opacity").value = String(this.pad.settings.opacity[this.pad.orient()]);
+		if (!this.face) return;
+		// The Menu light and the pad's body are the launcher's too.
+		const skin = (this.system === "ps1" ? 1 : 0) + (L.portrait && pad ? 0 : 2), key = `${skin} ${L.h} ${p.h}`;
+		if (key === this.painted) return;
+		this.painted = key;
+		$("menu-open").replaceChildren(this.face.pad(19, 48 * PAD_ROOM, 48 * PAD_ROOM, skin, false));
+		$("menu-open").setAttribute("aria-label", "Menu");
+		if (skin < 2) $("body").replaceChildren(this.face.pad(20, 4, L.h - p.y - p.h, skin, false));
 	}
 
 	toast(text, ms = 0) {

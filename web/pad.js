@@ -21,6 +21,7 @@
 // The page around it (web/phone.css) gives it the look of the disc's console.
 
 // Buttons of the standard mapping (play.js SDL_BUTTON_OF_STANDARD).
+import { PAD_ROOM } from "./launcher.js";
 import { own } from "./own.js";
 
 export const B = {
@@ -303,6 +304,67 @@ export class TouchPad {
 		addEventListener("orientationchange", () => this.place());
 	}
 
+	// The controls' pictures are the launcher's (web/launcher.js).
+	drawn(face) {
+		this.face = face;
+		this.layer.classList.add("drawn");
+		for (const [id, node] of this.nodes) node.art = this.art(id, node);
+		if (this.layout) this.place();
+	}
+
+	// ps1: the light grey controller.
+	setSkin(ps1) {
+		this.ps1 = ps1;
+		if (this.layout) this.place();
+	}
+
+	// What is drawn of a control: [the picture's kind, its middle and size as
+	// parts of the control's width and height, its element, its button].
+	art(id, { box, parts }) {
+		const c = CONTROLS.find((c) => c.id === id), all = [];
+		const add = (kind, x, y, w, h, button = -1, name, into = box) => {
+			const e = el("div", "art");
+			if (name) named(e, name);
+			if (into === box) box.append(e);
+			else into.replaceChildren(e);
+			if (button >= 0) parts.push([button, e]);
+			all.push({ kind, x, y, w, h, e, held: button >= 0 });
+		};
+		if (c.kind === "face") {
+			add(16, 0, 0, 1, 1);
+			for (const f of FACE) add({ cro: 0, cir: 1, squ: 2, tri: 3 }[f.cls], f.x * FACE_AT / 2, f.y * FACE_AT / 2, FACE_R, FACE_R, f.button, f.name);
+		} else if (c.kind === "dpad") {
+			add(16, 0, 0, 1, 1);
+			// Each key from the rim nearly to the middle, on a pad 144 across.
+			const at = 38.5 / 144, long = 65 / 144, wide = 40 / 144;
+			add(4, 0, -at, wide, long, B.UP, "Up");
+			add(5, at, 0, long, wide, B.RIGHT, "Right");
+			add(6, 0, at, wide, long, B.DOWN, "Down");
+			add(7, -at, 0, long, wide, B.LEFT, "Left");
+		} else if (c.kind === "stick") {
+			add(17, 0, 0, 1, 1);
+			const nub = parts[0][1];
+			add(18, 0, 0, 0.7, 0.7, -1, undefined, nub);
+		} else {
+			add({ l1: 8, r1: 9, l2: 10, r2: 11, l3: 12, r3: 13, select: 14, start: 15 }[id], 0, 0, 1, 1, c.button, c.name);
+		}
+		return all;
+	}
+
+	// Paints a control's pictures for its size now. While fingers size it, the
+	// last ones are stretched.
+	paint(c) {
+		const skin = (this.ps1 ? 1 : 0) + (this.layout.portrait ? 0 : 2), sizing = this.editing && this.drags?.size > 0;
+		for (const a of this.nodes.get(c.id).art) {
+			const w = a.w * 2 * c.hw * PAD_ROOM, h = a.h * 2 * c.hh * PAD_ROOM;
+			Object.assign(a.e.style, { width: `${w}px`, height: `${h}px`, left: `calc(50% + ${a.x * 2 * c.hw - w / 2}px)`, top: `calc(50% + ${a.y * 2 * c.hh - h / 2}px)` });
+			const key = `${skin} ${w} ${h} ${devicePixelRatio}`;
+			if (key === a.key || (sizing && a.key)) continue;
+			a.key = key;
+			a.e.replaceChildren(...[false, true].slice(0, a.held ? 2 : 1).map((held) => this.face.pad(a.kind, w, h, skin, held)));
+		}
+	}
+
 	save() {
 		try {
 			localStorage.setItem(KEY, JSON.stringify(this.settings));
@@ -390,10 +452,13 @@ export class TouchPad {
 			box.style.height = `${2 * c.hh}px`;
 			box.style.fontSize = `${Math.round((c.small ? 13 : c.kind === "face" ? 20 : 15) * Math.sqrt(c.u))}px`;
 			box.classList.toggle("off", c.off);
+			if (this.face) this.paint(c);
 			box.classList.toggle("picked", this.editing && this.picked === c.id);
 			this.move(c, c.x, c.y);
 		}
-		this.layer.style.setProperty("--pad-opacity", String(this.settings.opacity[this.orient()]));
+		// The launcher's pictures for over a game's are seen through already.
+		const seen = this.settings.opacity[this.orient()];
+		this.layer.style.setProperty("--pad-opacity", String(this.face && !this.layout.portrait ? Math.min(1, seen / DEFAULTS.opacity.landscape) : seen));
 		this.layer.classList.toggle("editing", this.editing);
 		this.picture(this.layout.picture, this.layout.portrait);
 	}
