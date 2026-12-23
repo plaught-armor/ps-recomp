@@ -47,3 +47,12 @@ A conversion on all cores took as long with the room as without. On one core: 12
 - The Android branch's check (Action/Command .Check, PERF_CHOICE, a button beside the removed "add" one) fits as a row in Options; PhoneCheck.java's AlertDialog should go through Look.show; main.odin's perf_init.
 - Controller buttons in the list are now X (square) Saves, Y (triangle) Options.
 - PlayActivity.MENU is COMMAND_USER + 16, as the Android branch has + 3. Both add a case to onUnhandledMessage.
+
+## After the merge (claude/launcher-look 26598e1)
+
+- claude/android-app 5608fac merged. "Check this phone" is a row in Options; its questions and its result are in the look.
+- Loading room: the bar is the instructions compiled, of all found. On the 24,523-function test disc: 2.5 s to find them (empty), 6.8 s compiling (even), 1.7 s storing (full).
+- Orphans: the compat child ended in time, but this machine's first process reaps orphans up to 2 s late and the test counted that as running. A game's conversion, though, really did run on to its end after the run was killed (seen: 8 s more); it now dies with the run, with a test.
+- Tests: play, core, launcher, host_frames, psx_pads, ee_spin*, native, learn, convert_left, ps2_kernel, gs_* and 28 others pass. ps2_iop fails one check when run as root, as before the merge. gsc: 618 streams, 0 wrong. gs_hw: the six parts one after another, 29 to 134 s each, all pass (all at once is too much for this machine).
+- APK 1388: signed with the same key, VIBRATE only, 16 KiB segments, no symbol missing from API 29. The same source built for arm64 Linux converts and plays the four bundled discs under qemu, 16 pictures equal to software on x64; the compute GS on lavapipe draws the same 16.
+- Not run: the APK itself, on any phone or emulator; its own child binary (it needs Android's linker); how a run ends its child on Android; the wasm tests; tests/ps2autotests.

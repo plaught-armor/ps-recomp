@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 22:54 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 22:59 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -22,10 +22,9 @@ While the cloud session is still working, do not commit to these branches:
 start your own from them. If you change something here, say so in your commit
 message, so the next one to read it knows why.
 
-The owner may carry on from their own computer from here. Three parts were still
-being worked on in the cloud session at the time above: `launcher-look` with
-`android-app` merged in, faster VU1 code for arm64 on `android-app`, and the web
-page that hosts the launcher. Leave those until their rows below say done.
+The owner may carry on from their own computer from here. Two parts were still
+being worked on in the cloud session at the time above: faster VU1 code for
+arm64 on `android-app`, and the web page that hosts the launcher. Leave those until their rows below say done.
 
 ## Decisions, and the reasons
 
@@ -58,7 +57,7 @@ page that hosts the launcher. Leave those until their rows below say done.
 | `claude/phone-portweb` | A port (its hooks, patch and options) as a web page | Done |
 | bof4-recomp `claude/browser` | Breath of Fire IV as such a page | Done, but the real game was **not seen running**: no disc there |
 | `claude/phone-speedpage` | A page that times the WebGPU GS on a device and checks its pictures, on scenes recorded from the free discs. Version 1 timed other things | Version 2 done at c1951d7. Result below. It contains `phone-gsgpu` |
-| `claude/launcher-look` | The console look: the launcher as a platform-free package drawn as low-poly 3D (menu, loading room, panels), the same bytes native and as `launcher.wasm`; touch controls in the common emulator layout with a MENU button | Done at 96fcf09, see `handoff/launcher.md`. On top of phone-join and card206. Never run on a phone. `play`'s `orphan` test fails now and then. Being merged with `android-app` into one test app |
+| `claude/launcher-look` | The console look: the launcher as a platform-free package drawn as low-poly 3D (menu, loading room, panels), the same bytes native and as `launcher.wasm`; touch controls in the common emulator layout with a MENU button | Done at 26598e1 with `android-app` 5608fac merged in, see `handoff/launcher.md`. On top of phone-join and card206. Test APK 1388 given to the owner; never run on a phone. 149 hidden scenes exact on software Vulkan. The loading room shows how far a conversion is, and a conversion now ends with the run it is for |
 
 Inside `claude/phone-join`, each a merge commit of its own: the owner's card217
 commit f68640f with `phone-saves`, then `phone-touch`, `phone-gsstream`,
