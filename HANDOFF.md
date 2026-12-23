@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 20:29 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 20:31 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -79,7 +79,10 @@ a real game: keep all of it. Source, PS2 and PS1: `tests/homebrew` on
 `claude/phone-join` (its README says how to build). The owner also has a zip of
 the playable discs, source and pictures. It is under BSD Zero Clause, free for
 anyone. A bigger game the owner wants to keep closed should start outside this
-public repository. Nothing is decided yet about what the game becomes.
+public repository. Parked: the
+owner said not to work on it yet. Where it should go in the end, in the owner's
+words: a world people can run around in, kind of like Animal Crossing, with
+variants of the caped character.
 
 ## What was measured
 
