@@ -41,6 +41,9 @@ VIF0_STAT :: 0x3800
 VIF0_ERR :: 0x3820
 VIF0_CODE :: 0x3880 // the VIFcode most recently processed, read-only
 VIF_FBRST :: 0x10 // from STAT
+VIF_MARK :: 0x30 // the last MARK code's number
+VIF_STAT_VPS_DATA :: 1 // a command waits for its data
+VIF_STAT_MRK :: 0x40 // a MARK code ran since the EE last wrote MARK
 VIF_STAT_VIS :: 0x400 // stalled by an i-bit
 VIF_STAT_INT :: 0x800 // an i-bit's interrupt
 VIF_STAT_STALL :: 0x3f00 // VSS, VFS, VIS, INT, ER0, ER1: what STC clears
@@ -260,6 +263,7 @@ vif_cmd :: #force_inline proc(v: ^Vif, code: u32, arg: []u32) -> bool #no_bounds
 	case 0x00: // NOP
 	case 0x01: // STCYCL
 		v.cl, v.wl = imm & 0xff, imm >> 8
+		if v.wl == 0 {v.wl = 256} // ps2autotests dma/vif/unpack
 	case 0x02: // OFFSET
 		v.ofst = imm & 0x3ff
 		v.dbf = false
@@ -269,6 +273,8 @@ vif_cmd :: #force_inline proc(v: ^Vif, code: u32, arg: []u32) -> bool #no_bounds
 	case 0x05: v.mode = imm & 3
 	case 0x06: gif.gif_mskpath3(imm & 0x8000 != 0) // MSKPATH3
 	case 0x07: // MARK
+		mem.hw_reg(VIF0_STAT + VIF_MARK + 0x400 * u32(v.id))^ = imm
+		mem.hw_reg(VIF0_STAT + 0x400 * u32(v.id))^ |= VIF_STAT_MRK
 	case 0x10, 0x11, 0x13: // FLUSHE/FLUSH/FLUSHA: the VU runs synchronously
 	case 0x14, 0x15: vif_mscal(v, imm * 8)
 	case 0x17: vif_mscal(v, v.vu.tpc)
@@ -300,11 +306,60 @@ vif_cmd :: #force_inline proc(v: ^Vif, code: u32, arg: []u32) -> bool #no_bounds
 	return true
 }
 
+// The code of a command the VIF holds until the rest of its data comes.
+@(private)
+vif_waits :: proc(v: ^Vif) -> (code: u32, ok: bool) {
+	if v.stalled || v.gif_wait {return}
+	if v.direct_left != 0 {return v.direct_code, true}
+	if len(v.hold) < 4 {return}
+	return (^u32)(raw_data(v.hold))^, true
+}
+
+// The registers that show what the codes set, read by the EE at the VIF's
+// block (0x3800, VIF1's 0x3c00) + o: false for any other, which hwregs
+// holds. An UNPACK or MPG runs once all its data is here, so NUM is the
+// whole count while it waits for that, and 0 otherwise.
+vif_reg_read :: proc(id: int, o: u32) -> (val: u32, ok: bool) {
+	v := &vifs[id]
+	switch o &~ 0xf {
+	case 0x00:
+		stat := mem.hw_reg(VIF0_STAT + 0x400 * u32(id))^
+		if _, waits := vif_waits(v); waits {stat |= VIF_STAT_VPS_DATA}
+		return stat, true
+	case 0x40: return (v.wl & 0xff) << 8 | v.cl, true
+	case 0x50: return v.mode, true
+	case 0x60:
+		code, waits := vif_waits(v)
+		cmd := code >> 24 & 0x7f
+		if !waits || cmd != 0x4a && cmd < 0x60 {return 0, true}
+		num := code >> 16 & 0xff
+		return num == 0 && id == 1 ? 256 : num, true // VIF0's has 8 bits
+	case 0x80:
+		if code, waits := vif_waits(v); waits {return code, true}
+	case 0x70: return v.mask, true
+	case 0x90: return v.itops, true
+	case 0xa0: if id == 1 {return v.base, true}
+	case 0xb0: if id == 1 {return v.ofst, true}
+	case 0xc0: if id == 1 {return v.tops, true}
+	case 0xd0: return v.itop, true
+	case 0xe0: if id == 1 {return v.top, true}
+	case 0x100 ..= 0x130: return v.row[o >> 4 & 3], true
+	case 0x140 ..= 0x170: return v.col[o >> 4 & 3], true
+	}
+	return 0, false
+}
+
 // The i-bit: retail interrupts once the code is done, data and all, and
-// stalls before the next code.
+// stalls before the next code. MARK's interrupts and does not stall
+// (ps2autotests dma/vif/intstall).
 @(private)
 vif_ibit :: #force_inline proc(v: ^Vif, code: u32) {
 	if code & 0x80000000 != 0 && mem.hw_reg(VIF0_ERR + 0x400 * u32(v.id))^ & VIF_ERR_MII == 0 {
+		if code >> 24 & 0x7f == 0x07 {
+			mem.hw_reg(VIF0_STAT + 0x400 * u32(v.id))^ |= VIF_STAT_INT
+			mem.intc_raise(mem.INTC_VIF0 + u32(v.id))
+			return
+		}
 		mem.hw_reg(VIF0_STAT + 0x400 * u32(v.id))^ |= VIF_STAT_VIS | VIF_STAT_INT
 		v.stalled = true
 		mem.intc_raise(mem.INTC_VIF0 + u32(v.id))
@@ -323,7 +378,7 @@ vif_fbrst :: proc(id: int, w: u32) {
 		clear(&v.hold)
 		v.stalled, v.gif_wait, v.direct_left = false, false, 0
 		if id == 1 {gif.gif_vif1_reset()}
-		mem.hw_reg(VIF0_STAT + 0x400 * u32(id))^ &~= VIF_STAT_STALL
+		mem.hw_reg(VIF0_STAT + 0x400 * u32(id))^ &~= VIF_STAT_STALL | VIF_STAT_MRK
 		if vif_dma_hook != nil {vif_dma_hook(id, true)}
 		return
 	}
@@ -484,6 +539,7 @@ vif_unpack :: proc(v: ^Vif, cmd, imm, num: u32, src: []u32) #no_bounds_check {
 				case 2:
 					x += v.row[c]
 					v.row[c] = x
+				case 3: v.row[c] = x // ps2autotests dma/vif/stmod
 				}
 				dst[c] = x
 			case 1: dst[c] = v.row[c]

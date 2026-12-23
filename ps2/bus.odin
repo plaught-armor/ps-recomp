@@ -37,6 +37,10 @@ hw_read :: proc(addr: u32, size: int) -> u64 {
 		case 0x3020: // GIF_STAT
 			v := u64(gif.gif_stat(u32(cpu.reg(&cpu.state.r, 31).d[0]))) >> ((u64(o) & 3) * 8)
 			return size == 8 ? v : v & ((u64(1) << (u64(size) * 8)) - 1)
+		case 0x3800, 0x3840 ..= 0x397c, 0x3c00, 0x3c40 ..= 0x3d7c: // VIF0, VIF1
+			if r, ok := vu.vif_reg_read(int(o >> 10) & 1, o & 0x3ff); ok {
+				return o & 0xc != 0 ? 0 : u64(r) >> ((u64(o) & 3) * 8)
+			}
 		case 0xf000: return u64(mem.intc_stat)
 		case 0xf010: return u64(mem.intc_mask)
 		case 0xf200 ..= 0xf260: return u64(iop.sif_reg_read(o))
@@ -90,6 +94,8 @@ hw_write :: proc(addr: u32, v: u64, size: int) {
 		case 0x3810, 0x3c10: // VIF0/VIF1 FBRST
 			vu.vif_fbrst(int(o >> 10) & 1, w)
 			return
+		case 0x3830, 0x3c30: // VIF0/VIF1 MARK
+			mem.hw_reg(o &~ 0x3c)^ &~= vu.VIF_STAT_MRK
 		case 0xf180: // SIO TX: kernel debug output
 			fmt.eprintf("%c", u8(w))
 			return
@@ -113,6 +119,12 @@ hw_write :: proc(addr: u32, v: u64, size: int) {
 		case 2: (^u16)(&mem.hwregs[o])^ = u16(v)
 		case 4: (^u32)(&mem.hwregs[o])^ = w
 		case 8: (^u64)(&mem.hwregs[o])^ = v
+		}
+		switch o &~ 3 {
+		case 0xd010, 0xd410: // fromSPR and toSPR MADR: main memory only, no SPR bit
+			mem.hw_reg(o &~ 3)^ &= 0x7ffffff0
+		case 0xd080, 0xd480: // their SADR: a quadword of the scratchpad
+			mem.hw_reg(o &~ 3)^ &= mem.SPR_SIZE - 16
 		}
 		if o &~ 3 == 0x3010 {gif.gif_mask_changed()} // GIF_MODE.M3R
 		if chcr >= 0 {
