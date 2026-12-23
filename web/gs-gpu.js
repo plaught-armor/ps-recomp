@@ -6,11 +6,12 @@
 // - Primitives gather in a batch, across state changes, while none reads or
 //   writes a word another of the batch writes other than at its own pixel
 //   (Batch, `hazards` below). A batch is one compute dispatch.
-// - The CPU bins a batch to 8x8 tiles, each a workgroup that loads its
-//   pixels, runs its primitives in order and stores the pixels once
+// - The CPU sorts a batch into bins of 32x32 pixels, the GPU those into cells
+//   of 4x4 (gs-gpu-bin.wgsl). An 8x8 tile is a workgroup, which loads its
+//   pixels, runs their cells' primitives in order and stores the pixels once
 //   (gs-gpu-raster.wgsl). A pixel's colour is worked out only when it is the
 //   last there, or the next primitive needs it.
-// - The CPU looks at a triangle's box and tiles alone; its edges, area and
+// - The CPU looks at a triangle's box alone; its edges, area and
 //   depth are made on the GPU ahead of the frame (gs-gpu-setup.wgsl).
 // - What samples or overlaps its own words is cut into steps of pixels that
 //   do not wait for each other (ordered).
@@ -21,7 +22,7 @@
 //   draws, with the same result.
 // - Everything goes to the GPU in one submit a frame, or before a readback.
 //
-// Core WebGPU at its default limits: 7 bindings, 6 storage buffers.
+// Core WebGPU at its default limits: 8 bindings, 7 storage buffers.
 
 export const OP = { PAD: 0, STATE: 1, CLUT: 2, DRAW: 3, UPLOAD: 4, READBACK: 5, SCANOUT: 6, FRAME: 7, COPY: 8 };
 export const VRAM_WORDS = 1 << 20;
@@ -30,7 +31,7 @@ export const SCREEN_H = 512;
 const PAGES = 512;
 const STATE_WORDS = 64;
 
-const SHADERS = ["core", "pixel", "raster", "setup", "serial", "ordered", "mem", "probe", "show"];
+const SHADERS = ["core", "pixel", "raster", "setup", "bin", "serial", "ordered", "mem", "probe", "show"];
 
 // The state's fields a pipeline may have compiled in: word (0: gA, 1: gB),
 // shift and width. gs-gpu-pixel.wgsl reads each as F_<name>().
@@ -93,6 +94,9 @@ const TRI_WORDS = 48, SPRITE_WORDS = 20, POINT_WORDS = 12;
 const TRI_BASE = 1 << 19;
 const MAX_TRIS = 1 << 16; // a submission
 const HEAD_WORDS = 8;
+// A bin's record and the words its cells' lists may take in a submission.
+const BIN = 5, BIN_WORDS = 8;
+const CELL_WORDS = 1 << 22;
 
 // The bits of a 32-bit word a format holds: 1 the low 24, 2 the high 8.
 // A T8H texture in a 24-bit buffer's spare byte is no hazard.
@@ -343,7 +347,7 @@ function prelude(k) {
 		`const SNAP = ${k.snap};`,
 		`const TW = ${k.wide ?? 16}u;`,
 		`const TH = ${k.tall ?? 16}u;`,
-		`const QUADS = ${k.quads ?? false};`,
+		`const CELL = ${k.cell ?? 4}u;`,
 		`const LATE = ${k.late ?? true};`,
 		`const PART = ${k.part ?? 0}u;`,
 		`const ORDERED = ${k.ordered ?? false};`,
@@ -433,12 +437,14 @@ const MAX_COMPILING = 2;
 export class GsGpu {
 	// opts: device (else one is requested), base (where the .wgsl files lie,
 	// a URL) or shaders ({name: text}), canvas (an OffscreenCanvas to show
-	// SCANOUTs on), specialize ("async", "sync" or "off"), soft (true:
-	// integer f32 arithmetic whatever the probe says), onError. tile (8, or
-	// 16: larger tiles, fewer of them), quads (false: tiles walked in rows, not
-	// squares) and late (false: every primitive coloured) change how fast a
-	// GPU draws and nothing else. part: 1 to 3 draw nothing right and time a share of the
-	// work, gs-gpu-raster.wgsl's PART; 3 leaves the tiles out.
+	// SCANOUTs on), specialize ("async", "sync", "off", or "ahead" to compile
+	// what a stream needs without drawing it), soft (true: integer f32
+	// arithmetic whatever the probe says), onError. These change how fast a
+	// GPU draws and nothing else: tile (8, or 16: larger tiles, fewer of them),
+	// cell (4, or 8: the pixels each way that share a list of primitives) and
+	// late (false: every primitive coloured). part 1 to 3 draws nothing right,
+	// to time a share of the work: gs-gpu-raster.wgsl's PART, and 3 leaves the
+	// tiles out.
 	static async make(opts = {}) {
 		let device = opts.device;
 		let info = opts.info;
@@ -450,7 +456,7 @@ export class GsGpu {
 			device = await adapter.requestDevice({ requiredFeatures: timestamps ? ["timestamp-query"] : [] });
 		}
 		const l = device.limits;
-		if (l.maxComputeInvocationsPerWorkgroup < 256 || l.maxComputeWorkgroupSizeX < 64 || l.maxStorageBuffersPerShaderStage < 6) {
+		if (l.maxComputeInvocationsPerWorkgroup < 256 || l.maxComputeWorkgroupSizeX < 64 || l.maxStorageBuffersPerShaderStage < 7) {
 			throw new Error("WebGPU: this device's limits are below the GS's needs");
 		}
 		const shaders = opts.shaders ?? Object.fromEntries(await Promise.all(SHADERS.map(async (n) => {
@@ -467,7 +473,7 @@ export class GsGpu {
 	constructor(device, shaders, opts) {
 		this.device = device;
 		this.shaders = shaders;
-		this.opts = opts = { tile: 8, quads: true, late: true, part: 0, ...opts };
+		this.opts = opts = { tile: 8, cell: 4, late: true, part: 0, ...opts };
 		this.lost = false;
 		this.error = null;
 		const die = (e) => {
@@ -487,6 +493,8 @@ export class GsGpu {
 		this.at = 0;
 		this.epoch = 0;
 		this.heads = new Uint32Array(MAX_TRIS * HEAD_WORDS);
+		this.cellsAt = 0; // words of the cells' lists given out
+		this.binCmds = [];
 		this.nTri = this.triSent = 0;
 		this.uniforms = new Uint32Array(((UNIFORMS + 1) * UNIFORM_STEP) / 4); // the last for send()
 		this.nUniform = 0;
@@ -540,6 +548,7 @@ export class GsGpu {
 		this.snap = d.createBuffer({ size: VRAM_WORDS * 4, usage: S | D });
 		this.arena = d.createBuffer({ size: ARENA_WORDS * 4, usage: S | D });
 		this.made = d.createBuffer({ size: MAX_TRIS * TRI_WORDS * 4, usage: S });
+		this.cells = d.createBuffer({ size: CELL_WORDS * 4, usage: S });
 		this.headBuffer = d.createBuffer({ size: this.heads.byteLength, usage: S | D });
 		this.uniform = d.createBuffer({ size: this.uniforms.byteLength, usage: GPUBufferUsage.UNIFORM | D });
 		this.screen = d.createBuffer({ size: SCREEN_W * SCREEN_H * 4 * 2, usage: S | D | C });
@@ -547,7 +556,7 @@ export class GsGpu {
 		this.layout = d.createBindGroupLayout({
 			entries: [
 				entry(0, "storage"), entry(1, "read-only-storage"), entry(2, "uniform", { hasDynamicOffset: true, minBindingSize: 96 }),
-				entry(3, "storage"), entry(4, "read-only-storage"), entry(5, "read-only-storage"), entry(6, "read-only-storage"),
+				entry(3, "storage"), entry(4, "read-only-storage"), entry(5, "read-only-storage"), entry(6, "read-only-storage"), entry(10, "read-only-storage"),
 			],
 		});
 		this.pipeLayout = d.createPipelineLayout({ bindGroupLayouts: [this.layout] });
@@ -561,6 +570,20 @@ export class GsGpu {
 				{ binding: 4, resource: { buffer: this.snap } },
 				{ binding: 5, resource: { buffer: this.arena } },
 				{ binding: 6, resource: { buffer: this.made } },
+				{ binding: 10, resource: { buffer: this.cells } },
+			],
+		});
+		const binLayout = d.createBindGroupLayout({
+			entries: [entry(1, "read-only-storage"), entry(2, "uniform", { hasDynamicOffset: true, minBindingSize: 96 }), entry(5, "read-only-storage"), entry(6, "read-only-storage"), entry(9, "storage")],
+		});
+		this.binGroup = d.createBindGroup({
+			layout: binLayout,
+			entries: [
+				{ binding: 1, resource: { buffer: this.arena } },
+				{ binding: 2, resource: { buffer: this.uniform, size: 96 } },
+				{ binding: 5, resource: { buffer: this.arena } },
+				{ binding: 6, resource: { buffer: this.made } },
+				{ binding: 9, resource: { buffer: this.cells } },
 			],
 		});
 		const setupLayout = d.createBindGroupLayout({
@@ -579,7 +602,7 @@ export class GsGpu {
 		await this.probe();
 		if (this.opts.soft) this.soft = true;
 		const mem = this.module(`const SOFT = false;\n${this.shaders.core}${this.shaders.mem}`);
-		const generic = { ...GENERIC, soft: this.soft, quads: this.opts.quads, late: this.opts.late };
+		const generic = { ...GENERIC, soft: this.soft, late: this.opts.late };
 		const [upload, copy, scanout, serial, ordered] = await Promise.all([
 			this.pipeline(mem, "upload"), this.pipeline(mem, "copy"), this.pipeline(mem, "scanout"),
 			this.compile({ ...generic, snap: false, one: true }, "serial"),
@@ -587,8 +610,12 @@ export class GsGpu {
 		]);
 		const setup = await this.pipeline(this.module(prelude({ ...generic, snap: false }) + this.shaders.core + this.shaders.setup), "setup", d.createPipelineLayout({ bindGroupLayouts: [setupLayout] }));
 		this.fixed = { upload, copy, scanout, serial, ordered, setup };
+		await Promise.all((this.opts.cells ?? [this.opts.cell]).map(async (cell) => {
+			const m = this.module(prelude({ ...generic, snap: false, cell }) + this.shaders.core + this.shaders.pixel + this.shaders.bin);
+			this.fixed[`bins ${cell}`] = await this.pipeline(m, "bins", d.createPipelineLayout({ bindGroupLayouts: [binLayout] }));
+		}));
 		await Promise.all((this.opts.tile === 8 ? [[8, 8], [16, 8]] : [[16, 16]]).flatMap(([wide, tall]) => [false, true].map(async (snap) => {
-			this.fixed[`raster ${wide} ${tall} ${snap}`] = await this.compile({ ...generic, wide, tall, snap }, "raster");
+			this.fixed[`raster ${wide} ${tall} ${snap}`] = await this.compile({ ...generic, wide, tall, snap, cell: this.opts.cell }, "raster");
 		})));
 		if (this.opts.canvas) await this.attach(this.opts.canvas);
 		if (this.opts.timestamps && d.features.has("timestamp-query")) this.times = new PassTimes(d);
@@ -679,6 +706,7 @@ export class GsGpu {
 		this.send(extra);
 		this.at = 0;
 		this.nTri = this.triSent = 0;
+		this.cellsAt = 0;
 		this.epoch++;
 	}
 
@@ -708,6 +736,14 @@ export class GsGpu {
 			pass.setBindGroup(0, this.setupGroup, [setupAt]);
 			pass.dispatchWorkgroups(Math.ceil(tris / 64));
 		}
+		// So do the bins.
+		for (let i = 0; i < this.binCmds.length; i += 3) {
+			pass ??= enc.beginComputePass(times?.next());
+			if (last !== this.binCmds[i]) pass.setPipeline((last = this.binCmds[i]));
+			pass.setBindGroup(0, this.binGroup, [this.binCmds[i + 1]]);
+			pass.dispatchWorkgroups(this.binCmds[i + 2]);
+		}
+		this.binCmds.length = 0;
 		for (let i = 0; i < c.length; i += 4) {
 			if (c[i] === null) { // pages to the snapshot
 				pass?.end();
@@ -730,10 +766,18 @@ export class GsGpu {
 		this.nUniform = 0;
 	}
 
+	// Whether one more primitive might not fit the submission: a pair of
+	// `pairs` can become a list entry, a bin and a word in each of its cells,
+	// and one primitive 4096 of them.
+	full(words) {
+		return this.at + this.nPairs * 5 + this.uploads.length + words + ARENA_SLACK > ARENA_WORDS || this.nUniform > UNIFORMS - 256 ||
+			this.cellsAt + (this.nPairs + 8192) * (this.opts.cell === 4 ? 64 : 16) > CELL_WORDS;
+	}
+
 	// The room one more primitive or record needs, plus the lists of a flush.
 	room(words) {
 		this.align();
-		if (this.at + this.nPairs * 5 + this.uploads.length + words + ARENA_SLACK > ARENA_WORDS || this.nUniform > UNIFORMS - 256 || this.nTri > MAX_TRIS - 1024) this.submit();
+		if (this.full(words) || this.nTri > MAX_TRIS - 1024) this.submit();
 	}
 
 	// Records are read four words at a time.
@@ -787,17 +831,20 @@ export class GsGpu {
 			const t = pairs[i];
 			if (count[t]++ === 0) used[n++] = t;
 		}
-		const first = this.at;
-		let list = first + n * 4;
+		const first = this.at, { cell } = this.opts;
+		const each = (32 / cell) ** 2;
+		let list = first + n * BIN_WORDS;
 		for (let i = 0; i < n; i++) {
 			const t = used[i];
-			const r = first + i * 4;
+			const r = first + i * BIN_WORDS;
 			const g = this.targets[t >> 16];
+			const c = count[t];
 			w[r] = (t & 255) | (((t >> 8) & 255) << 16);
 			w[r + 1] = list;
-			w[r + 2] = count[t];
+			w[r + 2] = c;
 			w[r + 3] = (g.fbp >> 5) | ((Math.max(g.zbp, 0) >> 5) << 9) | (g.fbw << 18);
-			const c = count[t];
+			w[r + 4] = this.cellsAt;
+			this.cellsAt += each * (c + 1);
 			count[t] = list; // where its next primitive goes
 			list += c;
 		}
@@ -816,11 +863,17 @@ export class GsGpu {
 		const key = {
 			generic: false, a, b: this.b, da: this.da & ~0x3f, db: this.db,
 			big: this.big, tri: this.tri, snap: this.useSnap, soft: this.soft, needF: this.needF, needZ: this.needZ,
-			wide: 1 << this.sx, tall: 1 << this.sy, quads: this.opts.quads, late: this.opts.late, part: this.opts.part,
+			// 8x8 tiles hold no whole block of a 16-bit buffer; 16x8 do.
+			wide: this.opts.tile === 8 && (this.fclass & 2) === 0 && (zc & 6) !== 2 ? 8 : 16, tall: this.opts.tile, cell,
+			late: this.opts.late, part: this.opts.part,
 		};
 		if (key.part === 3) return this.batchReset(); // no pixels at all
-		const pipe = this.pick(key);
-		for (let i = 0; i < n; i += 65535) this.dispatch(pipe, Math.min(n - i, 65535), first + 4 * i, n, a, +this.needF | (+this.needZ << 1));
+		const pipe = this.pick(key), subs = (32 / key.wide) * (32 / key.tall), most = Math.floor(65535 / subs);
+		for (let i = 0; i < n && pipe !== null; i += most) {
+			const k = Math.min(n - i, most);
+			this.dispatch(pipe, k * subs, first + BIN_WORDS * i, k, a, +this.needF | (+this.needZ << 1));
+			this.binCmds.push(this.fixed[`bins ${cell}`], (this.nUniform - 1) * UNIFORM_STEP, k);
+		}
 		this.stats.batches++;
 		this.stats.prims += this.nPrims;
 		this.stats.pairs += np / 2;
@@ -832,7 +885,7 @@ export class GsGpu {
 		const fallback = this.fixed[`raster ${k.wide} ${k.tall} ${k.snap}`];
 		const mode = this.opts.specialize ?? "async";
 		if (mode === "off") return fallback;
-		const s = [k.a & ~k.da, k.b & ~k.db, k.da, k.db, +k.big | (+k.tri << 1) | (+k.snap << 2) | (+k.needF << 3) | (+k.needZ << 4), k.wide * k.tall, +(k.quads ?? false) | (+(k.late ?? true) << 1), k.part ?? 0].join();
+		const s = [k.a & ~k.da, k.b & ~k.db, k.da, k.db, +k.big | (+k.tri << 1) | (+k.snap << 2) | (+k.needF << 3) | (+k.needZ << 4), k.wide * k.tall, +k.late, k.part, k.cell].join();
 		let e = this.pipes.get(s);
 		if (!e) {
 			if (this.pipes.size >= MAX_PIPELINES * 4) this.pipes.clear();
@@ -842,6 +895,14 @@ export class GsGpu {
 		if (e.pipe) {
 			this.stats.special++;
 			return e.pipe;
+		}
+		if (mode === "ahead") { // all at once; until then the batch is not drawn
+			if (e.state === 0) {
+				e.state = 1;
+				this.compiling++;
+				this.compile(k, "raster").then((p) => (e.pipe = p), () => (e.state = 2)).finally(() => this.compiling--);
+			}
+			return null;
 		}
 		if (mode === "sync") {
 			const m = this.shaders;
@@ -1198,7 +1259,7 @@ export class GsGpu {
 				if (x0 > x1 || y0 > y1) continue;
 				const area = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
 				if (area === 0) continue;
-				if (this.at + this.nPairs * 5 + ARENA_SLACK > ARENA_WORDS || this.nUniform > UNIFORMS - 256 || this.nTri > MAX_TRIS - 64) {
+				if (this.full(0) || this.nTri > MAX_TRIS - 64) {
 					this.submit();
 					this.words.set(v.subarray(r, end), 0);
 					from = 0;
@@ -1567,10 +1628,7 @@ export class GsGpu {
 	joins(st) {
 		this.conflict = "";
 		if (this.fclass >= 0 && this.fclass !== (st.a & 7)) return -1;
-		if (st.usesZ) {
-			const z = (st.a >> ZPSM_SHIFT) & 7;
-			if (this.zclass >= 0 ? this.zclass !== z : z >= 2 && this.nPrims > 0 && this.sx === 3) return -1;
-		}
+		if (st.usesZ && this.zclass >= 0 && this.zclass !== ((st.a >> ZPSM_SHIFT) & 7)) return -1;
 		const t = this.target(st);
 		return t >= 0 ? t : this.targets.length === MAX_TARGETS ? -1 : this.targets.length;
 	}
@@ -1735,19 +1793,12 @@ export class GsGpu {
 		this.needF ||= st.needF;
 		this.needZ ||= st.usesZ;
 		this.tri ||= kind === 3;
-		if (this.nPrims === 1) {
-			// 8x8 tiles hold no whole block of a 16-bit buffer; 16x8 do.
-			const small = this.opts.tile === 8;
-			this.sx = small && (this.fclass & 2) === 0 && !(st.usesZ && this.zclass >= 2) ? 3 : 4;
-			this.sy = small ? 3 : 4;
-		}
 		this.bin(p, x0, y0, x1, y1, kind);
 	}
 
-	// Lists the primitive in each tile it can reach.
+	// Lists the primitive in each bin its box reaches.
 	bin(p, x0, y0, x1, y1, kind) {
-		const { sx, sy } = this;
-		const tx0 = x0 >> sx, tx1 = x1 >> sx, ty0 = y0 >> sy, ty1 = y1 >> sy;
+		const tx0 = x0 >> BIN, tx1 = x1 >> BIN, ty0 = y0 >> BIN, ty1 = y1 >> BIN;
 		const most = (tx1 - tx0 + 1) * (ty1 - ty0 + 1) * 2;
 		if (this.nPairs + most > this.pairs.length) {
 			const g = new Uint32Array(Math.max(this.pairs.length * 2, this.nPairs + most));
@@ -1755,42 +1806,13 @@ export class GsGpu {
 			this.pairs = g;
 		}
 		const pairs = this.pairs;
+		const entry = kind === 3 ? p : p >>> 2;
 		let n = this.nPairs;
-		// An entry is the primitive's place and, for the pixels to look at
-		// first, its box in the tile in eighths of it.
-		const base = (this.t ?? 0) << 16, entry = kind === 3 ? p : p >>> 2;
-		const ux = sx - 3, uy = sy - 3;
-		if (most === 2) { // most of a game's
-			pairs[n] = base | (ty0 << 8) | tx0;
-			pairs[n + 1] = entry | (((x0 >> ux) & 7) << 20) | (((y0 >> uy) & 7) << 23) | (((x1 >> ux) & 7) << 26) | ((y1 >> uy) << 29);
-			this.nPairs = n + 2;
-			return;
-		}
-		const left = ((x0 >> ux) & 7) << 20, right = ((x1 >> ux) & 7) << 26, top = ((y0 >> uy) & 7) << 23, bottom = (y1 >> uy) << 29;
-		const cull = kind === 3 && most > 6;
-		// A large triangle: only the tiles no edge leaves outside, each edge
-		// tried at the tile's corner furthest inside it.
-		let ex0 = 0, ey0 = 0, ex1 = 0, ey1 = 0, ex2 = 0, ey2 = 0, l0 = 0, l1 = 0, l2 = 0;
-		if (cull) {
-			const mx = (1 << sx) - 1, my = (1 << sy) - 1;
-			const H = this.heads, h = (p - TRI_BASE) * HEAD_WORDS, w = this.ints;
-			const swap = (H[h] & P_SWAP) !== 0, r = H[h + 5], b = r + (swap ? 20 : 10), d = r + (swap ? 10 : 20);
-			const ax = w[r], ay = w[r + 1], bx = w[b], by = w[b + 1], dx = w[d], dy = w[d + 1];
-			ex0 = dx - bx; ey0 = dy - by; ex1 = ax - dx; ey1 = ay - dy; ex2 = bx - ax; ey2 = by - ay;
-			l0 = edgeFrom(bx, by, ex0, ey0) - (ex0 > 0 ? ex0 * my : 0) + (ey0 < 0 ? ey0 * mx : 0);
-			l1 = edgeFrom(dx, dy, ex1, ey1) - (ex1 > 0 ? ex1 * my : 0) + (ey1 < 0 ? ey1 * mx : 0);
-			l2 = edgeFrom(ax, ay, ex2, ey2) - (ex2 > 0 ? ex2 * my : 0) + (ey2 < 0 ? ey2 * mx : 0);
-		}
 		for (let ty = ty0; ty <= ty1; ty++) {
-			const y = ty << sy;
-			const row = entry | (ty === ty0 ? top : 0) | (ty === ty1 ? bottom : 7 << 29);
+			const row = (this.t << 16) | (ty << 8);
 			for (let tx = tx0; tx <= tx1; tx++) {
-				if (cull) {
-					const x = tx << sx;
-					if (ex0 * y - ey0 * x < l0 || ex1 * y - ey1 * x < l1 || ex2 * y - ey2 * x < l2) continue;
-				}
-				pairs[n++] = base | (ty << 8) | tx;
-				pairs[n++] = row | (tx === tx0 ? left : 0) | (tx === tx1 ? right : 7 << 26);
+				pairs[n++] = row | tx;
+				pairs[n++] = entry;
 			}
 		}
 		this.nPairs = n;
