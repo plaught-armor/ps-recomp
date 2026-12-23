@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 18:36 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 18:37 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -43,7 +43,7 @@ message, so the next one to read it knows why.
 
 | Branch | What | State |
 |---|---|---|
-| `claude/phone-join` | The web player with saves, touch, the GS stream, the free discs and faster VU maths together | Round one done and checked at 4a72466 (`handoff/join.md`). Round two in progress: the conversion bug below, then portweb, ps1exact, ps2exact |
+| `claude/phone-join` | **Start from this one.** The engine and the web player with every finished part in it: saves, touch, the free discs, faster VU maths, ports as pages, the PS1 and PS2 fixes and the WebGPU GS | Done at 311398c and checked (`handoff/join.md`). Waits for the owner's playtest before main |
 | `claude/android-app` | The Android app: speed helps, a phone check, a bundled free game | Builds. **Never run on a phone** |
 | `claude/phone-gsgpu` | The WebGPU GS | Done at 38d51db, off by default: `play.html?gpu=1` or `?gpu=exact`. Word-exact on a CPU stand-in for a GPU. Right on a real phone too, and fast enough for most scenes there (below) |
 | `claude/phone-ps1exact` | PS1: BIOS calls, plain interpreter, GPU, timers, CD, MDEC, pads, and a small free PS1 game | Done at fbc630b. No commercial game tried |
@@ -52,26 +52,18 @@ message, so the next one to read it knows why.
 | bof4-recomp `claude/browser` | Breath of Fire IV as such a page | Done, but the real game was **not seen running**: no disc there |
 | `claude/phone-speedpage` | A page that times the WebGPU GS on a device and checks its pictures, on scenes recorded from the free discs. Version 1 timed other things | Version 2 done at c1951d7. Result below. It contains `phone-gsgpu` |
 
-Parts already inside `claude/phone-join`: the owner's card217 commit f68640f,
-then `phone-saves`, `phone-touch`, `phone-gsstream`, `phone-homebrew`,
-`phone-vumath`. They are not pushed separately.
+Inside `claude/phone-join`, each a merge commit of its own: the owner's card217
+commit f68640f with `phone-saves`, then `phone-touch`, `phone-gsstream`,
+`phone-homebrew`, `phone-vumath`, `phone-portweb`, `phone-ps1exact`,
+`phone-ps2exact`, `phone-gsgpu` at 38d51db. The branches listed above show each
+part by itself; later work on `phone-gsgpu` is not in it yet.
 
-## Merging, in this order
+## Still to merge
 
-1. `phone-join` round one: done. The steps below are being done on it.
-2. `phone-portweb`. `web/play.js` conflicts with the saves work; a tried
-   resolution, from before the touch merge, is
-   `handoff/play.js-merged-with-saves.js.txt`. Turn save states off for ports:
-   a state does not hold a port's own variables.
-3. `phone-ps1exact`. `psx/bios/bios.odin` conflicts with portweb: keep both,
-   ending `switch_to(i, true)`. `psx/boot.odin` and `psx/cpu/interp_flat.odin`
-   conflict with the saves work: keep both sides (`handoff/ps1exact.md`).
-4. `phone-ps2exact`, then `phone-gsgpu`. ps2exact and vumath both change
-   `recomp/vu` and `recomp/r5900`: run ps2autotests again after the merge. It
-   changes field-mode pictures on purpose (`SetGsCrt` sets SMODE2).
-5. `android-app`. Its 6ba5c00 and a829d02 are copies of homebrew's 9fa0dcb and
-   4bd2239.
-6. Move bof4-recomp's `ps-recomp` submodule to the merged engine.
+1. `android-app`. Its 6ba5c00 and a829d02 are copies of homebrew's 9fa0dcb and
+   4bd2239. It is being given the WebGPU GS's shaders in Vulkan.
+2. Later work on `phone-gsgpu` (speed) and `phone-speedpage`.
+3. Move bof4-recomp's `ps-recomp` submodule to `phone-join`.
 
 ## What was measured
 
@@ -99,10 +91,10 @@ then `phone-saves`, `phone-touch`, `phone-gsstream`, `phone-homebrew`,
   14 ended on a picture that no longer changed: waiting for Start, or stuck,
   not known which.
 - Saves: 120 kills at random moments, nothing lost (Chromium).
-- VU and EE loops as wasm: mostly 1.5 to 2.5 times faster in Node and JSC, one
-  slower in Chromium in a single noisy run. Whole discs in Chromium showed
-  **no gain** so far (a busy machine, and one disc ran interpreted). To be
-  measured again; it is the last merge of round one, so it reverts alone.
+- VU and EE code as wasm: loops mostly 1.5 to 2.5 times faster in Node and JSC.
+  A whole small game (windward, drawing skipped): 14.8 to 10.9 s of processor
+  time in EE and VU code, in five pairs of runs in Node. An earlier line here
+  said "no gain": that disc was running interpreted, because of the bug below.
 - The WebGPU GS against the software GS, on a CPU stand-in for a GPU: 592 of 592
   recorded scenes word-exact, then 149 of 149 its author never saw, with both
   the general and the specialised shaders. Two PS2 programs its author never saw
@@ -125,10 +117,10 @@ The machine was overloaded throughout, so treat its times as rough.
 
 ## Known and not fixed
 
-- **In the browser one function can stop a whole PS2 game's conversion**, on main
-  too: "wasm32 entry without a block", `recomp/r5900/native.odin`. The game then
-  runs interpreted, so slowly. A function was given an entry at its own end. Being
-  fixed on `phone-join`. If a game is slow in the browser, look for that line.
+- Fixed on `phone-join`, still in main: in the browser one function could stop a
+  whole PS2 game's conversion ("wasm32 entry without a block"), and the game ran
+  interpreted, so slowly. A function that cannot be converted is now left out by
+  itself, and the log names it.
 
 - `tests/ps2_iop`, "mc2 flush: the write fails": fails as root on main too.
 - PS1 timing is a flat 2 cycles an instruction, with no instruction cache, so
@@ -156,7 +148,7 @@ The machine was overloaded throughout, so treat its times as rough.
 ## Next
 
 1. The owner's result from the Android phone check, then tune the app by it.
-2. The rest of the merges above, one web build, the full `tests/run.py`.
+2. The owner's playtest of `phone-join`, with real discs, then main.
 3. Make frames that read themselves fast without losing exactness (rtt: 261 ms),
    and bring `fill` and `heavy` under 16.7 ms.
 4. Bring this renderer to the Android app: `handoff/android.md` lists what that
