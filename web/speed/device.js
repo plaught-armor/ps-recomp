@@ -51,7 +51,8 @@ export async function device() {
 		d.system = `${pad ? "iPadOS" : "iOS"} ${version ?? (said ? `${said} or later` : "")}`.trim();
 		d.models = pad ? ["iPad"] : (IPHONES[`${lo}x${hi}@${devicePixelRatio}`] ?? ["iPhone"]);
 	} else if (/Android/.test(ua)) {
-		d.system = `Android ${m(/Android ([\d.]+)/) ?? ""}`.trim();
+		// Chrome says Android 10 and model K on every phone.
+		d.system = /Android 10; K\)/.test(ua) ? "Android" : `Android ${m(/Android ([\d.]+)/) ?? ""}`.trim();
 		const said = m(/Android [\d.]+; ([^;)]+?)(?: Build\/[^;)]*)?\)/);
 		if (said && said !== "K") d.models = [said];
 	} else if (/Windows/.test(ua)) d.system = "Windows";
