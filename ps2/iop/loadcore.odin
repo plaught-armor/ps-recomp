@@ -715,8 +715,8 @@ lib_name32 :: proc(n: ^[32]u8) -> string {
 @(private = "file")
 HEAP_LINK :: 8
 
-// heaplib's CreateHeap (4), DeleteHeap (5), AllocHeapMemory (6) and
-// FreeHeapMemory (7). Numbers as heaplib's export table.
+// heaplib's CreateHeap (4), DeleteHeap (5), AllocHeapMemory (6),
+// FreeHeapMemory (7) and HeapTotalFreeSize (8). Numbers as heaplib's export table.
 @(private = "file")
 heaplib_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 	r := &r3000.state.r
@@ -741,6 +741,9 @@ heaplib_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		w32(b + 4, heap)
 		w32(heap, b)
 		return b + HEAP_LINK, true
+	case 8: // HeapTotalFreeSize(heap): no heap here has an end but sysmem's, so sysmem's largest gap
+		largest, _ := sys_free_sizes()
+		return largest, true
 	case 7: // FreeHeapMemory(heap, block)
 		heap, want := phys(r[4]), phys(r[5]) - HEAP_LINK
 		for at := heap; r32(at) != 0; at = r32(at) {
@@ -839,14 +842,42 @@ iop_unload :: proc(id: u32) -> u32 {
 }
 
 // modload's LoadModuleBuffer (10) and StartModule (8), as a start that loads
-// modules itself calls them (PLD.IRX), the module id lists (16, 18) and
-// SearchModuleByName (22). Numbers as modload's export table. A Sony module
-// has no record, so a search for one finds nothing.
+// modules itself calls them (PLD.IRX), LoadModule (6) and LoadStartModule
+// (7) by a file's name, UnloadModule (21), the module id lists (16, 18),
+// ReferModuleStatus (17), SearchModuleByName (22) and SearchModuleByAddress
+// (23). Numbers as modload's export table. A Sony module has no record, so a
+// search for one finds nothing.
 @(private = "file")
 modload_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 	r := &r3000.state.r
 	if iop_sched.intr {return ke(KE_ILLEGAL_CONTEXT), true}
 	switch fno {
+	case 6: // LoadModule(name)
+		return module_path_load(cstr(r[4])), true
+	case 7: // LoadStartModule(name, arglen, args, int *result): the module's id once its start returned
+		id := module_path_load(cstr(r[4]))
+		if i32(id) < 0 {return id, true}
+		return module_start_call(id, r[4], r[5], r[6], r[7])
+	case 17: // ReferModuleStatus(modid, ModuleStatus *): the sections are not kept apart, so all of it is text
+		k := module_index(r[4])
+		if k < 0 {return ke(KE_UNKNOWN_MODULE), true}
+		m, at := &iop_loader.modules[k], r[5]
+		slice.zero(iop_ram_at(at, MODULE_STATUS))
+		copy(iop_ram_at(at, len(m.name)), m.name[:])
+		w32(at + 56, 0x0101)
+		w32(at + 60, m.id)
+		w32(at + 64, m.entry)
+		w32(at + 68, m.gp)
+		w32(at + 72, m.base)
+		w32(at + 76, m.size)
+		return KE_OK, true
+	case 21: // UnloadModule(modid)
+		return iop_unload(r[4]), true
+	case 23: // SearchModuleByAddress(addr)
+		for m in iop_loader.modules {
+			if phys(r[4]) - m.base < m.size {return m.id, true}
+		}
+		return ke(KE_UNKNOWN_MODULE), true
 	case 8: // StartModule(modid, name, arglen, args, int *result)
 		return module_start_call(r[4], r[5], r[6], r[7], r32(r[29] + 16))
 	case 10: // LoadModuleBuffer(buffer)
@@ -871,6 +902,24 @@ modload_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 	return 0, false
 }
 
+// The bytes of a ModuleStatus: name[56], version and flags, then id, entry,
+// gp, the text's address and size, the data's and bss's size and 3 unused.
+@(private = "file")
+MODULE_STATUS :: 100
+
+// LoadModule: the file `path` names, linked as module_data_load does; one
+// of the IOP's ROM is Sony's. KE_NOFILE when there is none, as the EE's.
+@(private = "file")
+module_path_load :: proc(path: string) -> u32 {
+	if strings.has_prefix(path, "rom0:") {return IOP_SONY_ID}
+	data, ok := disc_file(path, context.temp_allocator)
+	if !ok {
+		fmt.eprintfln("iop: load module \"%s\": no such file", path)
+		return ke(KE_NOFILE)
+	}
+	return module_data_load(data, path)
+}
+
 // GetModuleIdList(ByName): the ids of the modules run here (those named
 // `name` when by_name), up to max of them, into list; count gets how many
 // there are, and the call returns how many it wrote. A Sony module has no
@@ -892,22 +941,29 @@ module_id_list :: proc(name: string, by_name: bool, list, max_n, count: u32) -> 
 }
 
 // LoadModuleBuffer: links the IRX image at `buf`, which the caller may free
-// once it returns, as a module not yet started; its id. A Sony module is not
-// run (iop_runs): IOP_SONY_ID. A pad driver's name picks the one dbcman
-// serves (dbcman_module). An image that failed before is refused
-// (failed_refused); one whose link fails is a failed path.
+// once it returns, as module_data_load does.
 @(private = "file")
 module_buffer_load :: proc(buf: u32) -> u32 {
-	l := &iop_loader
 	// Only read: the file ends where the furthest of its headers, segments
 	// and sections does (irx_extent), and what follows is not the file's.
 	data := iop_view(buf, IOP_RAM_SIZE)
 	x, ok := irx_parse(data)
 	if !ok {return ke(KE_ILLEGAL_OBJECT)}
-	data = data[:irx_extent(data, x)]
-	dbcman_module(strings.trim_space(x.name), data)
+	return module_data_load(data[:irx_extent(data, x)], "")
+}
+
+// Links the IRX file `data` as a module not yet started; its id. A Sony
+// module is not run (iop_runs): IOP_SONY_ID. A pad driver's name, or the
+// path's, picks the one dbcman serves (dbcman_module). An image that failed
+// before is refused (failed_refused); one whose link fails is a failed path.
+@(private = "file")
+module_data_load :: proc(data: []u8, path: string) -> u32 {
+	l := &iop_loader
+	x, ok := irx_parse(data)
+	if !ok {return ke(KE_ILLEGAL_OBJECT)}
+	dbcman_module(path if path != "" else strings.trim_space(x.name), data)
 	if !iop_runs(data) {return IOP_SONY_ID}
-	if x.name == "" {x.name = fmt.tprintf("irx@%x", buf)}
+	if x.name == "" {x.name = path if path != "" else fmt.tprintf("irx@%d", l.next_id)}
 	core.compat_code_load()
 	// The file's bytes up to its image's end, and its name as its module
 	// record holds it, cut at 32, which the failure of its start keys by.
@@ -1231,6 +1287,10 @@ hle_fn :: proc(name: string, fno: u32) -> (v0: u32, ok: bool) {
 		case 8: // QueryTotalFreeMemSize
 			_, total := sys_free_sizes()
 			return total, true
+		case 9, 10: // QueryBlockTopAddress(addr), QueryBlockSize(addr): of the block addr is in, bit 31 set for a free one; -1 past RAM
+			at, size, free := sys_query(phys(a0))
+			if size == 0 {return ke(KE_ERROR), true}
+			return (at if fno == 9 else size) | (free ? 0x80000000 : 0), true
 		case 14: // Kprintf: the IOP's debug console, which nothing shows
 			return 0, true
 		}

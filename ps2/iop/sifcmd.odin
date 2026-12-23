@@ -55,6 +55,11 @@ sifcmd_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 	switch fno {
 	case 4: // sceSifInitCmd: the link is up from the start
 		return 0, true
+	case 5: // sceSifExitCmd: the link's interrupt handler goes; the link stays up here
+		return 0, true
+	case 7: // sceSifSetSreg(index, value)
+		sif.sreg[a0 & 31] = a1
+		return 0, true
 	case 6: // sceSifGetSreg(index): the software register the EE set last
 		return sif.sreg[a0 & 31], true
 	case 8: // sceSifSetCmdBuffer(db, size): the previous table
@@ -119,6 +124,22 @@ sifman_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 	switch fno {
 	case 5: // sceSifInit: SIF is set up at boot, so retail finds its flag set and returns it
 		return 1, true
+	case 4, 6: // sceSifDma2Init, sceSifSetDChain: the EE's transfers land without the channel armed
+		return 0, true
+	case 21: // sceSifGetMSFlag: the bits the EE set for the IOP
+		return sif.msflg, true
+	case 22: // sceSifSetMSFlag(bits): the IOP's write clears them; what is left
+		sif.msflg &~= r[4]
+		return sif.msflg, true
+	case 23: // sceSifGetSMFlag: the bits the IOP set for the EE
+		return sif.smflg, true
+	case 24: // sceSifSetSMFlag(bits): the IOP's write sets them; all of them
+		sif.smflg |= r[4]
+		return sif.smflg, true
+	case 25: // sceSifGetMainAddr: the EE's command buffer
+		return sif.mscom, true
+	case 26: // sceSifGetSubAddr: the IOP's
+		return sif.smcom, true
 	case 7: // sceSifSetDma(SifDmaTransfer_t *, count): {src, dest, size, attr}
 		// Retail queues the tags for the channel, SIF_DMA_TAGS at most, and
 		// returns 0, nothing sent, for more than are free. Ours are sent at

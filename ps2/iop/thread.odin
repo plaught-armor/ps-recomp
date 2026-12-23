@@ -1520,7 +1520,7 @@ th_base :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		t.status = .Dormant
 		th_stop(t)
 		return KE_OK, true
-	case 14: // ChangeThreadPriority(thid, prio): thid 0 the caller, prio 0 the caller's own
+	case 14, 15: // ChangeThreadPriority(thid, prio), iChangeThreadPriority: thid 0 the caller, prio 0 the caller's own
 		// Retail checks the thread, then that it is not dormant, then the
 		// priority.
 		t := th_find(s.cur if a0 == 0 else a0)
@@ -1535,6 +1535,13 @@ th_base :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		if t == nil {return KE_OK, true}
 		#partial switch t.status {
 		case .Run:
+			// From a handler: the thread it interrupted, which goes on until
+			// the handler returns.
+			if s.intr {
+				t.prio = prio
+				if b := th_pick(); b != nil && b.prio < prio {s.resched = true}
+				break
+			}
 			// The caller keeps the CPU while it stays better than every
 			// ready thread, else goes to the tail of its new priority's.
 			t.prio = prio
@@ -1557,6 +1564,23 @@ th_base :: proc(fno: u32) -> (v0: u32, ok: bool) {
 			}
 		case: t.prio = prio // the other waits are first come
 		}
+		return KE_OK, true
+	case 17: // iRotateThreadReadyQueue(prio): the first ready thread of that priority goes behind its equals
+		if a0 != 0 && (a0 < PRIO_HIGHEST || a0 > PRIO_LOWEST) {return ke(KE_ILLEGAL_PRIORITY), true}
+		first: ^Iop_Thread
+		for &t in s.threads {
+			if t.status == .Ready && t.prio == a0 && (first == nil || t.seq < first.seq) {first = &t}
+		}
+		if first != nil {
+			first.seq = s.tail
+			s.tail += 1
+		}
+		return KE_OK, true
+	case 44: // ReferSystemStatus(iop_sys_status_t *, size): what it is running, a 32-bit clock, the counters 0
+		if a1 < TH_SYS_STATUS {return ke(KE_ERROR), true}
+		for i in 0 ..< TH_SYS_STATUS / 4 {w32(a0 + u32(i) * 4, 0)}
+		w32(a0, 4 if s.intr else th_intr_off() ? 3 : 0) // TSS_NOTHREAD, DISABLEINTR, THREAD
+		w32(a0 + 4, 32)
 		return KE_OK, true
 	case 16: // RotateThreadReadyQueue(prio): the caller yields to its equals
 		if t := th_find(s.cur); t != nil {
@@ -1628,6 +1652,10 @@ th_base :: proc(fno: u32) -> (v0: u32, ok: bool) {
 // stores its first reading whole and later ones >>8, then adds 0x1000000 when the new one
 // is smaller: a first reading under 0x1000000 makes the second tick run ~27k sound steps.
 IOP_BOOT_TIME :: IOP_CLOCK
+
+// The bytes of an iop_sys_status_t.
+@(private = "file")
+TH_SYS_STATUS :: 64
 
 // th_system_time: the thbase system clock (GetSystemTime, GetSystemTimeLow), in IOP cycles
 th_system_time :: proc() -> u64 {return r3000.state.cycles + IOP_BOOT_TIME}

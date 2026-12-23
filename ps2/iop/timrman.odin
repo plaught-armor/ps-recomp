@@ -160,6 +160,43 @@ timrman_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 			return tim_id(i), true
 		}
 		return ke(KE_NO_TIMER), true
+	case 5: // ReferHardTimer(source, size, mode, mode mask): the id of a running timer of that kind, held once more
+		if iop_sched.intr {return ke(KE_ILLEGAL_CONTEXT), true}
+		for hw, i in TIMR_HW {
+			t := &iop_timr.t[i]
+			if t.use == 0 || t.mode == 0 || u32(hw.sources) & a0 == 0 || u32(hw.bits) != a1 || t.mode & a3 != a2 {continue}
+			t.use += 1
+			return tim_id(u32(i)), true
+		}
+		return ke(KE_NO_TIMER), true
+	case 9: // SetTimerCounter(id, count): the counter goes on from count
+		i, found := tim_reg(a0, fno)
+		if !found {return 0, true}
+		t := &iop_timr.t[i]
+		v := a1 & 0xffff if TIMR_HW[i].bits == 16 else a1
+		if t.mode == 0 || t.scale == 0 {
+			t.count = v
+			return KE_OK, true
+		}
+		// It was last 0 v counts ago; a start before the clock's own waits
+		// at 0 instead.
+		now := r3000.state.cycles
+		t.start = now - min(now, u64(v) * u64(t.scale))
+		t.due = t.start + tim_period(a0, t.compare)
+		if t.due <= now {
+			wrap := tim_wrap(i)
+			t.due += ((now - t.due) / wrap + 1) * wrap
+		}
+		tim_arm()
+		iop_wake_set()
+		return KE_OK, true
+	case 12: // GetTimerCompare(id): the compare register
+		i, found := tim_reg(a0, fno)
+		if !found {return 0, true}
+		return iop_timr.t[i].compare, true
+	case 17: // GetTimerMode(id): the mode it runs in, 0 stopped
+		t := tim_find(a0)
+		return t.mode & 0xffff if t != nil else 0, true
 	case 6: // FreeHardTimer(id): as retail, the whole id must name a timer,
 		// KE_NO_TIMER when none or it is not in use; only its use count drops,
 		// the timer left running as it was

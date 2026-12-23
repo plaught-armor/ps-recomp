@@ -41,6 +41,22 @@ stdio_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		if cpu.debug >= 1 {fmt.eprint("iop printf: ", s, sep = "")}
 		if stdio_hook != nil {stdio_hook(s)}
 		return n, true
+	case 6, 11: // putchar(c), fdputc(c, fd): the character
+		c := r3000.state.r[4] & 0xff
+		b := [1]u8{u8(c)}
+		if cpu.debug >= 1 {fmt.eprint(string(b[:]))}
+		if stdio_hook != nil {stdio_hook(string(b[:]))}
+		return c, true
+	case 9: // fdprintf(fd, format, ...)
+		s, n := iop_format(cstr(r3000.state.r[5]), 2)
+		if cpu.debug >= 1 {fmt.eprint("iop printf: ", s, sep = "")}
+		if stdio_hook != nil {stdio_hook(s)}
+		return n, true
+	case 12: // fdputs(s, fd)
+		s := cstr(r3000.state.r[4])
+		if cpu.debug >= 1 {fmt.eprint(s)}
+		if stdio_hook != nil {stdio_hook(s)}
+		return 0, true
 	case 7: // puts(s)
 		s := cstr(r3000.state.r[4])
 		if cpu.debug >= 1 {fmt.eprintln("iop puts:", s)}

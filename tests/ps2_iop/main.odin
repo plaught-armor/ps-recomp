@@ -278,6 +278,7 @@ game :: proc(_: rawptr) {
 	test_libsd()
 	test_fpool()
 	test_vpool()
+	test_iop_more()
 	test_vblank_line()
 	test_vblank_samples()
 	test_video_pal()
@@ -5130,6 +5131,107 @@ pool_waits :: proc(status: iop.Th_Status, pool: u32, size: u32 = 0, prio: u32 = 
 // thvpool, against what the console gave the vpool programs of ps2autotests:
 // a pool's sizes, what an allocation takes, the refusals; then blocks freed
 // and joined, the waiters served, and the pool gone.
+// The calls a game's module may make beside the ones the tests of each
+// library cover: cdvdman's streams, seek and addresses, modload by a file's
+// name, sysmem's queries, sifman's flags, timrman's counter and compare,
+// stdio's file calls and thbase's i-variants.
+test_iop_more :: proc() {
+	dir, err := os.make_directory_temp("", "ps_iop_more_*", context.allocator)
+	if err != nil {
+		check(false, "iop more: no temp directory")
+		return
+	}
+	defer os.remove_all(dir)
+	img := make([]u8, 5 * SECTOR)
+	for &x, i in img {x = u8(i / SECTOR + 1)}
+	_ = os.write_entire_file(fmt.tprintf("%s/DATA.BIN", dir), img)
+	_ = os.write_entire_file(fmt.tprintf("%s/INNER.IRX", dir), mod_inner("inner", false, 0))
+	fresh()
+	iop.iop_irx = true
+	defer iop.iop_irx = false
+	iop.th_init()
+	defer iop.th_init()
+	saved := iop.disc_dir
+	defer iop.disc_dir = saved
+	iop.disc_dir = dir
+	fn :: proc(lib: string, fno: u32, args: ..u32) -> u32 {
+		for v, i in args {r3000.state.r[4 + i] = v}
+		v, ok := iop.hle_fn(lib, fno)
+		check(ok, fmt.tprintf("%s: fno %d served", lib, fno))
+		return v
+	}
+	ke :: proc(e: i32) -> u32 {return u32(e)}
+	w :: proc(at: u32) -> u32 {return iop.iop_u32(at)^}
+	str :: proc(at: u32, s: string) -> u32 {
+		copy(iop.iop_ram[at:], s)
+		iop.iop_ram[at + u32(len(s))] = 0
+		return at
+	}
+	NAME, OUT, BUF :: 0x1f0000, 0x1f0100, 0x1e0000
+
+	// Minute, second and sector, BCD, of sector n + 150.
+	for c in ([?][2]u32{{0, 0x000200}, {74, 0x740200}, {75, 0x000300}, {4350, 0x000001}, {271_000, 0x251560}}) {
+		check(fn("cdvdman", 17, c[0], OUT) == OUT && w(OUT) & 0xffffff == c[1], fmt.tprintf("cdvdman: sceCdIntToPos(%d) gives %06x", c[0], w(OUT) & 0xffffff))
+		check(fn("cdvdman", 16, OUT) == c[0], fmt.tprintf("cdvdman: sceCdPosToInt of sector %d", c[0]))
+	}
+	check(fn("cdvdman", 10, OUT, str(NAME, "\\DATA.BIN;1")) == 1, "cdvdman: DATA.BIN found")
+	lsn := w(OUT)
+	check(fn("cdvdman", 57, 1, BUF, 0, OUT) == 0, "cdvdman: sceCdStRead with no stream reads nothing")
+	check(fn("cdvdman", 56, 64, 4, BUF) == 1 && fn("cdvdman", 60) == 0, "cdvdman: sceCdStInit, no stream runs")
+	check(fn("cdvdman", 59, lsn, 0) == 1 && fn("cdvdman", 60) == 64, "cdvdman: sceCdStStart, the ring full")
+	iop.iop_u32(OUT)^ = 0xff
+	check(fn("cdvdman", 57, 2, BUF, 1, OUT) == 2 && w(OUT) == 0, "cdvdman: sceCdStRead gives the two sectors asked for")
+	check(w(BUF) == 0x01010101 && w(BUF + SECTOR) == 0x02020202, "cdvdman: the stream's first two sectors")
+	check(fn("cdvdman", 57, 1, BUF, 1, OUT) == 1 && w(BUF) == 0x03030303, "cdvdman: the next read goes on")
+	check(fn("cdvdman", 58, lsn + 4) == 1 && fn("cdvdman", 57, 1, BUF, 1, 0) == 1 && w(BUF) == 0x05050505, "cdvdman: sceCdStSeek moves the stream")
+	check(fn("cdvdman", 67) == 1 && fn("cdvdman", 68) == 1 && fn("cdvdman", 61) == 1 && fn("cdvdman", 60) == 0, "cdvdman: the stream pauses, goes on and stops")
+	check(fn("cdvdman", 7, lsn) == 1 && fn("cdvdman", 21) == 1, "cdvdman: sceCdSeek is taken, no command left running")
+
+	// A module by its file's name, not started; what modload says of it.
+	check(fn("modload", 6, str(NAME, "cdrom0:\\NONE.IRX;1")) == ke(-203), "modload: LoadModule of no file is KE_NOFILE")
+	id := fn("modload", 6, str(NAME, "cdrom0:\\INNER.IRX;1"))
+	base := module_base(i32(id))
+	check(i32(id) > 0 && base != 0, "modload: LoadModule links the disc's file")
+	check(fn("modload", 17, id, BUF) == 0 && string(cstring(&iop.iop_ram[BUF])) == "inner" && w(BUF + 60) == id && w(BUF + 72) == base, "modload: ReferModuleStatus")
+	check(fn("modload", 17, 999, BUF) == ke(-202), "modload: ReferModuleStatus of no module")
+	check(fn("modload", 23, base + 4) == id && fn("modload", 23, 0x1fffff) == ke(-202), "modload: SearchModuleByAddress")
+	check(fn("sysmem", 9, base + 4) == base && fn("sysmem", 10, base + 4) >= 0x100, "sysmem: the block a module is in")
+	check(fn("modload", 21, id) == id && module_base(i32(id)) == 0, "modload: UnloadModule")
+	check(fn("sysmem", 9, base + 4) & 0x80000000 != 0 && fn("sysmem", 9, 0xffffff00) == ke(-1), "sysmem: a free block, an address past RAM")
+
+	// The SIF's flags: the IOP's writes clear the EE's and set its own.
+	was := fn("sifman", 23)
+	check(fn("sifman", 24, 0x100) == was | 0x100 && iop.sif_reg_get(4) == was | 0x100, "sifman: sceSifSetSMFlag sets bits the EE sees")
+	iop.sif_reg_set(3, 0x30000)
+	check(fn("sifman", 21) & 0x30000 == 0x30000 && fn("sifman", 22, 0x10000) & 0x30000 == 0x20000, "sifman: sceSifSetMSFlag clears bits")
+	check(fn("sifcmd", 7, 5, 0x1234) == 0 && fn("sifcmd", 6, 5) == 0x1234, "sifcmd: sceSifSetSreg")
+
+	t := fn("timrman", 4, 1, 32, 1)
+	check(fn("timrman", 5, 1, 32, 0x10, 0x10) == ke(-150), "timrman: ReferHardTimer with none running")
+	check(fn("timrman", 17, t) == 0 && fn("timrman", 7, t, 0x10) == 0 && fn("timrman", 17, t) == 0x10, "timrman: GetTimerMode")
+	check(fn("timrman", 5, 1, 32, 0x10, 0x10) == t && fn("timrman", 6, t) == 0, "timrman: ReferHardTimer finds the running one")
+	check(fn("timrman", 11, t, 5000) == 0 && fn("timrman", 12, t) == 5000, "timrman: GetTimerCompare")
+	r3000.state.cycles += 10_000
+	check(fn("timrman", 9, t, 700) == 0 && fn("timrman", 10, t) == 700, "timrman: SetTimerCounter")
+	r3000.state.cycles += 50
+	check(fn("timrman", 10, t) == 750, "timrman: the counter goes on from it")
+
+	@(static) text: [64]u8
+	@(static) n: int
+	iop.stdio_hook = proc(s: string) {n += copy(text[n:], s)}
+	defer iop.stdio_hook = nil
+	fn("stdio", 6, 'a')
+	fn("stdio", 12, str(NAME, "bc"), 1)
+	fn("stdio", 9, 1, str(NAME, "%d."), 42)
+	check(string(text[:n]) == "abc42.", "stdio: putchar, fdputs and fdprintf")
+	check(fn("ioman", 7, 1, NAME, 3) == 3 && fn("ioman", 7, 9, NAME, 3) == ke(-9), "ioman: write to the text output, to no file")
+	check(fn("ioman", 16, str(NAME, "cdrom0:\\DATA.BIN;1"), BUF) == 0 && w(BUF + 8) == 5 * SECTOR, "ioman: getstat")
+	check(fn("thbase", 44, BUF, 64) == 0 && w(BUF + 4) == 32 && fn("thbase", 44, BUF, 32) == ke(-1), "thbase: ReferSystemStatus")
+	check(fn("thbase", 17, 200) == ke(-403) && fn("thbase", 17, 20) == 0, "thbase: iRotateThreadReadyQueue")
+	h := fn("heaplib", 4, 0x800, 0)
+	check(fn("heaplib", 8, h) >= 0x800 && fn("heaplib", 5, h) == 0, "heaplib: HeapTotalFreeSize")
+}
+
 test_vpool :: proc() {
 	fresh()
 	iop.th_init()
