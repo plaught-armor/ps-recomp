@@ -169,13 +169,12 @@ public class PlayActivity extends SDLActivity {
             return;
         }
         nativeBack(BACK_HOLD);
-        backDialog = new AlertDialog.Builder(this)
+        backDialog = Look.show(Look.builder(this)
                 .setTitle("Back to the library?")
                 .setMessage("Play since your last save is lost.")
                 .setNegativeButton("Keep playing", (d, w) -> backAnswer(BACK_KEEP))
                 .setPositiveButton("Library", (d, w) -> backAnswer(BACK_LIBRARY))
-                .setOnCancelListener(d -> backAnswer(BACK_KEEP))
-                .show();
+                .setOnCancelListener(d -> backAnswer(BACK_KEEP)));
     }
 
     @Override
@@ -276,14 +275,13 @@ public class PlayActivity extends SDLActivity {
                     return;
                 }
                 Log.i(TAG, "picked " + found.size() + " disc(s)");
-                new AlertDialog.Builder(this)
+                Look.show(Look.builder(this)
                         .setTitle("Keep a copy on this phone?")
                         .setMessage("The disc can play from where it is, or from a copy on this phone ("
                                 + megabytes(size) + "), which plays without the storage it came from.")
                         .setPositiveButton("Keep a copy", (d, w) -> copy(found, size))
                         .setNegativeButton("Play from where it is", (d, w) -> add(found))
-                        .setOnCancelListener(d -> releaseUris(keys))
-                        .show();
+                        .setOnCancelListener(d -> releaseUris(keys)));
             });
         }, "ps-recomp open").start();
     }
@@ -330,7 +328,7 @@ public class PlayActivity extends SDLActivity {
                 for (File dir : copies) {
                     String[] names = dir.list();
                     String name = names != null && names.length > 0 ? names[0] : dir.getName();
-                    new AlertDialog.Builder(this)
+                    Look.show(Look.builder(this)
                             .setTitle("Delete the copy?")
                             .setMessage("This phone keeps a copy of " + name + " ("
                                     + megabytes(Documents.treeSize(dir)) + "). Keep it to play the disc from the copy "
@@ -339,8 +337,7 @@ public class PlayActivity extends SDLActivity {
                                 Documents.deleteTree(dir);
                                 Log.i(TAG, "copy deleted: " + dir);
                             }, "ps-recomp delete").start())
-                            .setNegativeButton("Keep", (d, w) -> Log.i(TAG, "copy kept: " + dir))
-                            .show();
+                            .setNegativeButton("Keep", (d, w) -> Log.i(TAG, "copy kept: " + dir)));
                 }
             });
         }, "ps-recomp forget").start();
@@ -366,11 +363,10 @@ public class PlayActivity extends SDLActivity {
         spin.setIndeterminate(true);
         spin.setPadding(48, 24, 48, 24);
         Log.i(TAG, "opening " + what);
-        return new AlertDialog.Builder(this)
+        return Look.show(Look.builder(this)
                 .setTitle("Opening " + what + "…")
                 .setView(spin)
-                .setCancelable(false)
-                .show();
+                .setCancelable(false));
     }
 
     // A debuggable build's extra "open_delay" (milliseconds) holds a worker
@@ -401,24 +397,22 @@ public class PlayActivity extends SDLActivity {
         long free = new StatFs(getFilesDir().getPath()).getAvailableBytes();
         Log.i(TAG, "copy needs " + need + " bytes, " + free + " free");
         if (need < 0 || need > free) {
-            new AlertDialog.Builder(this)
+            Look.show(Look.builder(this)
                     .setTitle("Not enough space")
                     .setMessage(need < 0 ? "The storage does not say how large the disc is."
                             : "The copy needs " + megabytes(need) + ", and this phone has "
                             + megabytes(free) + " free.")
                     .setPositiveButton("Play from where it is", (d, w) -> add(discs))
-                    .setNegativeButton("Cancel", (d, w) -> release(discs))
-                    .show();
+                    .setNegativeButton("Cancel", (d, w) -> release(discs)));
             return;
         }
         ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(1000);
         bar.setPadding(48, 24, 48, 24);
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = Look.show(Look.builder(this)
                 .setTitle("Copying " + discs.get(0).name)
                 .setView(bar)
-                .setCancelable(false)
-                .show();
+                .setCancelable(false));
         long total = Math.max(need, 1);
         new Thread(() -> {
             long[] done = {0};
@@ -495,6 +489,6 @@ public class PlayActivity extends SDLActivity {
 
     private void tell(String message) {
         Log.w(TAG, message);
-        new AlertDialog.Builder(this).setMessage(message).setPositiveButton("OK", null).show();
+        Look.show(Look.builder(this).setMessage(message).setPositiveButton("OK", null));
     }
 }
