@@ -42,9 +42,26 @@ mdec_read_data :: proc() -> u32 {
 	if mdec.out_pos >= len(mdec.output) {
 		return 0
 	}
-	v := mdec.output[mdec.out_pos]
+	v := mdec.output[block_order(mdec.out_pos)]
 	mdec.out_pos += 1
 	return v
+}
+
+// Where the word a read of the data port gives as the n-th lies in output.
+// The port gives a colour macroblock's four 8x8 blocks one after the other;
+// DMA1, whose order output has, gives its 16 rows.
+@(private)
+block_order :: proc(n: int) -> int {
+	row: int // words of a block's row
+	switch mdec.cmd >> 27 & 3 {
+	case 2: row = 6
+	case 3: row = 4
+	case: return n
+	}
+	size := row * 8 * 4
+	at := n % size
+	block, y, x := at / (row * 8), at / row % 8, at % row
+	return n - at + (y + block / 2 * 8) * row * 2 + block % 2 * row + x
 }
 
 mdec_read_status :: proc() -> u32 {
@@ -203,6 +220,11 @@ mdec_block :: proc(rd: ^Mdec_Reader, blk: ^[64]i32, qt: ^[64]u8) -> bool {
 		}
 		val = clamp(val, -0x400, 0x3ff)
 		blk[q > 0 ? int(ZIGZAG[k]) : k] = val
+		// The last coefficient ends the block: an end code after it is
+		// padding of the next one's, and some encoders write none.
+		if k == 63 {
+			break
+		}
 		if rd.pos >= len(rd.src) {
 			break
 		}
