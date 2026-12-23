@@ -2324,7 +2324,13 @@ micro_wait_pair :: proc(a: ^native.Asm, u: Unit, p: Pair, pc: u32, slow: ^map[st
 			native.br_cmp_imm(a, .Le, .A, 0, skip)
 		}
 		if t != nil {t.same = {}} // vu_wait shifts every flag, the lanes stay
-		native.call(a, IMPORTS[u][.Wait], .A)
+		if a.arch == .Arm64 {
+			// Integer work alone, and nearly every call a program makes: in
+			// one measured, 6,600 of 7,300 a frame. FPCR stays as it is.
+			native.call_no_float(a, IMPORTS[u][.Wait], .A)
+		} else {
+			native.call(a, IMPORTS[u][.Wait], .A)
+		}
 		native.bind(a, skip)
 	}
 	if !slow_pair && p_issue(p) != 0 && has_p {
