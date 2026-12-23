@@ -2,7 +2,9 @@
 //
 // x19 holds the guest state address and x20 the context pointer; T and LD
 // live in w21 and w22, kept across calls. With guest RAM, x23 holds its
-// address and x24 that of its page bytes. A, B and C are w9, w10 and w11,
+// address and x24 that of its page bytes; without, in a function with a pinned
+// import (Asm.pin), those of the import and of a second one (Asm.pin2). A, B
+// and C are w9, w10 and w11,
 // which a call may change. x12, x13 and x16 are temporaries inside one
 // operation. x18 is never touched (the platform register on macOS and
 // Windows). The cached state fields live in w4 to w7, never an argument:
@@ -11,7 +13,7 @@ package native
 
 import "base:intrinsics"
 
-@(private = "file", rodata)
+@(private, rodata)
 A64_REG := [Reg]u32{
 	.A  = 9,
 	.B  = 10,
@@ -35,6 +37,8 @@ PAGES :: 24
 T0 :: 12
 @(private = "file")
 T1 :: 13
+@(private)
+LENT :: 14 // and 15: Asm.lent
 @(private = "file")
 IP0 :: 16
 @(private = "file")
@@ -94,8 +98,12 @@ branch :: proc(a: ^Asm, op: u32, kind: Fixup_Kind, l: Label) {
 	emit32(a, op)
 }
 
+// Whether the frame keeps x23 and x24, for RAM or pinned imports.
+@(private = "file")
+keeps_ram :: proc(a: ^Asm) -> bool {return a.ram.base != "" || a.pin != ""}
+
 a64_prologue :: proc(a: ^Asm, state: int) {
-	ram := a.ram.base != ""
+	ram := keeps_ram(a)
 	emit32(a, 0xa9bc7bfd if ram else 0xa9bd7bfd) // stp x29, x30, [sp, #-64 or -48]!
 	emit32(a, 0x910003fd) // mov x29, sp
 	emit32(a, 0xa90153f3) // stp x19, x20, [sp, #16]
@@ -103,14 +111,36 @@ a64_prologue :: proc(a: ^Asm, state: int) {
 	if ram {emit32(a, 0xa90363f7)} // stp x23, x24, [sp, #48]
 	emit32(a, 0xaa0003e0 | CTX) // mov x20, x0
 	load_imp(a, S, state)
-	if ram {
+	switch {
+	case a.pin != "":
+		load_imp(a, RAM, imp(a, a.pin))
+		if a.pin2 != "" {load_imp(a, PAGES, imp(a, a.pin2))}
+	case ram:
 		load_imp(a, RAM, imp(a, a.ram.base))
 		load_imp(a, PAGES, imp(a, a.ram.pages))
 	}
+	a64_vu_consts(a)
+	if a.round_zero {a64_fpcr(a, true)}
+}
+
+// The register that holds import base's address: a pinned one's, or d, loaded
+// here.
+@(private)
+imp_reg :: proc(a: ^Asm, d: u32, base: string) -> u32 {
+	if a.pin != "" {
+		if base == a.pin {return RAM}
+		if base == a.pin2 {return PAGES}
+	}
+	for l, n in a.lent {
+		if l == base && l != "" {return LENT + u32(n)}
+	}
+	load_imp(a, d, imp(a, base))
+	return d
 }
 
 a64_epilogue :: proc(a: ^Asm, ret := true) {
-	ram := a.ram.base != ""
+	ram := keeps_ram(a)
+	if a.round_zero && a.near == 0 {a64_fpcr(a, false)}
 	if ram {emit32(a, 0xa94363f7)} // ldp x23, x24, [sp, #48]
 	emit32(a, 0xa9425bf5) // ldp x21, x22, [sp, #32]
 	emit32(a, 0xa94153f3) // ldp x19, x20, [sp, #16]
@@ -200,9 +230,17 @@ a64_alu_imm :: proc(a: ^Asm, op: Alu, dst: Reg, v: u32) {
 			emit32(a, (0x11000000 if op == .Add else 0x51000000) | v << 10 | d << 5 | d)
 			return
 		}
+		if -v < 4096 {
+			emit32(a, (0x51000000 if op == .Add else 0x11000000) | -v << 10 | d << 5 | d)
+			return
+		}
 		movw(a, T0, v)
 		rrr(a, ALU_RRR[op], d, d, T0)
 	case .And, .Or, .Xor:
+		if f, ok := logical_run(v); ok {
+			emit32(a, (0x12000000 if op == .And else 0x32000000 if op == .Or else 0x52000000) | f | d << 5 | d) // and, orr, eor #v
+			return
+		}
 		movw(a, T0, v)
 		rrr(a, ALU_RRR[op], d, d, T0)
 	case .Shl:
@@ -222,11 +260,26 @@ a64_alu_imm :: proc(a: ^Asm, op: Alu, dst: Reg, v: u32) {
 a64_vec_ldst :: proc(a: ^Asm, v: Vreg, off: u32, store: bool, base := "") {
 	assert(off % 16 == 0 && off / 16 < 4096, "native: state offset")
 	n: u32 = S
+	pinned := base != "" && base == a.pin
 	if base != "" {
-		load_imp(a, IP0, imp(a, base))
-		n = IP0
+		if pinned && !store {
+			if r := a64_vf_find(a, off); r >= 0 {
+				a64_vec_copy(a, v, Vreg(r))
+				return
+			}
+		}
+		n = imp_reg(a, IP0, base)
+	}
+	if !store && (base == "" || base == a.lent[1]) {
+		for k in 0 ..< a.kregs {
+			if a.kreg[k] == off {
+				a64_vec_copy(a, v, Vreg(16 + k))
+				return
+			}
+		}
 	}
 	emit32(a, (0x3d800000 if store else 0x3dc00000) | off / 16 << 10 | n << 5 | u32(v)) // str/ldr q
+	if pinned && store {a64_vf_stored(a, off, v)}
 }
 
 // Through x16 = buf and q0.
@@ -241,9 +294,10 @@ a64_vec_funnel8 :: proc(a: ^Asm, dst, lo, hi: u32, buf: int) {
 }
 
 // Through x16 = the import's address.
-a64_vec_ldst_at :: proc(a: ^Asm, v: Vreg, base: int, store: bool) {
-	load_imp(a, IP0, base)
-	rrr(a, 0x3ca06800 if store else 0x3ce06800, u32(v), IP0, A64_REG[.A]) // str/ldr q, [x16, x9]
+a64_vec_ldst_at :: proc(a: ^Asm, v: Vreg, base: string, store: bool) {
+	if store && base != "" && base == a.pin {a.vf = {}} // any field
+	n := imp_reg(a, IP0, base)
+	rrr(a, 0x3ca06800 if store else 0x3ce06800, u32(v), n, A64_REG[.A]) // str/ldr q, [x16, x9]
 }
 
 a64_vec_op :: proc(a: ^Asm, op: Vop, dst, src: Vreg) {
@@ -396,7 +450,16 @@ a64_vec_shuf32 :: proc(a: ^Asm, dst, src: Vreg, lanes: [4]u8) {
 		emit32(a, 0x4e000400 | (u32(lanes[0]) << 3 | 4) << 16 | n << 5 | d) // dup .4s
 		return
 	}
+	// The rotation of src that has the most lanes in place, then the others.
+	best, right := 0, -1
+	for r in 0 ..< 4 {
+		same := 0
+		for l, k in lanes {same += int(int(l) == (k + r) & 3)}
+		if same > right {best, right = r, same}
+	}
+	emit32(a, 0x6e000000 | n << 16 | u32(4 * best) << 11 | n << 5 | d) // ext .16b
 	for l, k in lanes {
+		if int(l) == (k + best) & 3 {continue}
 		emit32(a, 0x6e000400 | (u32(k) << 3 | 4) << 16 | u32(l) << 13 | n << 5 | d) // ins .s
 	}
 }
@@ -413,18 +476,26 @@ a64_vec_shuf16 :: proc(a: ^Asm, dst, src: Vreg, lanes: [4]u8) {
 
 // Through x16. ld1r takes no offset, so a nonzero off costs an add.
 a64_vec_splat_load :: proc(a: ^Asm, dst: Vreg, base: string, off: u32) {
-	load_imp(a, IP0, imp(a, base))
+	if base != "" && base == a.pin {
+		if r := a64_vf_find(a, off); r >= 0 {
+			emit32(a, 0x4e000400 | (off / 4 & 3 << 3 | 4) << 16 | u32(r) << 5 | u32(dst)) // dup .4s
+			return
+		}
+	}
+	n := imp_reg(a, IP0, base)
 	if off != 0 {
 		assert(off < 4096, "native: import offset")
-		emit32(a, 0x91000000 | off << 10 | IP0 << 5 | IP0) // add x16, x16, #off
+		emit32(a, 0x91000000 | off << 10 | n << 5 | IP0) // add x16, xn, #off
+		n = IP0
 	}
-	emit32(a, 0x4d40c800 | IP0 << 5 | u32(dst)) // ld1r .4s
+	emit32(a, 0x4d40c800 | n << 5 | u32(dst)) // ld1r .4s
 }
 
 // Each lane's sign as a bit 16 apart, gathered by a multiply: lane k's
 // bit 16k times 1 << (51 - 17k) lands on bit 51 - k, and every other
 // product below bit 48. Through x16.
 a64_vec_signs :: proc(a: ^Asm, dst: Reg, v: Vreg) {
+	if a64_vu_signs(a, dst, v) {return}
 	n, d := u32(v), A64_REG[dst]
 	emit32(a, 0x6f000400 | 33 << 16 | n << 5 | n) // ushr .4s, #31
 	emit32(a, 0x0e612800 | n << 5 | n) // xtn .4h
@@ -440,7 +511,8 @@ a64_vec_signs :: proc(a: ^Asm, dst: Reg, v: Vreg) {
 // Through x16.
 a64_imp_ldst :: proc(a: ^Asm, r: Reg, base: string, store: bool, off: u32, w: Width, signed: bool) {
 	assert(w == .B16 || w == .B32, "native: import access width")
-	load_imp(a, IP0, imp(a, base))
+	n := imp_reg(a, IP0, base)
+	if store && base == a.pin {a64_vf_stored(a, off, nil)}
 	size: u32 = 2 if w == .B16 else 4
 	op: u32
 	switch {
@@ -453,10 +525,10 @@ a64_imp_ldst :: proc(a: ^Asm, r: Reg, base: string, store: bool, off: u32, w: Wi
 	}
 	if off % size == 0 && off / size < 4096 {
 		// The scaled form: strh, str w, ldrsh w, ldrh, ldr w.
-		emit32(a, op | 0x01000000 | off / size << 10 | IP0 << 5 | A64_REG[r])
+		emit32(a, op | 0x01000000 | off / size << 10 | n << 5 | A64_REG[r])
 	} else {
 		assert(off < 256, "native: import offset")
-		emit32(a, op | off << 12 | IP0 << 5 | A64_REG[r])
+		emit32(a, op | off << 12 | n << 5 | A64_REG[r])
 	}
 }
 
@@ -541,7 +613,12 @@ a64_div_wide :: proc(a: ^Asm, signed: bool, lo, hi: u32, x, y: Reg) {
 	ldst(a, 0xb9000000, T1, S, hi, 4)
 }
 
+// A round_zero function's call runs with the host's FPCR, and its constants
+// are loaded again after.
 a64_call :: proc(a: ^Asm, k: int, args: []Reg) {
+	assert(a.lent == {}, "native: a call from a macro op with lent registers")
+	rz := a.round_zero && a.near == 0
+	if rz {a64_fpcr(a, false)}
 	for r, n in args {
 		rrr(a, 0x2a0003e0, u32(n), 0, A64_REG[r]) // mov wn, r
 	}
@@ -549,6 +626,9 @@ a64_call :: proc(a: ^Asm, k: int, args: []Reg) {
 	load_imp(a, IP0, k)
 	emit32(a, 0xd63f0000 | IP0 << 5) // blr x16
 	rrr(a, 0x2a0003e0, A64_REG[.A], 0, 0) // mov w9, w0
+	a.vf = {}
+	a64_vu_consts(a)
+	if rz {a64_fpcr(a, true)}
 }
 
 // a64_call's sequence with no arguments, to a label in the code.
@@ -627,6 +707,25 @@ logical :: proc(v: u32) -> u32 {
 	n := u32(intrinsics.count_trailing_zeros(~(v >> lo)))
 	assert(v != 0 && n < 32 && v >> lo == 1 << n - 1, "native: logical immediate")
 	return (32 - lo) % 32 << 16 | (n - 1) << 10
+}
+
+// logical for any v that is one run of ones, or one but for one of zeros; ok
+// false for the others.
+@(private = "file")
+logical_run :: proc(v: u32) -> (f: u32, ok: bool) {
+	if v == 0 || v == max(u32) {return 0, false}
+	if x := v >> u32(intrinsics.count_trailing_zeros(v)); x & (x + 1) == 0 {return logical(v), true}
+	z := ~v
+	lo := u32(intrinsics.count_trailing_zeros(z))
+	if x := z >> lo; x & (x + 1) != 0 {return 0, false}
+	n := u32(intrinsics.count_ones(z)) // zeros at lo ..< lo + n; the ones start at lo + n
+	return (32 - (lo + n)) % 32 << 16 | (32 - n - 1) << 10, true
+}
+
+// A = (A & mask) << by, mask below 2^k ones.
+a64_mask_shl :: proc(a: ^Asm, r: Reg, mask, by: u32) {
+	d := A64_REG[r]
+	emit32(a, 0x53000000 | (32 - by) << 16 | (u32(intrinsics.count_ones(mask)) - 1) << 10 | d << 5 | d) // ubfiz
 }
 
 // w12 = the RAM offset of the guest address in A, rounded down to align;
@@ -818,4 +917,99 @@ a64_return :: proc(a: ^Asm) {
 // A slow routine's call into the runtime keeps the link register on the stack.
 a64_slow_frame :: proc(a: ^Asm, enter: bool) {
 	emit32(a, 0xa9bf7bfd if enter else 0xa8c17bfd) // stp x29, x30, [sp, #-16]! / ldp x29, x30, [sp], #16
+}
+
+// ---------------------------------------------------------------- the EE's (recomp/r5900)
+
+a64_state_zero :: proc(a: ^Asm, off: u32) {
+	ldst(a, 0xb9000000, ZR, S, off, 4)
+}
+
+// arm64, state fields of a function that caches none: the 64-bit one at off =
+// src sign-extended, or v, or the 64-bit one at from.
+a64_store_sx :: proc(a: ^Asm, off: u32, src: Reg) {
+	emit32(a, 0x93407c00 | A64_REG[src] << 5 | T0) // sxtw x12, w
+	ldst(a, 0xf9000000, T0, S, off, 8)
+}
+
+a64_store_imm64 :: proc(a: ^Asm, off: u32, v: i32) {
+	t := u32(ZR)
+	switch {
+	case v == 0:
+	case v > 0:
+		movw(a, T0, u32(v))
+		t = T0
+	case:
+		n := ~u32(v) // movn, and movk of the high half where it is not ones
+		emit32(a, 0x92800000 | (n & 0xffff) << 5 | T0)
+		if n >> 16 != 0 {emit32(a, 0xf2a00000 | u32(v) >> 16 << 5 | T0)}
+		t = T0
+	}
+	ldst(a, 0xf9000000, t, S, off, 8)
+}
+
+a64_copy64 :: proc(a: ^Asm, off, from: u32) {
+	ldst(a, 0xf9400000, T0, S, from, 8)
+	ldst(a, 0xf9000000, T0, S, off, 8)
+}
+
+// arm64: the f32 field at off into lane 0 of v, or it into the field.
+a64_f32_ldst :: proc(a: ^Asm, v: Vreg, off: u32, store: bool) {
+	ldst(a, 0xbd000000 if store else 0xbd400000, u32(v), S, off, 4)
+}
+
+a64_f32_get :: proc(a: ^Asm, r: Reg, v: Vreg) {emit32(a, 0x1e260000 | u32(v) << 5 | A64_REG[r])} // fmov w, s
+a64_f32_put :: proc(a: ^Asm, v: Vreg, r: Reg) {emit32(a, 0x1e270000 | A64_REG[r] << 5 | u32(v))} // fmov s, w
+
+// arm64: V2 = V0 op V1 of f32s as the host rounds, then to far where that may
+// not be the PS2's (ps2/cpu fspecial): for .Fadd and .Fsub where the result
+// is below 2^-100 or has exponent 255, for .Fmul and .Fdiv where it or an
+// operand, whose fields are at x and y too, has exponent 0 or 255. An operand
+// of exponent 255 makes a host result of exponent 255, or 0 as a divisor. A
+// denormal one, which the PS2 reads as 0, does not move a sum of 2^-100 or
+// more: the other operand is then 2^-101 or more, with half a last bit past
+// every denormal. Uses A, B and C.
+a64_f32_op :: proc(a: ^Asm, op: Vop, x, y: u32, far: Label) {
+	OPS := #partial [Vop]u32{.Fadd = 0x1e202800, .Fsub = 0x1e203800, .Fmul = 0x1e200800, .Fdiv = 0x1e201800}
+	A, B, C := A64_REG[.A], A64_REG[.B], A64_REG[.C]
+	rrr(a, OPS[op], 2, 0, 1)
+	if op == .Fadd || op == .Fsub {
+		a64_f32_get(a, .C, .V2)
+		emit32(a, 0x53000000 | 23 << 16 | 30 << 10 | C << 5 | C) // ubfx w11, w11, #23, #8
+		emit32(a, 0x51000000 | 27 << 10 | C << 5 | C) // sub w11, w11, #27
+		a64_br_cmp_imm(a, .Geu, .C, 255 - 27, far)
+		return
+	}
+	EXP :: u32(0x7f800000)
+	ccmp :: proc(a: ^Asm, n: u32) {emit32(a, 0x7a400800 | 1 << 12 | n << 5 | 4)} // ccmp wn, #0, #4, ne: Z stays set
+	ldst(a, 0xb9400000, A, S, x, 4)
+	emit32(a, 0x7200001f | logical(EXP) | A << 5) // tst w9, #EXP
+	if y != x {
+		ldst(a, 0xb9400000, B, S, y, 4)
+		emit32(a, 0x12000000 | logical(EXP) | B << 5 | B) // and w10, w10, #EXP
+		ccmp(a, B)
+	}
+	a64_f32_get(a, .C, .V2)
+	emit32(a, 0x11400000 | 0x800 << 10 | C << 5 | C) // add w11, w11, #0x800000: bits 24-30 are 0 for 0 and 255
+	emit32(a, 0x12000000 | logical(0x7f000000) | C << 5 | C) // and w11, w11, #0x7f000000
+	ccmp(a, C)
+	branch(a, 0x54000000 | CC[.Eq], .A64_B19, far)
+}
+
+// arm64: r = ps2/cpu fkey of the f32 bits in r: 0 for exponent 0, else the
+// magnitude, negated when the sign is set. Uses C.
+a64_f32_key :: proc(a: ^Asm, r: Reg) {
+	d, c := A64_REG[r], A64_REG[.C]
+	emit32(a, 0x12000000 | logical(0x7fffffff) | d << 5 | c) // and w11, w, #0x7fffffff
+	emit32(a, 0x7200001f | logical(0x7f800000) | d << 5) // tst w, #EXP
+	emit32(a, 0x1a800000 | ZR << 16 | 1 << 12 | c << 5 | c) // csel w11, w11, wzr, ne
+	emit32(a, 0x7100001f | d << 5) // cmp w, #0
+	emit32(a, 0x5a800400 | c << 16 | 0xa << 12 | c << 5 | d) // cneg w, w11, lt (csneg w, w11, w11, ge)
+}
+
+// arm64: bit at of the state field at off = A's bit 0. Uses B.
+a64_state_bit :: proc(a: ^Asm, off, at: u32) {
+	ldst(a, 0xb9400000, A64_REG[.B], S, off, 4)
+	emit32(a, 0x33000000 | (32 - at) % 32 << 16 | A64_REG[.A] << 5 | A64_REG[.B]) // bfi w10, w9, #at, #1
+	ldst(a, 0xb9000000, A64_REG[.B], S, off, 4)
 }

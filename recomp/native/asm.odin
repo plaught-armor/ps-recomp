@@ -280,6 +280,13 @@ Asm :: struct {
 	// function that makes no RAM access, whose slot nothing changes while
 	// it runs.
 	pin:       string,
+	// arm64: with pin, a second import held so (pin_second), for the same
+	// accesses.
+	pin2:      string,
+	// arm64: which fields of pin its last stores left in registers
+	// (arm64_vu.odin). Nothing past a label or a call.
+	vf:        Vf_Cache,
+	cold_arg:  u32, // the arg of the out_of_line body being emitted
 	// x86-64: the register holds pin's address plus pin_bias, from the
 	// slot pin_slot, "<pin>+<bias>" (state_bias's form), which puts more
 	// of the import's fields in a disp8's reach. 0 and "": none. Set with
@@ -300,8 +307,8 @@ Asm :: struct {
 	// wasm32: a generated function has type (ctx: i32) -> (), an Odin
 	// proc(), and takes no entry pc (entry_pc is then unavailable).
 	ctx_only:  bool,
-	// x86-64: the function being emitted runs its float code with MXCSR at
-	// MXCSR_RZ (func_begin's round_zero): set at each entry, MXCSR_RN put
+	// x86-64 and arm64 (FPCR, a64_fpcr): the function being emitted runs its
+	// float code with MXCSR at MXCSR_RZ (func_begin's round_zero): set at each entry, MXCSR_RN put
 	// back at each exit, around each call out of the function, and inside
 	// each near region (near_begin).
 	round_zero: bool,
@@ -312,9 +319,13 @@ Asm :: struct {
 	// x86-64 SysV: the state fields at these offsets (kregs of them), which
 	// nothing stores while the function runs, held in vector registers no
 	// Vreg names (func_begin's consts): loaded at each entry and after each
-	// call, and a vec_load of one is a register copy.
-	kreg:       [4]u32,
+	// call, and a vec_load of one is a register copy. arm64: a round_zero
+	// function's A64_VU_CONSTS.
+	kreg:       [8]u32,
 	kregs:      int,
+	// arm64: imports whose addresses are in x14 and x15 for the code of one VU
+	// macro op (a64_lend).
+	lent:       [2]string,
 	near:       int, // the near regions open
 	// x86-64: 1 + the import whose address rdx holds, 0 when none is known.
 	// An import access through rdx loads its slot only when dx names
@@ -389,6 +400,7 @@ state_bias :: proc(a: ^Asm, slot: string) {
 // other hosts pin the import as is. A constant, it outlives the Asm.
 pin_import :: proc(a: ^Asm, slot: string) {
 	a.pin, a.pin_slot, a.pin_bias = slot, "", 0
+	a.pin2, a.vf = "", {}
 	i := strings.last_index_byte(slot, '+')
 	if i < 0 {return}
 	a.pin = slot[:i]
@@ -396,6 +408,12 @@ pin_import :: proc(a: ^Asm, slot: string) {
 	bias, ok := strconv.parse_uint(slot[i + 1:], 10)
 	assert(i > 0 && ok && bias > 0 && bias < 0x8000_0000, "native: pin bias")
 	a.pin_slot, a.pin_bias = slot, u32(bias)
+}
+
+// Asm.pin2, after pin_import: nothing off arm64.
+pin_second :: proc(a: ^Asm, name: string) {
+	assert(a.pin != "", "native: a second pin alone")
+	if a.arch == .Arm64 {a.pin2 = name}
 }
 
 // The import slot the x86-64 prologue loads rbx from for a function of
@@ -435,6 +453,9 @@ Cold :: struct {
 	far, done, slow: Label,
 	body:            proc(a: ^Asm), // set: emitted at far instead of a call of slow
 	wm:              Wide_Mode, // the branch's, a body's too
+	arg:             u32, // Asm.cold_arg for body
+	vf:              Vf_Cache, // the branch's, which done has again
+	calls:           bool, // body calls out, so vf is loaded again after it
 }
 
 // A fastmem load (Asm.fastmem): its instruction at code offset site, as
@@ -466,7 +487,7 @@ Shared :: struct {
 	state: string,
 	bias:  u32,
 	kregs: int,
-	kreg:  [4]u32,
+	kreg:  [8]u32,
 	at:    Label,
 }
 
@@ -726,6 +747,16 @@ bind :: proc(a: ^Asm, l: Label) {
 		return
 	}
 	a.labels[l] = len(a.code)
+	a.vf = {}
+}
+
+// bind, of a label every branch to which leaves what the registers hold of
+// the pinned import (Asm.vf) as it is here: out_of_line's done, or a jump
+// over code that stores no 16-byte field and calls nothing.
+bind_keep :: proc(a: ^Asm, l: Label) {
+	vf := a.vf
+	bind(a, l)
+	a.vf = vf
 }
 
 @(private)
@@ -757,20 +788,24 @@ get32 :: proc(a: ^Asm, at: int) -> u32 {
 // holding the address of the guest register file, kept in a fixed host
 // register for the state_* operations. A vec_load or vec_store through
 // import state uses that register too, rather than reading the slot.
-// With round_zero (x86-64 only), the function's float code runs with MXCSR
-// at MXCSR_RZ, but for its near regions and its calls out (Asm.round_zero).
+// With round_zero (not wasm32), the function's float code runs with MXCSR
+// at MXCSR_RZ, arm64's FPCR as a64_fpcr's, but for its near regions and its
+// calls out (Asm.round_zero).
 //
 // consts: at most four state fields (offsets, each a multiple of 16) the
 // function reads often and nothing stores while it runs. x86-64 SysV holds
-// them in registers (Asm.kreg); elsewhere they are plain fields: Win64's
-// spare vector registers are callee-saved, and the others have no spare.
+// them in registers (Asm.kreg); Win64's spare vector registers are
+// callee-saved, and wasm32 has no spare, so there they are plain fields. On
+// arm64 a round_zero function gives the A64_VU_CONSTS that arm64_vu.odin
+// names, and any other's are plain fields.
 func_begin :: proc(a: ^Asm, state: string, round_zero := false, consts: []u32 = nil) -> int {
-	assert(!round_zero || a.arch == .X64_SysV || a.arch == .X64_Win, "native: round_zero off x86-64")
-	assert(len(consts) <= len(a.kreg), "native: too many consts")
+	assert(!round_zero || a.arch != .Wasm32, "native: round_zero on wasm32")
+	assert(len(consts) <= 4 || a.arch == .Arm64 && round_zero, "native: too many consts")
 	if a.arch == .Wasm32 {return wasm_func_begin(a, state)}
 	a.round_zero = round_zero
 	a.kregs = 0
-	if a.arch == .X64_SysV {
+	assert(a.arch != .Arm64 || !round_zero || len(consts) == A64_VU_CONSTS, "native: arm64's constants")
+	if a.arch == .X64_SysV || a.arch == .Arm64 && round_zero {
 		for off, n in consts {
 			assert(off % 16 == 0, "native: const offset")
 			a.kreg[n] = off
@@ -918,9 +953,10 @@ func_end :: proc(a: ^Asm, left := "") {
 	for c in a.cold {
 		bind(a, c.far)
 		if c.body != nil {
-			a.wm = c.wm
+			a.wm, a.cold_arg = c.wm, c.arg
 			c.body(a)
-			a.wm = {}
+			a64_vf_reload(a, c.vf if c.calls else {})
+			a.wm, a.vf = {}, {}
 			jmp(a, c.done)
 			continue
 		}
@@ -946,7 +982,9 @@ func_end :: proc(a: ^Asm, left := "") {
 // nothing. Regions nest, and no jump enters one from outside it.
 near_begin :: proc(a: ^Asm) {
 	if !a.round_zero {return}
-	if a.near == 0 {x64_mxcsr(a, MXCSR_RN)}
+	if a.near == 0 {
+		if a.arch == .Arm64 {a64_fpcr(a, false)} else {x64_mxcsr(a, MXCSR_RN)}
+	}
 	a.near += 1
 }
 
@@ -954,7 +992,9 @@ near_end :: proc(a: ^Asm) {
 	if !a.round_zero {return}
 	assert(a.near > 0, "native: near_end without near_begin")
 	a.near -= 1
-	if a.near == 0 {x64_mxcsr(a, MXCSR_RZ)}
+	if a.near == 0 {
+		if a.arch == .Arm64 {a64_fpcr(a, true)} else {x64_mxcsr(a, MXCSR_RZ)}
+	}
 }
 
 // Return from the function.
@@ -1037,6 +1077,8 @@ state_store_imm :: proc(a: ^Asm, off: u32, v: u32) {
 	case .Arm64:
 		if k >= 0 {
 			a64_cache_imm(a, k, v)
+		} else if v == 0 {
+			a64_state_zero(a, off)
 		} else {
 			a64_mov_imm(a, .C, v)
 			a64_state_store(a, off, .C)
@@ -1548,6 +1590,7 @@ rn_by_bits :: proc(a: ^Asm) -> bool {
 // only where integer ops round: the hot path's exponent is 1..254.
 // Uses B, C and V0-V3.
 float_div_rn :: proc(a: ^Asm, clamp := false) {
+	assert(!vu_arm(a), "native: arm64 divides in vu_quotient")
 	if !rn_by_bits(a) {
 		float_op(a, .Fdiv, .A, .B)
 		if clamp {fclamp_gpr(a, .A, .C)}
@@ -1585,6 +1628,7 @@ fclamp_gpr :: proc(a: ^Asm, r, t: Reg) {
 // float_sqrt, as float_div_rn rounds: sqrtsd's root of an f32 value is
 // never an f32 midpoint either. Uses C, V0 and V2.
 float_sqrt_rn :: proc(a: ^Asm) {
+	assert(!vu_arm(a), "native: arm64's root is in vu_quotient")
 	if !rn_by_bits(a) {
 		float_sqrt(a, .A)
 		return
@@ -1784,7 +1828,7 @@ vec_ldst_at :: proc(a: ^Asm, v: Vreg, base: string, store: bool) {
 	case .X64_SysV, .X64_Win:
 		x64_vec_ldst_at(a, v, base, store)
 	case .Arm64:
-		a64_vec_ldst_at(a, v, imp(a, base), store)
+		a64_vec_ldst_at(a, v, base, store)
 	case .Wasm32:
 		wasm_vec_ldst_at(a, v, imp(a, base), store)
 	}
@@ -2221,11 +2265,13 @@ call_label :: proc(a: ^Asm, l: Label) {
 // A rare path out of line: code branches to far, body is emitted at the
 // end of the function (where the hot path's straight run does not carry
 // it), then jumps back to done, which the caller binds after the branch.
-// body runs in the same register and rounding state as the branch.
-out_of_line :: proc(a: ^Asm, body: proc(a: ^Asm)) -> (far, done: Label) {
+// body runs in the same register and rounding state as the branch, and finds
+// arg in Asm.cold_arg. It stores no 16-byte field of the pinned import, and
+// calls says it calls out, off x86-64.
+out_of_line :: proc(a: ^Asm, body: proc(a: ^Asm), arg: u32 = 0, calls := false) -> (far, done: Label) {
 	cold_check(a)
 	far, done = new_label(a), new_label(a)
-	append(&a.cold, Cold{far = far, done = done, body = body, wm = a.wm})
+	append(&a.cold, Cold{far = far, done = done, body = body, wm = a.wm, arg = arg, vf = a.vf, calls = calls})
 	return
 }
 

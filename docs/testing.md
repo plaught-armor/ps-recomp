@@ -39,6 +39,7 @@ odin run tests/gs_texpack -collection:ps=.
 odin run tests/vu_macro -collection:ps=.
 odin run tests/vu_micro -collection:ps=.
 odin run tests/vu_native -collection:ps=. -o:speed
+odin run tests/vu_exact -collection:ps=. -o:speed
 odin run tests/vu_rz -collection:ps=. -o:speed   # x86-64 only
 odin run tests/vu_round -collection:ps=. -o:speed
 odin build tests/vu_round -collection:ps=. -o:speed -target:wasi_wasm32 -target-features:atomics,bulk-memory -extra-linker-flags:"--export-table --growable-table --shared-memory --import-memory --export-memory --max-memory=4294967296" -out:vu_round.wasm
@@ -215,6 +216,7 @@ from the jobs beside it.
 | `ee_emit` | The EE recompiler's inline MMI, multiply-add and FPU code against the interpreter |
 | `vu_micro` | Whole VU microprograms through the VU recompiler against the interpreter |
 | `vu_native` | VU microprograms through the native backend against the interpreter |
+| `vu_exact` | Every VU arithmetic op the native backend compiles, with every dest mask and broadcast, in a VU1 program and as an EE macro instruction, and the EE FPU's ops, against the interpreter bit for bit: every pair and triple of edge values, then random operands near ties and both ends of the range. It prints a hash of each op's results, so that an arm64 build under an emulator can leave the interpreter out (`VU_EXACT_INTERP=0`) and be compared with an x86-64 run; `VU_EXACT_RUNS` sets how many random ones |
 | `vu_programs` | Not a test: the VU microprograms `vu`, `vu_macro`, `vu_micro` and `vu_native` share |
 | `rng` | Not a test: the default random stream, buffered, for `ee_emit`, `vu_macro` and `vu_native` |
 | `gencases` | Not a test: builds and runs the cases `vu_macro`, `vu_micro` and `ee_emit` generate, reusing the last build while nothing it is built from changed |

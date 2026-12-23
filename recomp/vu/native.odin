@@ -105,6 +105,8 @@ VU_23, VU_ONE, VU_MASK29, VU_ABS64, VU_TINY64 :: 464, 480, 496, 512, 528
 VU_ITOF_BIAS, VU_ITOF_EDGE :: 544, 560 // ITOF's lane range test in a round_zero function
 @(private = "file")
 VU_CUT :: 576 // 0xffffff00: add_cut_rz's mask shifted by the field difference
+@(private = "file")
+VU_NMAX, VU_SHIFT, VU_BITS, VU_CLIP_BITS :: 592, 608, 640, 656 // arm64's (native.A64_Vu, native.vu_clip)
 
 // The offsets of vi and the other registers from vf in vu.Vu, which
 // ps2/native.odin asserts: they are reached through import vf, which a
@@ -215,6 +217,17 @@ MEM_QUADS := [Unit]u32 {
 clip :: proc(a: ^native.Asm, u: Unit, w: u32) -> bool {
 	fs, ft := (w >> 11) & 31, (w >> 16) & 31
 	vf := IMPORTS[u][.Vf]
+	if a.arch == .Arm64 {
+		native.vec_load(a, .V0, 16 * fs, vf)
+		native.vec_splat_load(a, .V1, vf, 16 * ft + 12)
+		native.vu_clip(a, VU_CLIP_BITS)
+		native.imp_load(a, .B, vf, VU_CLIP)
+		native.alu_imm(a, .Shl, .B, 6)
+		native.alu(a, .Or, .A, .B)
+		native.alu_imm(a, .And, .A, 0xffffff)
+		native.imp_store(a, vf, .A, VU_CLIP)
+		return true
+	}
 	bound := native.new_label(a)
 	native.mov_imm(a, .LD, 0)
 	// B = |ft.w| + 1, at least the smallest normal: a magnitude above
@@ -291,7 +304,7 @@ div :: proc(a: ^native.Asm, u: Unit, w, key: u32, status: bool, q: u32 = VU_Q, m
 			native.alu(a, .Sub, .C, .LD)
 			native.mov(a, .LD, .C)
 		}
-		native.bind(a, flags)
+		native.bind_keep(a, flags)
 		native.imp_store(a, IMPORTS[u][.Vf], .LD, VU_Q_FLAGS)
 		if merge {status_merge(a, u, .LD)}
 	}
@@ -478,6 +491,10 @@ merge_dest :: proc(a: ^native.Asm, dest: u32) {
 		native.vec_blend32(a, .V0, .V1, .V0, lanes)
 		return
 	}
+	if a.arch == .Arm64 {
+		native.vu_merge(a, dest)
+		return
+	}
 	native.vec_load(a, .V2, VU_DEST + 16 * dest, K)
 	native.vec_op(a, .And, .V0, .V2)
 	native.vec_op(a, .Andn, .V2, .V1)
@@ -509,6 +526,29 @@ vf_put_gpr :: proc(a: ^native.Asm, u: Unit, ft, dest: u32) {
 kick_check :: proc(a: ^native.Asm, u: Unit) {
 	if u != .VU1 || !kick_timed {return}
 	vf := IMPORTS[u][.Vf]
+	if a.arch == .Arm64 {
+		// The call out of line, so the path past it keeps what its registers
+		// hold (native.Asm.vf).
+		far, done := native.out_of_line(a, proc(a: ^native.Asm) {
+			vf := IMPORTS[.VU1][.Vf]
+			pend := a.cold_arg
+			if pend != 0 {
+				native.imp_load(a, .C, vf, VU_CYCLE)
+				native.alu_imm(a, .Add, .C, pend)
+				native.imp_store(a, vf, .C, VU_CYCLE)
+			}
+			native.call_no_float(a, IMPORTS[.VU1][.Kick_Store], .A)
+			if pend != 0 {
+				native.imp_load(a, .C, vf, VU_CYCLE)
+				native.alu_imm(a, .Sub, .C, pend)
+				native.imp_store(a, vf, .C, VU_CYCLE)
+			}
+		}, cycle_pend, calls = true)
+		native.imp_load(a, .C, vf, VU_KICK)
+		native.br_zero(a, .C, far, nonzero = true)
+		native.bind_keep(a, done)
+		return
+	}
 	skip := native.new_label(a)
 	native.imp_load(a, .C, vf, VU_KICK)
 	native.br_zero(a, .C, skip)
@@ -816,7 +856,7 @@ land_pending :: proc(a: ^native.Asm, u: Unit, q: bool) {
 	native.imp_load(a, .A, vf, next)
 	native.imp_store(a, vf, .A, reg)
 	pend_clear(a, u, bit)
-	native.bind(a, skip)
+	native.bind_keep(a, skip)
 }
 
 // At a loop's park, as vu.vu_settled: go to stay unless nothing is
@@ -919,8 +959,7 @@ lq_sq :: proc(a: ^native.Asm, u: Unit, w, key, pc: u32) {
 	if key >= 0x36 {native.alu_imm(a, .Sub, .A, 1)}
 	win := window_begin(a, u)
 	if key >= 0x36 && r != 0 {vi_put(a, u, r)}
-	native.alu_imm(a, .And, .A, MEM_QUADS[u])
-	native.alu_imm(a, .Shl, .A, 4)
+	quad_index(a, u)
 	quad(a, u, store, dest, fs if store else ft)
 	// vi[r] is unchanged by quad, which loses B.
 	if key < 0x36 && r != 0 {
@@ -985,6 +1024,10 @@ window_call :: proc(a: ^native.Asm, lw, pc: u32) {
 // float_sqrt_rn). Uses C, LD and V0-V3.
 @(private = "file")
 quotient :: proc(a: ^native.Asm, key: u32) {
+	if native.vu_arm(a) {
+		native.vu_quotient(a, key)
+		return
+	}
 	if key != 0x39 {native.fclamp_gpr(a, .A, .C)}
 	native.fclamp_gpr(a, .B, .C)
 	store, fmax := native.new_label(a), native.new_label(a)
@@ -1048,6 +1091,18 @@ efu :: proc(a: ^native.Asm, u: Unit, lw: u32) {
 // Code for VU0 macro op w as vu.vu_op runs it, or false to leave it there.
 // MAC and status are always computed: CFC2 can read them at any time.
 native_macro :: proc(a: ^native.Asm, w: u32) -> bool {
+	if a.arch == .Arm64 && (w & 63 < 0x30 || w & 63 >= 0x3c && (w >> 4) & 0x7c | w & 3 < 0x34) {
+		// An op on vf registers alone, which calls nothing: ITOF, MOVE, MR32,
+		// MAX and MINI need no constants, the rest take arm64's.
+		plain: bool
+		switch key := w & 63 if w & 63 < 0x3c else (w >> 4) & 0x7c | w & 3 | 0x100; key {
+		case 0x10 ..= 0x17, 0x1d, 0x1f, 0x2b, 0x2f: plain = true // MAX, MINI
+		case 0x110 ..= 0x113, 0x130, 0x131, 0x12f: plain = true // ITOF, MOVE, MR32, NOP
+		}
+		native.a64_lend(a, IMPORTS[Unit.VU0][.Vf], "" if plain else K, nil if plain else ARM_CONSTS[:])
+		defer native.a64_lend_end(a)
+		return op(a, .VU0, w, .Mac_Status, pc = PC_MACRO, macro = true)
+	}
 	return op(a, .VU0, w, .Mac_Status, pc = PC_MACRO, macro = true)
 }
 
@@ -1141,7 +1196,17 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 	// are the ops' operands (vec_op_field), not loads. Loses t1, t2 and t3.
 	// With AVX-512 and the masks in kregs a round_zero clamp is 3 ops: the
 	// magnitude's min, then the sign back in by one ternlog.
-	clamp :: proc(a: ^native.Asm, x, t1, t2, t3: native.Vreg) {
+	// On arm64 in a round_zero function it leaves the denormal lanes to
+	// FPCR's FZ, for an op to flush as it reads them.
+	clamp :: proc(a: ^native.Asm, x, t1, t2, t3: native.Vreg, flush := false) {
+		if native.vu_arm(a) && !flush {
+			native.vu_clamp(a, x)
+			return
+		}
+		if native.vu_consts(a) {
+			native.vu_clamp_flush(a, x, t1)
+			return
+		}
 		if a.arch == .Wasm32 {
 			native.ps2_clamp(a, x)
 			return
@@ -1156,7 +1221,7 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 		}
 		native.vec_op_field3(a, .Andf, t1, x, t3, VU_SIGN, K)
 		native.vec_op(a, .Xorf, x, t1) // the magnitude
-		if round_zero(a) {
+		if round_zero(a) && !flush {
 			native.vec_op_field(a, .Min32p, x, t3, VU_MAX, K)
 			native.vec_op(a, .Orf, x, t1)
 			return
@@ -1179,6 +1244,7 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 		known[r] &~= u8(dest)
 		if clamped {known[r] |= u8(dest)}
 	}
+	guard := true // whether a round_zero sum may have an infinite product
 	switch kind {
 	case .Nop:
 		return true
@@ -1187,6 +1253,13 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 		// NaN or denormal.
 		if ft == 0 {return true}
 		native.vec_load(a, .V1, 16 * fs, vf)
+		if a.arch == .Arm64 {
+			SHIFTS := [4]u32{0, 4, 12, 15}
+			native.vu_itof(a, SHIFTS[bc], arm_mask(dest))
+			put(a, 16 * ft, vf, dest)
+			wrote(known, ft, dest, true)
+			return true
+		}
 		if round_zero(a) && native.vec_has_evex(a) {
 			// One op with embedded round to nearest: no lane test, no
 			// MXCSR switch.
@@ -1228,6 +1301,14 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 		// cvt_w of the raw lanes times the scale: |x| >= 2^31, infinite or
 		// NaN saturates by sign.
 		if ft == 0 || dest == 0 {return true}
+		if a.arch == .Arm64 {
+			SHIFTS := [4]u32{0, 4, 12, 15}
+			native.vec_load(a, .V1, 16 * fs, vf)
+			native.vu_ftoi(a, SHIFTS[bc], VU_MAX, VU_NMAX)
+			put(a, 16 * ft, vf, dest)
+			wrote(known, ft, dest, false)
+			return true
+		}
 		native.vec_load(a, .V0, 16 * fs, vf)
 		if a.arch == .Wasm32 {
 			SCALE := [4]f32{1, 16, 4096, 32768}
@@ -1275,7 +1356,7 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 		native.vec_load(a, .V0, 16 * fs, vf)
 		native.vec_load(a, .V1, VU_ABS, K)
 		native.vec_op(a, .And, .V0, .V1)
-		clamp(a, .V0, .V1, .V2, .V3)
+		clamp(a, .V0, .V1, .V2, .V3, flush = true)
 		put(a, 16 * ft, vf, dest)
 		wrote(known, ft, dest, true)
 		return true
@@ -1302,7 +1383,9 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 			native.vec_op(a, .And, dst, .V4)
 			native.vec_op(a, .Xor, dst, x)
 		}
-		if a.arch == .Wasm32 {
+		if a.arch == .Arm64 {
+			native.vu_minmax(a, kind == .Max)
+		} else if a.arch == .Wasm32 {
 			native.ps2_max(a, kind == .Mini)
 		} else {
 			key(a, .V2, .V0)
@@ -1352,7 +1435,7 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 		native.vec_shuf32(a, .V1, .V2, {2, 0, 1, 3})
 		if !sure(known, fs, 0xe) {clamp(a, .V0, .V2, .V3, .V4)}
 		if !sure(known, ft, 0xe) {clamp(a, .V1, .V2, .V3, .V4)}
-		if kind == .Opmsub {product(a, dest)} else {ps2_mul(a)}
+		if kind == .Opmsub {product(a, dest)} else {ps2_mul(a, sum = false)}
 	case .Add, .Sub, .Mul, .Madd, .Msub:
 		native.vec_load(a, .V0, 16 * fs, vf)
 		switch src {
@@ -1366,6 +1449,17 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 		case .I:
 			native.vec_splat_load(a, .V1, IMPORTS[u][.Vf], i_at(a))
 		}
+		if native.vu_arm(a) && (kind == .Madd || kind == .Msub) {
+			// vu_product takes them unclamped. And times vf0's w, 1, there is
+			// no product to make: the sum flushes its denormals.
+			if src == .Bc && ft == 0 && bc == 3 {
+				if !sure(known, fs, dest) {clamp(a, .V0, .V2, .V3, .V4)}
+				guard = false
+			} else {
+				product(a, dest)
+			}
+			break
+		}
 		// The lanes read: dest of fs, and of ft, or its bc lane; Q and I are
 		// never known.
 		if !sure(known, fs, dest) {clamp(a, .V0, .V2, .V3, .V4)}
@@ -1378,7 +1472,7 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 			native.vec_op(a, .Xor, .V1, .V2)
 			ps2_add(a)
 		case .Mul:
-			ps2_mul(a)
+			ps2_mul(a, sum = false)
 		case:
 			product(a, dest)
 		}
@@ -1403,10 +1497,10 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 	if a.arch == .Wasm32 {
 	} else if !round_zero(a) {
 		clamp(a, .V0, .V1, .V2, .V3)
-	} else if kind == .Madd || kind == .Msub || kind == .Opmsub {
+	} else if guard && (kind == .Madd || kind == .Msub || kind == .Opmsub) {
 		far, done := native.out_of_line(a, clamp_sum)
 		native.br_zero(a, .C, far, nonzero = true)
-		native.bind(a, done)
+		native.bind_keep(a, done)
 	}
 	// Lazy (Pair.lazy), not in a batch, which commits MAC whole: the value
 	// MAC comes from, and what vu.vu_settle needs to make the flags.
@@ -1495,15 +1589,20 @@ op :: proc(a: ^native.Asm, u: Unit, w: u32, flags: Flags, known: ^[32]u8 = nil, 
 // Operands not infinite, NaN or denormal. Uses V0-V4.
 // In a round_zero function (Asm.round_zero) outside a near region, mulps
 // is all of that (tests/vu_rz): rounded toward zero, with FTZ, and past the
-// largest finite value the largest.
+// largest finite value the largest. sum false: the clamp comes next, so one
+// past the largest finite value may be that, and one below 2^-126 denormal.
 @(private = "file")
-ps2_mul :: proc(a: ^native.Asm) {
+ps2_mul :: proc(a: ^native.Asm, sum := true) {
 	if a.arch == .Wasm32 {
 		native.ps2_mul(a)
 		return
 	}
 	if round_zero(a) {
 		native.vec_op(a, .Fmul, .V0, .V1)
+		return
+	}
+	if native.vu_consts(a) {
+		native.vu_mul_near(a, VU_MASK29, sum)
 		return
 	}
 	native.vec_op(a, .Widen_Lo, .V2, .V0)
@@ -1547,6 +1646,10 @@ product :: proc(a: ^native.Asm, dest: u32) {
 	}
 	if !round_zero(a) {
 		ps2_mul(a)
+		return
+	}
+	if native.vu_arm(a) {
+		native.vu_product(a, arm_mask(dest))
 		return
 	}
 	native.vec_copy(a, .V2, .V0)
@@ -1599,6 +1702,10 @@ product_near :: proc(a: ^native.Asm) {
 @(private = "file")
 round_zero :: proc(a: ^native.Asm) -> bool {return a.round_zero && a.near == 0}
 
+// dest's lane mask as native.vu_product and vu_itof take it.
+@(private = "file")
+arm_mask :: proc(dest: u32) -> u32 {return dest == 15 ? max(u32) : VU_DEST + 16 * dest}
+
 // V0 = V0 + V1 as the PS2 adds, as ps2/vu ps2_add: the smaller operand
 // (by magnitude) cut to the larger's last mantissa bit, then the sum
 // rounded toward zero. In f32 lanes: the cut sum rounded to nearest, r,
@@ -1638,7 +1745,11 @@ add_near :: proc(a: ^native.Asm, done: native.Label) {add_body(a, false)}
 @(private = "file")
 add_body :: proc(a: ^native.Asm, rz: bool) {
 	if rz {
-		add_cut_rz(a)
+		if native.vu_arm(a) {native.vu_add(a)} else {add_cut_rz(a)}
+		return
+	}
+	if native.vu_consts(a) {
+		native.vu_add_near(a, VU_MASK29)
 		return
 	}
 	// The exponent fields in place (V2 of V0, V3 of V1), and where V1's
@@ -1785,9 +1896,19 @@ quad_addr :: proc(a: ^native.Asm, u: Unit, n, off: u32) -> Window {
 	vi_get(a, u, .A, n)
 	if off != 0 {native.alu_imm(a, .Add, .A, off)}
 	win := window_begin(a, u)
+	quad_index(a, u)
+	return win
+}
+
+// A = the byte of data memory quadword A is at, as mq wraps it.
+@(private = "file")
+quad_index :: proc(a: ^native.Asm, u: Unit) {
+	if a.arch == .Arm64 {
+		native.a64_mask_shl(a, .A, MEM_QUADS[u], 4)
+		return
+	}
 	native.alu_imm(a, .And, .A, MEM_QUADS[u])
 	native.alu_imm(a, .Shl, .A, 4)
-	return win
 }
 
 // ILW and ILWR (store false) from the quadword at byte A: vi[it] = the
@@ -2120,7 +2241,7 @@ micro_pair :: proc(a: ^native.Asm, u: Unit, p: Pair, pc: u32, slow: ^map[string]
 		pend_clear(a, u, PEND_FLAGS)
 		native.imp_load(a, .A, vf, VU_Q_FLAGS)
 		status_merge(a, u, .A)
-		native.bind(a, none)
+		native.bind_keep(a, none)
 	}
 	if p.mode != .Slow && p.mode != .Lower_First {
 		shift(a, u, p, t, due)
@@ -2216,7 +2337,7 @@ micro_wait_pair :: proc(a: ^native.Asm, u: Unit, p: Pair, pc: u32, slow: ^map[st
 		native.imp_load(a, .A, vf, VU_P_NEXT)
 		native.imp_store(a, vf, .A, VU_P)
 		pend_clear(a, u, PEND_P)
-		native.bind(a, none)
+		native.bind_keep(a, none)
 	}
 	micro_pair(a, u, p, pc, slow, t, !slow_pair && q_due(p, w))
 	if slow_pair {return}
@@ -2356,11 +2477,14 @@ branch_on_flags :: proc(a: ^native.Asm, u: Unit, lw: u32, not_taken: native.Labe
 // make one call for each 7 to 67 such loads, so every span holds them.
 @(private = "file", rodata)
 SPAN_CONSTS := [4]u32{VU_MAX, VU_SIGN, VU_NORM, VU_ABS}
+// arm64's, of a round_zero span, in the order of native.A64_Vu.
+@(private = "file", rodata)
+ARM_CONSTS := [native.A64_VU_CONSTS]u32{VU_MAX, VU_NMAX, VU_ABS, VU_EXP, VU_SHIFT, VU_SHIFT + 16, VU_SIGN, VU_BITS}
 
 // Whether a span of pairs (those ext marks) runs in round toward zero
-// (native.func_begin's round_zero): on x86-64 only, where its adds and
-// multiplies are then addps and mulps of the cut operands (ps2_add,
-// ps2_mul), when they outnumber the ops that need the host's rounding
+// (native.func_begin's round_zero), where its adds and multiplies are
+// then addps and mulps of the cut operands (ps2_add, ps2_mul): not on
+// wasm32, which cannot, and on x86-64 when they outnumber the ops that need the host's rounding
 // back, each an MXCSR load either side (near_begin: the EFU; XGKICK's
 // call), 5 to 1. ITOF is not one: it loads MXCSR only for a dest lane
 // outside -2^24 ..< 2^24 (op), about 1 lane in 50 in Jak and SO3. DIV,
@@ -2371,7 +2495,7 @@ SPAN_CONSTS := [4]u32{VU_MAX, VU_SIGN, VU_NORM, VU_ABS}
 // near op alone, ran about 0.7 ms a frame faster forced to RZ.
 @(private = "file")
 round_zero_span :: proc(arch: native.Arch, pairs: []Pair, ext: []bool) -> bool {
-	if arch != .X64_SysV && arch != .X64_Win {return false}
+	if arch == .Wasm32 {return false}
 	add_mul, near := 0, 0
 	for p, i in pairs {
 		if ext != nil && !ext[i] {continue}
@@ -2387,7 +2511,9 @@ round_zero_span :: proc(arch: native.Arch, pairs: []Pair, ext: []bool) -> bool {
 		case 0x6c, 0x70 ..= 0x7a, 0x7c ..= 0x7e: near += 1
 		}
 	}
-	return add_mul > 0 && add_mul >= 5 * near
+	// arm64's add and multiply lose some 10 ops each in it (native.vu_add), and
+	// a near region costs it two FPCR writes, whose time is not measured.
+	return add_mul > 0 && (arch == .Arm64 || add_mul >= 5 * near)
 }
 
 // The keys outlive the temp allocator, which each program frees.
@@ -3071,6 +3197,7 @@ native_program :: proc(a: ^native.Asm, words: []u32, ext: []bool, entries: []u32
 	native.pin_import(a, VF_PIN[u])
 	defer native.pin_import(a, "")
 	assert(a.pin == IMPORTS[u][.Vf], "vu: pin slot of another import")
+	native.pin_second(a, IMPORTS[u][.Mem])
 	// As emit_program: a pair reached only by falling through from one
 	// whose known lanes are not KNOWN_NONE gets no label, and the dispatch
 	// misses it, so the lanes carry into it. Without entries every pair
@@ -3103,7 +3230,8 @@ native_program :: proc(a: ^native.Asm, words: []u32, ext: []bool, entries: []u32
 	for _, i in pairs {n_pairs += int(in_ext(ext, i))}
 	a.shared_math = a.arch == .Wasm32 && n_pairs > WASM_VU_INLINE_PAIRS
 	defer a.shared_math = false
-	at := native.func_begin(a, K, round_zero_span(a.arch, pairs, ext), SPAN_CONSTS[:])
+	rz := round_zero_span(a.arch, pairs, ext)
+	at := native.func_begin(a, K, rz, ARM_CONSTS[:] if rz && a.arch == .Arm64 else SPAN_CONSTS[:])
 	labels := make(map[u32]native.Label, context.temp_allocator)
 	pcs := make([dynamic]u32, context.temp_allocator)
 	for i in 0 ..< len(pairs) {
