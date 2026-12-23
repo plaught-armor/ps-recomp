@@ -1,7 +1,7 @@
 // Runs a test built for wasi_wasm32 whose native code is a wasm32 blob
-// (tests/vu_bench, tests/vu_round, tests/vu_native) on the play page's WASI shim, SDL and
-// native imports, under Node 24, or under the JavaScriptCore shell, the
-// engine Safari has. Also a module Worker's half of tests/vu_bench/page.mjs,
+// (tests/vu_bench, tests/ee_loops, tests/vu_round, tests/vu_native) on the
+// play page's WASI shim, SDL and native imports, under Node, or under the
+// JavaScriptCore shell, the engine Safari has. Also a module Worker's half of tests/vu_bench/page.mjs,
 // which runs it in a browser. The build command is in main.odin.
 //
 //   node tests/vu_bench/run.mjs vu_bench.wasm
@@ -24,7 +24,8 @@ if (shell && typeof TextEncoder === "undefined") {
 }
 if (shell) performance.timeOrigin ??= 0;
 
-// Run the module's bytes with args; log(text) gets what it prints. The exit code.
+// Run the module's bytes with args; log(text) gets what it prints. Returns
+// the exit code.
 export async function run(bytes, args, log) {
 	const { AUDIO, CONTROL, PRESENT } = await import("../../web/layout.js");
 	const { NO_BAND } = await import("../../web/band.js");

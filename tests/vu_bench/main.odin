@@ -1,7 +1,9 @@
 // How fast the native backend's VU1 loops run: four loops written for this
 // (transform with a perspective divide, three-light diffuse, clip flags with
 // a branch, GIF packing), each compiled by recomp/vu native_program as a
-// disc's are, loaded with the runtime's imports and run over 80 vertices.
+// disc's are, loaded with the runtime's imports and run over 80 vertices,
+// and the light loop unrolled 20 and 40 times, for an engine that compiles
+// a long function late or badly.
 // Each loop's memory, registers and flags are first checked against the
 // interpreter's, then it is timed: nanoseconds a vertex, the fastest of
 // many rounds, the first round's (the engine still tiering up) and the bytes
@@ -92,22 +94,42 @@ transform :: proc() -> (p: [dynamic]Pair) {
 
 @(private = "file")
 light :: proc() -> (p: [dynamic]Pair) {
-	append(&p, Pair{lsp(P.LQI, XYZW, 1, 1), N}) // the normal
-	append(&p, Pair{L, usp(MULA, XYZW, 1, 20)}) // N . L for three lights
-	append(&p, Pair{L, usp(MADDA + 1, XYZW, 1, 21)})
-	append(&p, Pair{L, up(MADDb + 2, XYZW, 2, 22, 1)})
-	append(&p, Pair{L, up(MAXb, XYZ, 2, 2, 0)})
-	append(&p, Pair{L, usp(MULA, XYZW, 2, 26)}) // the lights' colours
-	append(&p, Pair{L, usp(MADDA + 1, XYZW, 2, 27)})
-	append(&p, Pair{L, usp(MADDA + 2, XYZW, 2, 28)})
-	append(&p, Pair{lsp(P.LQI, XYZW, 4, 1), up(MADDb + 3, XYZW, 3, 29, 0)}) // ambient, and the vertex colour
-	append(&p, Pair{L, up(P.MUL, XYZ, 3, 3, 4)})
-	append(&p, Pair{L, up(MINIb + 3, XYZ, 3, 3, 30)}) // 255 at most
-	append(&p, Pair{lsp(P.MOVE, 0b0001, 3, 4), N})
-	append(&p, Pair{L, usp(FTOI, XYZW, 3, 3)})
-	append(&p, Pair{lsp(P.SQI, XYZW, 2, 3), N})
+	light_body(&p)
 	loop_end(&p)
 	return
+}
+
+// The light loop unrolled: programs of about 290 and 570 pairs, the second
+// past recomp/vu's WASM_VU_INLINE_PAIRS.
+@(private = "file")
+light20 :: proc() -> (p: [dynamic]Pair) {
+	for _ in 0 ..< 20 {light_body(&p)}
+	loop_end(&p)
+	return
+}
+@(private = "file")
+light40 :: proc() -> (p: [dynamic]Pair) {
+	for _ in 0 ..< 40 {light_body(&p)}
+	loop_end(&p)
+	return
+}
+
+@(private = "file")
+light_body :: proc(p: ^[dynamic]Pair) {
+	append(p, Pair{lsp(P.LQI, XYZW, 1, 1), N}) // the normal
+	append(p, Pair{L, usp(MULA, XYZW, 1, 20)}) // N . L for three lights
+	append(p, Pair{L, usp(MADDA + 1, XYZW, 1, 21)})
+	append(p, Pair{L, up(MADDb + 2, XYZW, 2, 22, 1)})
+	append(p, Pair{L, up(MAXb, XYZ, 2, 2, 0)})
+	append(p, Pair{L, usp(MULA, XYZW, 2, 26)}) // the lights' colours
+	append(p, Pair{L, usp(MADDA + 1, XYZW, 2, 27)})
+	append(p, Pair{L, usp(MADDA + 2, XYZW, 2, 28)})
+	append(p, Pair{lsp(P.LQI, XYZW, 4, 1), up(MADDb + 3, XYZW, 3, 29, 0)}) // ambient, and the vertex colour
+	append(p, Pair{L, up(P.MUL, XYZ, 3, 3, 4)})
+	append(p, Pair{L, up(MINIb + 3, XYZ, 3, 3, 30)}) // 255 at most
+	append(p, Pair{lsp(P.MOVE, 0b0001, 3, 4), N})
+	append(p, Pair{L, usp(FTOI, XYZW, 3, 3)})
+	append(p, Pair{lsp(P.SQI, XYZW, 2, 3), N})
 }
 
 @(private = "file")
@@ -161,14 +183,16 @@ Loop :: struct {
 	words: []u32,
 	code:  core.Native_Code,
 	bytes: int,
+	each:  u16, // vertices a pass
 }
 
 main :: proc() {
 	context.random_generator = rng.generator()
 	arch := native.Arch(core.NATIVE_ARCH)
 	vu.vu_init()
-	makers := [?]proc() -> [dynamic]Pair{transform, light, clip, pack}
-	names := [?]string{"transform", "light", "clip", "pack"}
+	makers := [?]proc() -> [dynamic]Pair{transform, light, clip, pack, light20, light40}
+	names := [?]string{"transform", "light", "clip", "pack", "light20", "light40"}
+	each := [?]u16{1, 1, 1, 1, 20, 40} // vertices a pass
 	fails := 0
 	for make_loop, k in makers {
 		pairs := make_loop()
@@ -190,7 +214,7 @@ main :: proc() {
 			fmt.eprintln("FAIL vu_bench: native_load:", err)
 			os.exit(1)
 		}
-		if !run_loop({names[k], words, code, len(blob)}, kept) {fails += 1}
+		if !run_loop({names[k], words, code, len(blob), each[k]}, kept) {fails += 1}
 	}
 	if fails > 0 {os.exit(1)}
 }
@@ -209,7 +233,7 @@ run_loop :: proc(l: Loop, kept: u32) -> bool {
 	init.vf[25].f = {2048, 2048, 8388607, 0}
 	init.vf[30].f = 255
 	init.vi = {}
-	init.vi[1], init.vi[2], init.vi[3] = 0, 512, VERTS
+	init.vi[1], init.vi[2], init.vi[3] = 0, 512, VERTS / l.each
 	init.vi[8] = 0
 	init.vi[15] = 0x00f0
 	init.i = 128
@@ -254,7 +278,7 @@ run_loop :: proc(l: Loop, kept: u32) -> bool {
 		best = min(best, f64(ns) / (REPS * VERTS))
 		if r == 0 {first = f64(ns) / (REPS * VERTS)}
 	}
-	fmt.printfln("%-10s %7.2f ns/vertex (first %d runs %7.2f), %d pairs a vertex, module %d bytes, %s", l.name, best, REPS, first,
-		len(l.words) / 2 - (l.name == "pack" ? 5 : 2), l.bytes, same ? "same as the interpreter" : "DIFFERS")
+	fmt.printfln("%-10s %7.2f ns/vertex (first %d runs %7.2f), %d pairs, module %d bytes, %s", l.name, best, REPS, first,
+		len(l.words) / 2, l.bytes, same ? "same as the interpreter" : "DIFFERS")
 	return same
 }
