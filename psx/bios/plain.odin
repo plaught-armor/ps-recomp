@@ -209,7 +209,7 @@ plain_syscall :: proc(t: u32) {
 }
 
 // A BIOS table's entry the program has pointed at code of its own.
-@(private = "file")
+@(private)
 plain_table :: proc(vector, fn: u32) -> u32 {
 	table, count: u32
 	switch vector {

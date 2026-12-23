@@ -223,7 +223,8 @@ bios_format :: proc(f: string, first: u32) -> string {
 
 // B(02h) init_timer(t, target, flags).
 @(private)
-timer_init :: proc(t, target, flags: u32) -> u32 {
+timer_init :: proc(t_, target, flags: u32) -> u32 {
+	t := t_ & 0xffff
 	if t > 2 {return 0}
 	at := 0x1f801100 + t * 0x10
 	cpu.io_write(at + 4, 0, 2)
@@ -237,12 +238,14 @@ timer_init :: proc(t, target, flags: u32) -> u32 {
 
 // B(03h) get_timer(t) and B(06h) restart_timer(t).
 @(private)
-timer_get :: proc(t: u32) -> u32 {
+timer_get :: proc(t_: u32) -> u32 {
+	t := t_ & 0xffff
 	return cpu.io_read(0x1f801100 + t * 0x10, 2) & 0xffff if t <= 2 else 0
 }
 
 @(private)
-timer_restart :: proc(t: u32) -> u32 {
+timer_restart :: proc(t_: u32) -> u32 {
+	t := t_ & 0xffff
 	if t > 2 {return 0}
 	cpu.io_write(0x1f801100 + t * 0x10, 0, 2)
 	return 1
@@ -250,7 +253,8 @@ timer_restart :: proc(t: u32) -> u32 {
 
 // B(04h) enable_timer_irq(t) and B(05h) disable_timer_irq(t); 3 is vblank.
 @(private)
-timer_irq :: proc(t: u32, on: bool) -> u32 {
+timer_irq :: proc(t_: u32, on: bool) -> u32 {
+	t := t_ & 0xffff
 	bit: u32 = 1 if t == 3 else 1 << ((t + 4) & 31)
 	mask := io.irq_regs.mask
 	cpu.io_write(0x1f801074, mask | bit if on else mask &~ bit, 4)
@@ -308,7 +312,35 @@ E_NOENT :: 2
 @(private)
 E_BADF :: 9
 @(private)
+E_NODEV :: 19
+@(private)
 E_INVAL :: 22
+
+// C(1Ah) set_card_find_mode and C(1Dh) get_card_find_mode.
+@(private)
+card_find: u32
+
+// Whether a path's device is one the kernel has. A path without one is the
+// current directory's.
+@(private)
+known_device :: proc(path: string) -> bool {
+	p := strings.trim_left(path, " ")
+	i := strings.index_byte(p, ':')
+	if i < 0 {return true}
+	name := strings.trim_right(p[:i], "0123456789abcdefABCDEF")
+	switch name {
+	case "cdrom", "CDROM", "bu", "tty":
+		return true
+	}
+	return strings.has_prefix(p, "bu") || strings.has_prefix(p, "cdrom")
+}
+
+// Whether fd is an open memory card file.
+@(private)
+card_owns :: proc(fd: u32) -> bool {
+	i := int(fd) - FD_BASE
+	return i >= 0 && i < MAX_FDS && card.files[i].used
+}
 
 @(private)
 last_error: u32

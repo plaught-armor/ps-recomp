@@ -110,6 +110,15 @@ pad_dr :: proc() -> u32 {
 }
 
 bios_a :: proc(fn: u32) {
+	if to := table_patched(0xa0, fn); to != 0 {
+		cpu.call(to)
+		return
+	}
+	kernel_a(fn)
+}
+
+@(private)
+kernel_a :: proc(fn: u32) {
 	if .Bios in core.trace.active {
 		core.tracef(.Bios, "A(%02xh) a0=%x a1=%x a2=%x ra=%x", fn, arg(0), arg(1), arg(2), cpu.state.r[31])
 	}
@@ -353,6 +362,15 @@ set_mem_size :: proc(mb: u32) {
 }
 
 bios_b :: proc(fn: u32) {
+	if to := table_patched(0xb0, fn); to != 0 {
+		cpu.call(to)
+		return
+	}
+	kernel_b(fn)
+}
+
+@(private)
+kernel_b :: proc(fn: u32) {
 	if .Bios in core.trace.active {
 		core.tracef(.Bios, "B(%02xh) a0=%x a1=%x a2=%x ra=%x", fn, arg(0), arg(1), arg(2), cpu.state.r[31])
 	}
@@ -363,6 +381,22 @@ bios_b :: proc(fn: u32) {
 		path, in_cd = cd_path(cpu.mem_cstring(arg(0)))
 	case 0x33 ..= 0x36:
 		in_cd = cd_owns(arg(0))
+	}
+	// Errors the calls themselves do not tell: a device that is not there and
+	// a file that is not open.
+	switch fn {
+	case 0x32, 0x40 ..= 0x42, 0x44 ..= 0x46, 0x59:
+		if !known_device(cpu.mem_cstring(arg(0))) {
+			last_error = E_NODEV
+			ret(0xffffffff if fn == 0x32 else 0)
+			return
+		}
+	case 0x33 ..= 0x37:
+		if arg(0) >= FD_BASE && !in_cd && !card_owns(arg(0)) {
+			last_error = E_BADF
+			ret(0xffffffff)
+			return
+		}
 	}
 	switch fn {
 	case 0x00:
@@ -511,14 +545,26 @@ bios_b :: proc(fn: u32) {
 	case 0x4c:
 		sio0_stop()
 		ret(1)
+	case 0x4d:
+		// _card_info_subfunc: what A(ABh) _card_info starts.
+		card_info(arg(0))
+		ret(1)
 	case 0x4e, 0x4f:
 		ret(card_sector(arg(0), arg(1), arg(2), fn == 0x4e))
 	case 0x51:
 		ret(krom_address(arg(0)))
 	case 0x53:
 		ret(krom_offset(arg(0)))
-	case 0x54, 0x55:
+	case 0x54:
 		ret(last_error)
+	case 0x55:
+		// ferror(fd): only the last error is kept.
+		if arg(0) >= FD_BASE && !cd_owns(arg(0)) && !card_owns(arg(0)) {
+			last_error = E_BADF
+			ret(0xffffffff)
+		} else {
+			ret(last_error)
+		}
 	case 0x58:
 		ret(last_card_port)
 	case 0x59:
@@ -546,6 +592,15 @@ bios_b :: proc(fn: u32) {
 searching_cd: bool
 
 bios_c :: proc(fn: u32) {
+	if to := table_patched(0xc0, fn); to != 0 {
+		cpu.call(to)
+		return
+	}
+	kernel_c(fn)
+}
+
+@(private)
+kernel_c :: proc(fn: u32) {
 	if .Bios in core.trace.active {
 		core.tracef(.Bios, "C(%02xh) a0=%x a1=%x a2=%x ra=%x", fn, arg(0), arg(1), arg(2), cpu.state.r[31])
 	}
@@ -567,12 +622,14 @@ bios_c :: proc(fn: u32) {
 		} else {
 			ret(0)
 		}
-	case 0x12, 0x13, 0x15, 0x16, 0x18, 0x1a, 0x1b, 0x1c:
+	case 0x1a:
+		card_find = arg(0)
+	case 0x12, 0x13, 0x15, 0x16, 0x17, 0x18, 0x1b, 0x1c:
 		// The kernel's own set-up of its files, its console's input ring and
 		// the A table: done by the host.
 		ret(0)
 	case 0x1d:
-		ret(0)
+		ret(card_find)
 	case 0x00, 0x01, 0x0c:
 		// EnqueueTimerAndVblankIrqs, EnqueueSyscallHandler and
 		// InitDefInt: the kernel's own handlers on its chains. The HLE runs
@@ -609,13 +666,23 @@ free_slot :: proc(thread: bool) -> u32 {
 	return 0xffffffff
 }
 
+// The program's own function in a table entry, as a call through the vector
+// jumps to; 0 where the kernel's still stands. Under the plain interpreter
+// the vectors look themselves.
+@(private)
+table_patched :: proc(vector, fn: u32) -> u32 {
+	if cpu.plain.on {return 0}
+	to := plain_table(vector, fn)
+	return to if to & 3 == 0 && cpu.is_ram_addr(to) && to & 0x1fffff >= 0x500 else 0
+}
+
 // A call to a table entry's stub (TABLE_STUBS): the function it names, with
 // t1 set as the stub sets it. Without run, only whether addr is a stub.
 bios_entry :: proc(addr: u32, run: bool) -> bool {
 	if a := (addr & 0x1fffffff) - A0_STUBS; a < 8 * A0_ENTRIES && a & 7 == 0 {
 		if run {
 			cpu.state.r[9] = a / 8
-			bios_a(a / 8)
+			kernel_a(a / 8)
 		}
 		return true
 	}
@@ -629,10 +696,10 @@ bios_entry :: proc(addr: u32, run: bool) -> bool {
 	n := off / 8
 	if n < B0_ENTRIES {
 		cpu.state.r[9] = n
-		bios_b(n)
+		kernel_b(n)
 	} else {
 		cpu.state.r[9] = n - B0_ENTRIES
-		bios_c(n - B0_ENTRIES)
+		kernel_c(n - B0_ENTRIES)
 	}
 	return true
 }
