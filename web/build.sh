@@ -61,7 +61,8 @@ for p in recomp play; do
 	fi
 done
 files="index.html page.css page.js worker.js readers.js wasi.js
-	play.html play.js play-worker.js store-worker.js store.js state.js band.js band-worker.js learn.js native.js sdl.js net.js keys.js layout.js present.js audio.js"
+	play.html play.js play-worker.js store-worker.js store.js state.js band.js band-worker.js learn.js native.js sdl.js net.js keys.js layout.js present.js audio.js
+	phone.js phone.css pad.js disc-worker.js manifest.webmanifest icon-180.png icon-192.png icon-512.png icon-maskable.png"
 for f in $files; do
 	cp "$root/web/$f" "$out/$f"
 done

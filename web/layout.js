@@ -18,6 +18,11 @@ export const CONTROL = {
 	// Main bumps it to end the disc's copy into the store: the run then
 	// reads the disc where it is.
 	NO_COPY_WORD: 13,
+	// The page's pause (web/phone.js): main stores PAUSE_WORD 1, and the
+	// Worker's next SDL_PollEvent waits until it is 0 again, with HELD_WORD 1
+	// while it does.
+	PAUSE_WORD: 6,
+	HELD_WORD: 7,
 	PADS: 64,
 	PAD_SIZE: 128,
 	PADS_MAX: 4,
