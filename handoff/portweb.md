@@ -27,7 +27,7 @@ and mods stack over them (tested). They are not mod chains: those name guest
 functions and need the game's first code words, which the page must not hold.
 
 ## Merging
-- web/play.js conflicts with the saves and cloud branches (playStored, the
+- web/play.js conflicts with the saves branch (playStored, the
   Start button). `play.js-merged-with-saves.js` here is a resolution, tried
   in Chromium with tests/webport.
 - That branch's save states hold the game's memory, not a port's own
