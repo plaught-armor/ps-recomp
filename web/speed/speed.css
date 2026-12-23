@@ -15,10 +15,10 @@ h2{font-size:clamp(23px,3vw,34px)}
 p{margin:12px 0 0;max-width:62ch}
 #hero{display:grid;gap:22px 44px}
 #hero canvas{width:100%;height:auto;aspect-ratio:4/3;display:block;border-radius:3px;box-shadow:0 0 0 1px #000a,0 10px 24px #0007;background:#111 url(poster.jpg) center/cover}
-.go,.line{min-height:56px;padding:0 28px;border-radius:28px;font:inherit;font-size:20px;line-height:1.1;letter-spacing:inherit;color:#f2f2f2;background:radial-gradient(circle at 40% 0,#4a4b50,#17181b 75%);cursor:pointer;touch-action:manipulation}
-.go{border:0;box-shadow:inset 0 1px 0 #ffffff40,0 0 0 2px #000c,0 5px 10px #0008}
+.go,.line{min-height:56px;padding:0 28px;border-radius:28px;font:inherit;font-size:20px;line-height:1.1;letter-spacing:inherit;color:#f2f2f2;background:#26272a;cursor:pointer;touch-action:manipulation}
+.go{border:0;box-shadow:0 0 0 1px #0009,0 2px 4px #0006}
 #start::before{content:"";display:inline-block;width:20px;height:20px;margin-right:14px;vertical-align:-2px;background:linear-gradient(45deg,#0000 44%,#86a8f2 45% 55%,#0000 56%),linear-gradient(-45deg,#0000 44%,#86a8f2 45% 55%,#0000 56%)}
-.go:active{transform:translateY(2px);box-shadow:inset 0 2px 6px #000a,0 0 0 2px #000c}
+.go:active{transform:translateY(1px);background:#1b1c1e;box-shadow:0 0 0 1px #0009}
 .go:disabled{background:#3a3a3c;color:#c8c8c8;cursor:default}
 .line{border:1px solid #ffffff60;font-size:17px}
 .line:disabled{opacity:.5;cursor:default}
