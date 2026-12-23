@@ -65,7 +65,7 @@ function record() {
 					return at;
 				}
 				// Asked, not told: nothing of the picture hangs on it.
-				if (["pixels", "rects", "get", "words", "words_len", "words_rev", "needs_font", "fault", "pad", "width", "height"].includes(name)) return f(...args);
+				if (["pixels", "rects", "get", "words", "words_len", "words_rev", "needs_font", "fault", "pad", "place", "width", "height"].includes(name)) return f(...args);
 				if (name === "next" && window.still) return -1;
 				if (name === "draw" && window.broken) throw new Error("broken for the test");
 				calls.push({ name, args, bytes: size ? new Uint8Array(m.memory.buffer, at, size).slice() : null });
