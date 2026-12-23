@@ -74,7 +74,7 @@ game&rsquo;s own bytes, your file names or your browser. Its first rows:</p>
 <div class="ph-row"><button id="ph-install" type="button" class="ph-main" hidden>Install</button>
 <button id="ph-hint-no" type="button">Not now</button></div>
 </div>
-<button id="ph-continue" type="button" hidden><canvas width="320" height="240"></canvas><span><b>Continue</b><i></i></span></button>
+<button id="ph-continue" type="button" hidden><canvas width="320" height="240"></canvas><span><b></b><i></i><small></small></span></button>
 <div id="ph-problem" class="ph-card ph-bad" role="alert" hidden>
 <h2></h2><p></p>
 <div class="ph-row"></div>
@@ -82,6 +82,7 @@ game&rsquo;s own bytes, your file names or your browser. Its first rows:</p>
 <div id="ph-chosen" class="ph-card" hidden>
 <h2></h2><p></p>
 <div class="ph-row"><button id="ph-play" type="button" class="ph-main">Play</button>
+<button id="ph-play-on" type="button" hidden></button>
 <button id="ph-unpick" type="button">Cancel</button></div>
 </div>
 <label id="ph-pick"><input id="ph-disc" type="file" multiple><b>Add a disc</b>
@@ -93,6 +94,9 @@ game&rsquo;s own bytes, your file names or your browser. Its first rows:</p>
 (or in a cloud drive its file app shows), then tap <b>Add a disc</b>.</p>
 <p>The disc is copied into this browser, on this phone. Nothing is sent
 anywhere.</p>
+<p>Your place in a game is kept each time you pause it, leave this page or
+play for a minute: tap the disc to continue. <b>Start over</b> starts the
+game from its beginning, with the saves on its memory card.</p>
 <p>A game controller works too; the touch controls hide while one is
 connected.</p>
 <p id="ph-silent">No sound? An iPhone in silent mode silences web games too: check the
@@ -107,7 +111,8 @@ can turn that off.</p>
 <progress id="ph-busy-bar" max="1"></progress>
 <p id="ph-busy-text"></p>
 <p id="ph-busy-note"></p>
-<button id="ph-busy-stop" type="button"></button>
+<div class="ph-row"><button id="ph-busy-stop" type="button"></button>
+<button id="ph-busy-direct" type="button" hidden>Play without storing it</button></div>
 </section>
 <section id="ph-stage" hidden>
 <div id="ph-picture"></div>
@@ -129,6 +134,7 @@ can turn that off.</p>
 <div class="ph-sheet">
 <h2 id="ph-menu-title">Paused</h2>
 <p id="ph-menu-text" hidden></p>
+<p id="ph-kept" role="status" hidden></p>
 <button id="ph-resume" type="button" class="ph-main">Resume</button>
 <div class="ph-row"><button id="ph-edit-open" type="button">Move and size controls</button>
 <button id="ph-quit" type="button">Quit game</button></div>

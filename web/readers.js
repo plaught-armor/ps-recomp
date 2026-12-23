@@ -63,29 +63,38 @@ export async function forget(name) {
 	await (await discsDir()).removeEntry(name, { recursive: true });
 }
 
+// Whether a disc of `total` bytes fits in the store as `name`, in place of
+// the copy there, with STORE_SPARE to spare for the memory cards, native code
+// and states of its runs: {fits, free}, by what the browser says it has,
+// which may be more than the device does (Chrome).
+export async function storeRoom(name, total) {
+	const est = await navigator.storage.estimate?.().catch(() => null);
+	if (!est?.quota) return { fits: true, free: Infinity };
+	let free = est.quota - est.usage;
+	const old = await (await discsDir()).getDirectoryHandle(name).catch(notFound);
+	if (old) for await (const h of old.values()) if (h.kind === "file") free += (await h.getFile()).size;
+	return { fits: total + STORE_SPARE <= free, free };
+}
+
+// The least time between two words on a copy's progress.
+const PROGRESS_MS = 100;
+
 // Copies the disc's files (picked Files, or test {name, url}) into the store
 // as `name`, replacing a copy there. Workers only: it writes through sync
 // access handles, the one OPFS write every engine has. Throws on a full
 // quota, after removing the partial copy, and when the copy there cannot be
 // removed (open in another tab); its MARK goes first, so a copy left half
 // removed is never listed.
-// It checks first that the disc fits with STORE_SPARE to spare, for the
-// memory cards, native code and states of its runs. progress(at, total), in
-// bytes: false ends the copy (AbortError).
+// It checks first that the disc fits (storeRoom). progress(at, total), in
+// bytes, about ten times a second and at the end: false ends the copy
+// (AbortError).
 export async function store(name, sources, progress = () => true) {
 	const root = await discsDir();
 	const old = await root.getDirectoryHandle(name).catch(notFound);
 	const total = sources.reduce((n, s) => n + s.size, 0);
-	const est = await navigator.storage.estimate?.().catch(() => null);
-	if (est && est.quota > 0) {
-		let there = 0;
-		if (old) for await (const h of old.values()) if (h.kind === "file") there += (await h.getFile()).size;
-		const free = est.quota - est.usage + there;
-		if (total + STORE_SPARE > free) {
-			throw new DOMException(`${mib(total)} needed and ${mib(STORE_SPARE)} to spare, ${mib(free)} free`, "QuotaExceededError");
-		}
-	}
-	let copied = 0;
+	const { fits, free } = await storeRoom(name, total);
+	if (!fits) throw new DOMException(`${mib(total)} needed and ${mib(STORE_SPARE)} to spare, ${mib(free)} free`, "QuotaExceededError");
+	let copied = 0, said = 0;
 	await old?.removeEntry(MARK).catch(notFound);
 	await root.removeEntry(name, { recursive: true }).catch((e) => {
 		if (e.name === "NotFoundError") return;
@@ -105,6 +114,9 @@ export async function store(name, sources, progress = () => true) {
 					if (h.write(value, { at }) !== value.length) throw new DOMException(`${src.name}: short write`, "QuotaExceededError");
 					at += value.length;
 					copied += value.length;
+					const now = performance.now();
+					if (now - said < PROGRESS_MS && copied < total) continue;
+					said = now;
 					if (!progress(copied, total)) throw new DOMException(`${name}: not stored, as asked`, "AbortError");
 				}
 				h.truncate(at);

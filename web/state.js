@@ -3,7 +3,8 @@
 // (web/store.js), as a phone's browser ends one with no word. The module
 // asks at each vblank whether one is due. One is: when the page is hidden
 // (CONTROL.SAVE_WORD), a moment after the game last wrote its memory card,
-// and every KEEP_MS. The state's bytes stay in the module's memory, from
+// every KEEP_MS, and when the page holds the run (CONTROL.PAUSE_WORD, sdl.js
+// hold), which waits for it. The state's bytes stay in the module's memory, from
 // where the store Worker writes them; none is asked for until it is done.
 import { CONTROL } from "./layout.js";
 
@@ -16,6 +17,12 @@ const CARDS_REST_MS = 1000;
 const FRESH_MS = 20000;
 // After a refusal, until the next vblank it is asked again.
 const REFUSED_MS = 500;
+// The longest a hold waits for its state, the write of the one before
+// included.
+const HOLD_MS = 3000;
+// A module that has not asked for this long keeps no states: netplay, or a
+// PS1 game with a mod's memory (psx/state.odin).
+const SILENT_MS = 500;
 
 // The imports of a host that keeps no states.
 export const NO_STATE = { poll: () => 0, put: () => {}, size: () => 0, get: () => 0, loaded: () => {}, refuse: () => {} };
@@ -37,11 +44,18 @@ export class HostState {
 		this.from = held === null && every === KEEP_MS ? performance.now() + FRESH_MS : 0;
 		this.cardsAt = 0; // the last card write not in a state, 0 none
 		this.refusedAt = 0;
+		this.polledAt = 0;
 		this.saidRefused = false;
+		this.holding = null; // the hold asked for: {until, done, taken}
+		this.taking = false; // asked the module for a state it has not put yet
 		this.memory = null;
 		this.imports = {
 			poll: () => this.poll(),
-			put: (ptr, len, frame) => this.keep(ptr, len, frame),
+			put: (ptr, len, frame) => {
+				this.taking = false;
+				if (this.holding) this.holding.done = this.holding.taken = true;
+				this.keep(ptr, len, frame);
+			},
 			size: () => this.held?.size ?? 0,
 			get: (ptr, len) => this.get(ptr, len),
 			loaded: (ok) => this.loaded(ok !== 0),
@@ -59,9 +73,11 @@ export class HostState {
 	}
 
 	poll() {
+		this.polledAt = performance.now();
 		if (this.held !== null) return 2;
 		if (Atomics.load(this.busy, 0) !== 0) return 0;
 		const now = performance.now();
+		if (this.holding !== null && !this.holding.done) return this.ask(now);
 		if (now - this.refusedAt < REFUSED_MS && this.refusedAt > 0) return 0;
 		const asked = Atomics.load(this.ctl, CONTROL.SAVE_WORD);
 		const cards = this.cardsAt > 0 && now - this.cardsAt >= CARDS_REST_MS;
@@ -70,11 +86,39 @@ export class HostState {
 			this.asked = asked;
 			return 0;
 		}
+		return this.ask(now);
+	}
+
+	ask(now) {
 		this.was = [this.asked, this.cardsAt, this.last];
-		this.asked = asked;
+		this.asked = Atomics.load(this.ctl, CONTROL.SAVE_WORD);
 		this.last = now;
 		this.cardsAt = 0;
+		this.taking = true;
 		return 1;
+	}
+
+	// Whether the run may be held now: once a state of this moment is taken,
+	// or none is to be had (refused, or HOLD_MS over). A run in its first
+	// moments has none worth taking, unless the game wrote its card.
+	mayHold() {
+		if (this.held !== null) return true; // not begun: it is kept already
+		const now = performance.now();
+		this.holding ??= {
+			until: now + HOLD_MS, taken: false,
+			done: now - this.polledAt > SILENT_MS || (!this.taking && now < this.from && this.cardsAt === 0),
+		};
+		const h = this.holding;
+		if (now > h.until) h.done = true;
+		// What the page asks for from here on, this state is; one that was not
+		// to be had is asked for again when the run goes on.
+		if (h.taken) this.asked = Atomics.load(this.ctl, CONTROL.SAVE_WORD);
+		return h.done;
+	}
+
+	// The run is not held.
+	goOn() {
+		this.holding = null;
 	}
 
 	get(ptr, len) {
@@ -98,6 +142,8 @@ export class HostState {
 	// No state could be taken: what asked for it stands.
 	refuse(ptr, len) {
 		[this.asked, this.cardsAt, this.last] = this.was;
+		this.taking = false;
+		if (this.holding) this.holding.done = true;
 		this.refusedAt = performance.now();
 		if (this.saidRefused) return;
 		this.saidRefused = true;

@@ -34,8 +34,6 @@ function concat(chunks) {
 // The transfer list for written files: each one's own buffer.
 const buffers = (files) => (files ?? []).map(([, b]) => b.buffer);
 
-// The least time between two words on a disc copy's progress.
-const COPY_SAY_MS = 200;
 // openStored tries on a held lock: LOCK_TRIES more, LOCK_WAIT_MS apart.
 const LOCK_TRIES = 30;
 const LOCK_WAIT_MS = 100;
@@ -69,14 +67,9 @@ async function discFor({ files, urls, store: name, stored }, ctl) {
 	if (name) {
 		const t0 = performance.now();
 		const skip = Atomics.load(ctl, CONTROL.NO_COPY_WORD);
-		let said = t0;
 		// The copy's progress for the page, and whether it still wants one.
 		const progress = (at, total) => {
-			const now = performance.now();
-			if (now - said >= COPY_SAY_MS || at === total) {
-				said = now;
-				postMessage({ copy: { at, total } });
-			}
+			postMessage({ copy: { at, total } });
 			return Atomics.load(ctl, CONTROL.NO_COPY_WORD) === skip;
 		};
 		try {
@@ -382,6 +375,7 @@ onmessage = async ({ data }) => {
 		}
 		const tee = test ? (samples) => ring.push(samples.slice()) : null;
 		const sdl = out ? null : new Sdl({ control, audio, present, post: (m) => postMessage(m), tee });
+		if (sdl) sdl.keeper = state;
 		const instance = await WebAssembly.instantiate(module, {
 			...wasi.imports,
 			...(memory && { env: { memory } }),

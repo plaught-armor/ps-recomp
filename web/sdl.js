@@ -162,11 +162,17 @@ export class Sdl {
 	// Waits while the page holds the run (a phone's page paused or hidden).
 	// SDL's clock stands still meanwhile; the host's pace, which reads
 	// WASI's, starts again from now as after any long stall.
+	// The run first goes on, a vblank or two, until the state it is to be
+	// continued from is taken (keeper: web/state.js HostState): the page may
+	// not live to the end of the hold.
 	hold() {
-		if (Atomics.load(this.ctl, CONTROL.PAUSE_WORD) === 0) return;
+		if (Atomics.load(this.ctl, CONTROL.PAUSE_WORD) === 0) return this.keeper?.goOn();
+		if (this.keeper && !this.keeper.mayHold()) return;
 		const t0 = performance.now();
 		Atomics.store(this.ctl, CONTROL.HELD_WORD, 1);
-		while (Atomics.load(this.ctl, CONTROL.PAUSE_WORD) !== 0) Atomics.wait(this.ctl, CONTROL.PAUSE_WORD, 1);
+		// mayHold again: hidden while held, the page asks for a state, which
+		// is the one just taken.
+		while (Atomics.load(this.ctl, CONTROL.PAUSE_WORD) !== 0 && (this.keeper?.mayHold() ?? true)) Atomics.wait(this.ctl, CONTROL.PAUSE_WORD, 1);
 		Atomics.store(this.ctl, CONTROL.HELD_WORD, 0);
 		this.start += performance.now() - t0;
 	}

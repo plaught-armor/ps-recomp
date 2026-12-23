@@ -5,11 +5,14 @@
 // differ (attach has what this page calls in play.js).
 //
 // A disc is stored first (web/disc-worker.js), with its progress, then
-// played as a stored one, so its first run is converted too.
+// played as a stored one, so its first run is converted too. A disc with a
+// state to continue from (web/store.js statesList) goes on from it on a tap,
+// and Start over is a button of its own.
 //
 // What a phone's browser does to a page, and what this does about it:
 //   - it hides the page (another app, the lock button): the run is held
-//     (CONTROL.PAUSE_WORD) and the sound suspended until Resume;
+//     (CONTROL.PAUSE_WORD) once its state is kept (web/state.js mayHold),
+//     as the page may be ended there, and the sound suspended until Resume;
 //   - it starts sound only from a tap, and stops it for a call: contexts
 //     are made on the tap on Play, and every later tap resumes one that
 //     stopped;
@@ -20,7 +23,7 @@
 //     again.
 import { CONTROL, EV } from "./layout.js";
 import { TouchPad } from "./pad.js";
-import { forget, storedNames } from "./readers.js";
+import { forget, storedNames, storeRoom } from "./readers.js";
 
 const $ = (id) => document.getElementById(`ph-${id}`);
 const UA = navigator.userAgent;
@@ -107,6 +110,9 @@ export class Phone {
 		this.context = null; // the game's AudioContext
 		this.discs = 0; // how many are stored
 		this.stores = false; // discs can be kept here
+		this.states = new Map(); // disc -> its newest state {run, time}
+		this.stale = []; // discs whose memory card is newer than their state
+		this.anew = false; // the state to continue from was not to be had
 		this.copied = false; // the disc was copied in this load of the page
 		this.drew = false; // the game has shown a picture
 		this.quiet = 0; // when the game's sound was first seen stopped, ms
@@ -126,7 +132,7 @@ export class Phone {
 	}
 
 	// host: play.js's {ctl, pushEvent, touchChanged, playStored, playFiles,
-	// image, canStore, saveReport, sendDialog, hasGamedata, log, capture,
+	// loadStates, ago, image, canStore, saveReport, sendDialog, hasGamedata, log, capture,
 	// redraw}. The page is isolated and can play.
 	attach(host) {
 		this.host = host;
@@ -147,10 +153,12 @@ export class Phone {
 	wire() {
 		const tap = (id, f) => $(id).addEventListener("click", f);
 		$("disc").addEventListener("change", (e) => this.pick([...e.target.files]));
-		tap("play", () => this.playPicked());
+		tap("play", () => this.playPicked(null));
+		tap("play-on", () => this.playPicked(this.stateOf(this.host.image(this.files).name)));
 		tap("unpick", () => this.unpick());
-		tap("continue", () => this.playDisc($("continue").dataset.name));
+		tap("continue", () => this.playDisc($("continue").dataset.name, this.stateOf($("continue").dataset.name)));
 		tap("busy-stop", () => this.busy?.stop?.());
+		tap("busy-direct", () => this.busy?.direct?.());
 		tap("resume", () => (this.state === "ended" ? this.leave() : this.resume()));
 		tap("quit", () => this.quit());
 		tap("report", () => this.host.saveReport());
@@ -278,6 +286,11 @@ export class Phone {
 		// A private tab has no store, or one that refuses.
 		this.stores = this.host.canStore;
 		if (this.stores) names = await storedNames().catch(() => ((this.stores = false), []));
+		if (this.stores) {
+			const { list, stale } = await this.host.loadStates();
+			this.states = new Map(list.map((s) => [s.disc, s]).reverse()); // the newest of each last
+			this.stale = stale;
+		}
 		// Discs come first once there are some.
 		this.discs = names.length;
 		$(this.discs ? "pick" : "refused").after($("hint"));
@@ -290,7 +303,10 @@ export class Phone {
 		go.hidden = !last;
 		if (last) {
 			go.dataset.name = last;
+			const state = this.states.get(last);
+			go.querySelector("b").textContent = state ? "Continue" : "Play again";
 			go.querySelector("i").textContent = title(last);
+			go.querySelector("small").textContent = state ? this.host.ago(state.time) : "";
 			this.picture(go.querySelector("canvas"), last);
 		}
 		$("discs-title").hidden = names.length === 0;
@@ -305,8 +321,19 @@ export class Phone {
 		const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 240 });
 		const b = Object.assign(document.createElement("b"), { textContent: title(name) });
 		const i = Object.assign(document.createElement("i"), { textContent: info?.size ? gigs(info.size) : "" });
-		play.append(canvas, b, i);
-		play.addEventListener("click", () => this.playDisc(name));
+		const state = this.states.get(name);
+		const small = document.createElement("small");
+		if (state) small.textContent = `Continue, ${this.host.ago(state.time)}`;
+		else if (this.stale.includes(name)) small.textContent = "You saved in the game since it was last kept: start it and load your save";
+		play.append(canvas, b, i, small);
+		play.addEventListener("click", () => this.playDisc(name, this.stateOf(name)));
+		const over = document.createElement("button");
+		over.type = "button";
+		over.className = "ph-over";
+		over.textContent = "Start over";
+		over.setAttribute("aria-label", `Start ${title(name)} over`);
+		over.hidden = !state;
+		over.addEventListener("click", () => this.playDisc(name));
 		this.picture(canvas, name);
 		// Two taps, so a thumb does not remove a disc by accident.
 		const drop = document.createElement("button");
@@ -326,6 +353,7 @@ export class Phone {
 			}
 			try {
 				await forget(name);
+				await this.host.loadStates([name]);
 				const all = load(DISCS, {});
 				delete all[name];
 				keep(DISCS, all);
@@ -335,8 +363,13 @@ export class Phone {
 			}
 			this.home();
 		});
-		li.append(play, drop);
+		li.append(play, over, drop);
 		return li;
+	}
+
+	// The run a disc is continued from, null when none is kept.
+	stateOf(name) {
+		return this.states.get(name)?.run ?? null;
 	}
 
 	// The last picture seen of a disc, taken at each pause; a plain disc
@@ -412,6 +445,10 @@ export class Phone {
 		$("chosen").querySelector("p").textContent = this.stores ?
 			`${gigs(size)}. It is copied into this browser first, so next time it starts from here.` :
 			`${gigs(size)}. This tab cannot keep discs or saves (is it a private tab?). The disc plays from its file, this time only.`;
+		const state = this.states.get(img.name);
+		$("play-on").hidden = !state;
+		if (state) $("play-on").textContent = `Continue, ${this.host.ago(state.time)}`;
+		$("play").textContent = state ? "Start over" : "Play";
 		$("pick").hidden = true;
 		$("chosen").scrollIntoView({ block: "center" });
 	}
@@ -439,34 +476,37 @@ export class Phone {
 		this.wake(true);
 	}
 
-	async playPicked() {
+	// resume: the run to continue, null for a new start.
+	async playPicked(resume) {
 		const files = this.files, img = this.host.image(files);
 		this.tapped();
 		const size = files.reduce((n, f) => n + f.size, 0);
-		const direct = ["Play without copying", () => {
+		const direct = ["Play without storing it", () => {
 			this.tapped();
 			this.disc = null;
 			this.working({ title: title(img.name), step: "Starting the game" });
-			this.host.playFiles(files);
+			this.host.playFiles(files, resume);
 		}];
 		if (!this.stores) return direct[1]();
-		const est = await navigator.storage.estimate?.().catch(() => null);
-		const free = est?.quota ? est.quota - est.usage : Infinity;
-		if (size > free) {
-			return this.problem("Not enough space", `This disc needs ${gigs(size)}, and this browser may keep ${gigs(Math.max(0, free))} more. Remove a disc you no longer play, or play this one without copying it.`, direct);
+		const { fits, free } = await storeRoom(img.name, size);
+		if (!fits) {
+			return this.problem("Not enough space", `This disc needs ${gigs(size)}, and this browser may keep ${gigs(Math.max(0, free))} more. Remove a disc you no longer play, or play this one without storing it.`, direct);
 		}
 		this.unpick();
-		this.store(img.name, files, size, direct);
+		this.store(img.name, files, size, direct, resume);
 	}
 
 	// Copies the disc into the store, then plays it.
-	store(name, files, size, direct) {
+	store(name, files, size, direct, resume) {
 		const w = new Worker("disc-worker.js", { type: "module" });
 		const t0 = performance.now();
 		const stop = () => {
 			w.terminate();
 			this.home();
 			this.wake(false);
+			cut();
+		};
+		const cut = () => {
 			// The copy cut short has no mark, so it is not listed; its files
 			// are let go a little after the Worker ends.
 			setTimeout(() => forget(name).catch(() => {}), 1000);
@@ -475,7 +515,11 @@ export class Phone {
 		const say = (done) => {
 			const s = (performance.now() - t0) / 1000;
 			const left = done > 0 && s > 2 ? `, about ${span((s * (size - done)) / done)} left` : "";
-			this.working({ title: title(name), step, part: size ? done / size : 1, text: `${gigs(done)} of ${gigs(size)}${left}`, note: "Keep this page open.", stop, stopText: "Cancel" });
+			this.working({ title: title(name), step, part: size ? done / size : 1, text: `${gigs(done)} of ${gigs(size)}${left}`, note: "Keep this page open.", stop, stopText: "Cancel", direct: () => {
+				w.terminate();
+				cut();
+				direct[1]();
+			} });
 		};
 		say(0);
 		const failed = (raw) => {
@@ -491,7 +535,7 @@ export class Phone {
 				all[name] = { ...all[name], size };
 				keep(DISCS, all);
 				this.copied = true;
-				this.playDisc(name);
+				this.playDisc(name, resume);
 			} else if (data.error !== undefined) failed(`${data.error}: ${data.message}`);
 			else say(data.done);
 		};
@@ -499,22 +543,22 @@ export class Phone {
 		w.postMessage({ name, files });
 	}
 
-	playDisc(name) {
+	playDisc(name, resume = null) {
 		this.tapped();
 		this.disc = name;
 		const all = load(DISCS, {});
 		all[name] = { ...all[name], played: Date.now() };
 		keep(DISCS, all);
 		this.working({ title: title(name), step: "Starting the game" });
-		this.host.playStored(name);
+		this.host.playStored(name, resume);
 	}
 
 	// ---- work before the game ----
 
 	// part: 0 to 1, or none for work whose length is not known.
-	working({ title: head, step, part, text = "", note = "", stop, stopText = "" }) {
+	working({ title: head, step, part, text = "", note = "", stop, stopText = "", direct }) {
 		if (this.state !== "busy") this.show("busy");
-		this.busy = { stop };
+		this.busy = { stop, direct };
 		$("busy-title").textContent = head;
 		$("busy-step").textContent = step;
 		if (part === undefined) $("busy-bar").removeAttribute("value");
@@ -523,6 +567,7 @@ export class Phone {
 		$("busy-note").textContent = note;
 		$("busy-stop").hidden = !stop;
 		$("busy-stop").textContent = stopText;
+		$("busy-direct").hidden = !direct;
 	}
 
 	// play.js playStored's conversion, each second and at each line it says.
@@ -556,6 +601,7 @@ export class Phone {
 			if (this.state === "busy") this.show("play");
 			this.pad.place();
 			this.wake(true);
+			if (this.anew) this.toast("Your place in the game could not be used, so it starts from the beginning.", 6000);
 			if (document.hidden) this.pause();
 			else if (IOS && !this.settings.loud && !this.settings.toldSilent) {
 				this.set("toldSilent", true);
@@ -619,6 +665,16 @@ export class Phone {
 		this.takePicture();
 	}
 
+	// A state of the run was kept (web/store-worker.js), or, null, none can be.
+	kept(state) {
+		$("kept").textContent = state ? "Your place is kept: you can close this page and continue later." : "Your place cannot be kept just now. Save in the game before you leave.";
+		$("kept").hidden = this.state !== "play";
+	}
+
+	continued(ok) {
+		this.anew = !ok;
+	}
+
 	resume() {
 		if (!this.paused) return;
 		this.paused = false;
@@ -652,6 +708,7 @@ export class Phone {
 		if (this.quitting) return this.leave();
 		this.hold(false);
 		this.show("ended");
+		$("kept").hidden = true;
 		this.pad.setActive(false);
 		const lines = (error ?? "") + this.host.log().slice(-2000);
 		$("menu-title").textContent = done.code === 0 ? "The game ended" : "The game stopped";

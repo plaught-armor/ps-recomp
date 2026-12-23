@@ -263,10 +263,11 @@ function pick(list) {
 	showStates();
 }
 
-// Plays the picked disc: a new start, or resume, a run to continue.
-function playPicked(resume = null) {
-	const { name } = image(files);
-	start({ wasm: "play.wasm", args: [`/disc/${name}`], files, store: canStore ? name : undefined, disc: name, keepState: canStore, resume });
+// Plays a picked disc: a new start, or resume, a run to continue. store:
+// whether it is copied into the store as it starts.
+function playPicked(resume = null, list = files, store = canStore) {
+	const { name } = image(list);
+	start({ wasm: "play.wasm", args: [`/disc/${name}`], files: list, store: store ? name : undefined, disc: name, keepState: canStore, resume });
 }
 
 // The disc's copy into the store so far; hidden once it is over.
@@ -669,11 +670,13 @@ function onMessage({ data }) {
 	if (data.kept !== undefined) return onKept(data.kept);
 	if (data.unkept !== undefined) {
 		keptInfo.failed = data.unkept;
+		phone?.kept(null);
 		log(`No state to continue from is kept now: ${data.unkept}.\n`);
 		return;
 	}
 	if (data.continued !== undefined) {
 		keptInfo.continued = data.continued;
+		phone?.continued(data.continued.ok);
 		log(data.continued.ok ? `Continued from frame ${data.continued.frame}.\n` : "The state could not be continued; the game starts anew.\n");
 		return;
 	}
@@ -713,6 +716,7 @@ function onKept(kept) {
 	keptInfo.last = kept;
 	$("kept").textContent = `Kept to continue from at ${new Date(kept.time).toLocaleTimeString()}.`;
 	$("kept").hidden = false;
+	phone?.kept(kept);
 }
 
 // The page is going out of sight, perhaps for good: a phone may end it with
@@ -1202,7 +1206,9 @@ async function main() {
 	wireKeyboard($("screen"));
 	phone?.attach({
 		ctl, pushEvent, touchChanged, playStored,
-		playFiles: (list) => start({ wasm: "play.wasm", args: [`/disc/${image(list).name}`], files: list }),
+		playFiles: (list, resume) => playPicked(resume, list, false),
+		loadStates: (forget) => loadStates(forget).then(() => ({ list: states, stale: staleStates })),
+		ago,
 		image, canStore, saveReport, sendDialog,
 		hasGamedata: () => gamedata !== null,
 		log: () => $("log").textContent,
@@ -1230,6 +1236,7 @@ async function main() {
 	$("send-ok").addEventListener("click", sendGamedata);
 	requestAnimationFrame(tick);
 	if (!test) {
+		if (phone) return; // it lists them itself
 		await loadStates();
 		showStored();
 		return;

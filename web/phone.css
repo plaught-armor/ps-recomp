@@ -63,6 +63,9 @@ body.phone > main { display: none; }
 .ph-tile canvas { width: 100%; aspect-ratio: 4 / 3; border-radius: 0.5rem; }
 .ph-tile b { padding: 0.25rem 0.25rem 0; line-height: 1.2; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .ph-tile i { padding: 0 0.25rem; font-style: normal; font-weight: 400; font-size: 0.875rem; color: var(--dim); }
+.ph-tile small { padding: 0 0.25rem; font-size: 0.875rem; line-height: 1.3; }
+#ph-continue small { color: var(--dim); font-size: 0.9375rem; }
+#phone .ph-over { font-weight: 500; font-size: 0.9375rem; margin-bottom: 0.25rem; }
 #phone .ph-drop { background: none; border-color: transparent; color: var(--dim); font-weight: 400; font-size: 0.9375rem; }
 #phone .ph-drop.sure { border-color: var(--orange); color: var(--bone); }
 #ph-help p { padding-bottom: 0.75rem; color: var(--dim); }
