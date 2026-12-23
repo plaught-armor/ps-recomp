@@ -5,8 +5,12 @@
 //
 //   NAME, WIDTH, HEIGHT
 //   makeScene(layers) -> scene            the same on every device
-//   create(device, scene) -> {frame(), picture(), info, destroy()}
-//     frame() submits one whole frame; picture() resolves to its pixels,
+//   create(device, scene) -> {frame(), timed(), picture(), info, destroy()}
+//     frame() submits one whole frame; timed() too, and gives two promises,
+//     {wall, gpu}: milliseconds until it was heard to be finished, and what
+//     the chip's own clock says it took (null without the device feature
+//     timestamp-query, or while the last few answers are still on their way);
+//     picture() resolves to its pixels,
 //     a Uint32Array of RGBA8, once every frame before it is done
 //   reference(scene) -> Uint32Array       the pixels frame() must give
 //
@@ -243,21 +247,30 @@ export async function create(device, scene) {
 		device.createComputePipelineAsync({ layout: pipelineLayout, compute: { module, entryPoint } })));
 	const compileMs = performance.now() - t0;
 	const group = device.createBindGroup({ layout, entries: [params, prims, bins, lists, vram].map((b, binding) => ({ binding, resource: { buffer: b } })) });
+	const watch = device.features.has("timestamp-query") ? stopwatch(device, buffer) : null;
+	const submit = (time) => {
+		const e = device.createCommandEncoder();
+		e.clearBuffer(bins);
+		const pass = e.beginComputePass(time ? { timestampWrites: time.writes } : undefined);
+		pass.setBindGroup(0, group);
+		pass.setPipeline(bin);
+		pass.dispatchWorkgroups(Math.ceil(scene.triangles / 64));
+		pass.setPipeline(list);
+		pass.dispatchWorkgroups(Math.ceil((TILES_X * TILES_Y) / 16));
+		pass.setPipeline(draw);
+		pass.dispatchWorkgroups(TILES_X, TILES_Y);
+		pass.end();
+		time?.copy(e);
+		device.queue.submit([e.finish()]);
+	};
 	return {
-		info: { compileMs, triangles: scene.triangles, layers: scene.layers },
-		frame() {
-			const e = device.createCommandEncoder();
-			e.clearBuffer(bins);
-			const pass = e.beginComputePass();
-			pass.setBindGroup(0, group);
-			pass.setPipeline(bin);
-			pass.dispatchWorkgroups(Math.ceil(scene.triangles / 64));
-			pass.setPipeline(list);
-			pass.dispatchWorkgroups(Math.ceil((TILES_X * TILES_Y) / 16));
-			pass.setPipeline(draw);
-			pass.dispatchWorkgroups(TILES_X, TILES_Y);
-			pass.end();
-			device.queue.submit([e.finish()]);
+		info: { compileMs, triangles: scene.triangles, layers: scene.layers, clock: watch !== null },
+		frame: () => submit(null),
+		timed() {
+			const time = watch?.take() ?? null;
+			const from = performance.now();
+			submit(time);
+			return { wall: device.queue.onSubmittedWorkDone().then(() => performance.now() - from), gpu: time?.read() ?? Promise.resolve(null) };
 		},
 		async picture() {
 			const size = WIDTH * HEIGHT * 4;
@@ -273,6 +286,45 @@ export async function create(device, scene) {
 		},
 		destroy() {
 			for (const b of [params, prims, bins, lists, vram]) b.destroy();
+			watch?.destroy();
+		},
+	};
+}
+
+// The chip's clock at a pass's start and end, read back through a few
+// buffers in turn, as each takes a frame or two to arrive.
+function stopwatch(device, buffer) {
+	const query = device.createQuerySet({ type: "timestamp", count: 2 });
+	const usage = GPUBufferUsage;
+	const raw = buffer(16, usage.QUERY_RESOLVE | usage.COPY_SRC);
+	const all = Array.from({ length: 4 }, () => buffer(16, usage.COPY_DST | usage.MAP_READ));
+	const free = [...all];
+	return {
+		take() {
+			const b = free.pop();
+			if (!b) return null;
+			return {
+				writes: { querySet: query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 },
+				copy(e) {
+					e.resolveQuerySet(query, 0, 2, raw, 0);
+					e.copyBufferToBuffer(raw, 0, b, 0, 16);
+				},
+				async read() {
+					try {
+						await b.mapAsync(GPUMapMode.READ);
+						const [from, to] = new BigUint64Array(b.getMappedRange());
+						b.unmap();
+						free.push(b);
+						return to > from ? Number(to - from) / 1e6 : null;
+					} catch {
+						return null; // the device went
+					}
+				},
+			};
+		},
+		destroy() {
+			query.destroy();
+			for (const b of [raw, ...all]) b.destroy();
 		},
 	};
 }

@@ -3,13 +3,13 @@
 // saved, and saves or copies only on a press. The readings so far are kept
 // in this browser's own storage after every step, so a page the phone closed
 // (the memory test can cause that) comes back with them.
-import { device, features, refresh } from "./device.js";
-import { FRAME, frameWork } from "./code.js";
+import { androids, device, features, refresh } from "./device.js";
+import { frameWork } from "./code.js";
 import * as raster from "./raster.js";
+import { best, LAYERS, load, measure, start, summary, tally, WAYS } from "./ways.js";
 
 const $ = (id) => document.getElementById(id);
 const FRAME_MS = 1000 / 60;
-const LAYERS = 8;
 const KEY = "speed-check-1";
 const TRYING = "speed-check-1-trying";
 
@@ -38,13 +38,14 @@ store.works = store.set("speed-check-probe", 1) && store.get("speed-check-probe"
 store.set("speed-check-probe", null);
 
 let result = null; // all readings of this run, what is shown, saved and copied
+let running = null; // the longer test now under way, "heat" or "ways"
 const remember = () => store.set(KEY, result);
 
 // ---- numbers as text ----
 
 const round = (v, digits = 3) => (Number.isFinite(v) ? Number(v.toPrecision(digits)) : null);
 const say = (v, digits = 3) => (Number.isFinite(v) ? Number(v.toPrecision(digits)).toLocaleString("en-US") : "?");
-const ms = (v) => `${v < 10 ? v.toFixed(1) : Math.round(v)}\u00a0ms`;
+const ms = (v) => !Number.isFinite(v) ? "?" : `${v < 10 ? v.toFixed(1) : Math.round(v)}\u00a0ms`;
 const sentence = (t) => t[0].toUpperCase() + t.slice(1);
 const size = (mb) => (mb >= 1024 ? `${say(mb / 1024, 3)} GB` : `${mb} MB`);
 
@@ -125,7 +126,7 @@ const STEPS = [
 		id: "device", name: "This device and browser", secs: 2,
 		async run() {
 			const d = await device();
-			result.device = { model: d.models.length === 1 ? d.models[0] : null, guesses: d.models, system: d.system, browser: d.browser, cores: d.cores, screen: d.screen };
+			result.device = { model: d.models.length === 1 ? d.models[0] : null, modelFrom: d.models.length === 1 ? "the browser" : null, guesses: d.models, system: d.system, browser: d.browser, cores: d.cores, screen: d.screen };
 			result.device.refresh = await refresh();
 			result.browser = features();
 			models();
@@ -252,11 +253,11 @@ const rest = (t) => new Promise((r) => setTimeout(r, t));
 
 // ---- drawing ----
 
-async function gpuDevice() {
+async function gpuDevice(wanted = []) {
 	if (!navigator.gpu) throw new Error("this browser has no WebGPU");
 	const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
 	if (!adapter) throw new Error("WebGPU found no graphics chip");
-	return { adapter, device: await adapter.requestDevice() };
+	return { adapter, device: await adapter.requestDevice({ requiredFeatures: wanted.filter((f) => adapter.features.has(f)) }) };
 }
 
 // Milliseconds a frame: batches sent and waited for, long against a coarse
@@ -337,8 +338,8 @@ async function quick() {
 	const awake = await stayAwake();
 	$("start").disabled = true;
 	$("start").textContent = "Testing";
-	for (const id of ["result", "heat", "save", "more", "others"]) $(id).hidden = true;
-	result = { test: "device speed check 1", day: today(), problems: {} };
+	for (const id of ["result", "ways", "heat", "save", "more", "others"]) $(id).hidden = true;
+	result = { test: "device speed check 1", version: 2, day: today(), problems: {} };
 	store.set(TRYING, null);
 	$("steps").replaceChildren(...STEPS.map((s) => {
 		const li = document.createElement("li");
@@ -444,7 +445,8 @@ function finish() {
 		["Memory", "memory", m && (m.heldMB ? size(m.heldMB) : null), m?.closedAtMB ? `held safely. The browser closed the page at ${size(m.closedAtMB)}` : m?.refusedMB ? `held safely. ${size(m.refusedMB)} was refused` : "held safely. The test stopped there by choice"],
 		["Storage", "storage", s?.writeMBs && `${say(s.writeMBs)} MB/s`, `writing, ${s ? say(s.readMBs) : "?"} MB/s reading back${s?.allowedGB ? `. This page may use ${say(s.allowedGB)} GB` : ""}`],
 	];
-	if (result.heat) big.push(["When warm", "heat", `${result.heat.lastOnTime}%`, `of frames on time at the end, ${result.heat.firstOnTime}% at the start, after ${say(result.heat.minutes)} minutes`]);
+	const h = result.heat;
+	if (h?.ended) big.push(["When warm", "heat", `${h.lastOnTime}%`, `of frames on time at the end, ${h.firstOnTime}% at the start, after ${say(h.minutes)} minutes${h.load.way ? "" : ". This was the first version of the heat test, which could make a device look slower than it is. Please run it again"}`]);
 	$("big").replaceChildren(...big.map(([name, step, value, text]) => {
 		const box = document.createElement("div"), dd = document.createElement("dd");
 		dd.append(Object.assign(document.createElement("b"), { textContent: value || "No reading" }), Object.assign(document.createElement("span"), { textContent: value ? text : sentence(result.problems?.[step] ?? "not measured") }));
@@ -454,7 +456,9 @@ function finish() {
 	const f = code?.frame;
 	$("honest").textContent = `${f ? `The made-up frame is ours: ${say(f.instructions / 1e6)} million PS2 steps, ${f.vertices.toLocaleString("en-US")} points and ${LAYERS} full screens of drawing. ` : ""}We have not measured what real games ask for in the same units, so this page cannot name games that would run.`;
 	for (const id of ["result", "save", "more"]) $(id).hidden = false;
-	$("heat").hidden = cpu === null || !right;
+	$("heat").hidden = $("ways").hidden = cpu === null || !right;
+	waysShown(result.ways?.runs);
+	waysSaid();
 	models();
 	exact();
 	saved();
@@ -463,15 +467,22 @@ function finish() {
 // ---- save and copy ----
 
 function models() {
-	const g = result?.device?.guesses ?? [];
+	const d = result?.device;
+	// Results from before modelFrom was kept: one guess was the browser's word.
+	if (d && d.modelFrom === undefined) d.modelFrom = d.model ? (d.guesses[0] === d.model ? "the browser" : "chosen by hand") : null;
+	if (d && d.modelFrom !== "the browser" && d.guesses.length === 0) d.guesses = androids(d, result.drawing?.chip ?? "");
+	const g = d?.guesses ?? [], now = d?.model;
 	const names = [...new Set([...g, "iPhone", "iPad", "Android phone", "Android tablet", "Steam Deck", "Windows PC", "Mac", "Linux PC", "Chromebook", "Another device"])];
-	const now = result?.device?.model;
 	if (now && !names.includes(now)) names.unshift(now);
-	$("model").replaceChildren(...(g.length === 1 ? [] : [new Option(g.length > 1 ? "Choose, if you know" : "Not told", "")]), ...names.map((n) => new Option(n, n)));
+	const told = now && d.modelFrom === "the browser";
+	$("model").replaceChildren(...(told ? [] : [new Option("Choose, if you know", "")]), ...names.map((n) => new Option(n, n)));
 	$("model").value = now ?? "";
+	$("model-said").textContent = !d || told ? "" : `The browser does not say which model this is.${g.length > 0 ? ` By its screen${/Android/.test(d.system) ? " and chip" : ""} it looks like ${g.length > 1 ? "one of these: " : ""}${g.join(", ")}.` : ""}`;
 }
 $("model").onchange = () => {
 	result.device.model = $("model").value || null;
+	result.device.modelFrom = result.device.model ? "chosen by hand" : null;
+	models();
 	remember();
 	exact();
 	changed();
@@ -479,10 +490,15 @@ $("model").onchange = () => {
 const exact = () => ($("exact").textContent = JSON.stringify(result, null, 2));
 
 let db = null, savedAs = null;
+// Why there is no Save button, said in its place.
+let unsaved = "Checking whether this page can keep results. That can take a minute.";
 function saved() {
 	$("keep").hidden = db === null;
 	$("copy").className = db === null ? "go" : "line";
+	$("unsaved").hidden = db !== null;
+	$("unsaved").textContent = unsaved;
 }
+const unfinished = () => (running === "heat" ? "The heat test is still running, so its part is not final." : running === "ways" ? "The best way test is still running and is not in it yet." : "");
 function changed() {
 	$("keep").disabled = false;
 	$("keep").textContent = savedAs ? "Save the new readings" : "Save this result";
@@ -495,7 +511,7 @@ $("keep").onclick = async () => {
 		// A random name for the entry, not one from the device or the person.
 		savedAs ??= Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 		await db.doc(`results/${savedAs}`).set(JSON.parse($("exact").textContent));
-		$("said").textContent = "Saved. Thank you.";
+		$("said").textContent = running ? `Saved so far. ${unfinished()} Save again when it ends.` : "Saved. Thank you.";
 		$("keep").textContent = "Saved";
 	} catch {
 		$("said").textContent = "It could not be saved from here. Copy the result and send it instead.";
@@ -503,10 +519,10 @@ $("keep").onclick = async () => {
 	}
 };
 $("copy").onclick = async () => {
-	const c = result.code, head = `Device speed check, ${result.device?.model ?? "device not named"}, ${result.device?.browser ?? ""}: code ${c?.frameMs ? ms(c.frameMs) : "?"}, drawing ${result.drawing?.frameMs ? ms(result.drawing.frameMs) : "?"} a frame`;
+	const c = result.code, head = `Device speed check, ${result.device?.model ?? "device not named"}, ${result.device?.browser ?? ""}: code ${c?.frameMs ? ms(c.frameMs) : "?"}, drawing ${result.drawing?.frameMs ? ms(result.drawing.frameMs) : "?"} a frame${running ? `. NOT FINISHED: ${unfinished()}` : ""}`;
 	try {
 		await navigator.clipboard.writeText(`${head}\n${JSON.stringify(result)}`);
-		$("said").textContent = "Copied. Paste it into a message.";
+		$("said").textContent = running ? `Copied so far. ${unfinished()} Copy again when it ends.` : "Copied. Paste it into a message.";
 	} catch {
 		const r = document.createRange();
 		r.selectNodeContents($("exact"));
@@ -519,12 +535,18 @@ $("copy").onclick = async () => {
 // The artifact's own store, where the page has one and this visitor may
 // write to it. Absent on any other host.
 (async () => {
-	const claude = globalThis.claude;
-	const [store_, user] = await Promise.all([claude?.use?.("db"), claude?.use?.("user")]).catch(() => []);
-	if (!store_) return;
-	const may = await user?.can?.("data.write");
-	if (may !== false) db = store_;
-	saved();
+	const no = (why) => ((unsaved = `There is no Save button because ${why} Copy the result and send it instead.`), saved());
+	const use = globalThis.claude?.use;
+	if (!use) return no("this copy of the page has nowhere to keep results.");
+	let store_, user;
+	try {
+		[store_, user] = await Promise.all([globalThis.claude.use("db"), globalThis.claude.use("user").catch(() => null)]);
+	} catch (e) {
+		return no(`asking claude.ai for a place to keep results failed (${String(e?.message ?? e).slice(0, 100)}).`);
+	}
+	if (!store_) return no("claude.ai gave this page no place to keep results. Either you are not signed in to Claude here, or the page was published without one.");
+	if ((await user?.can?.("data.write").catch(() => undefined)) === false) no("you may look at this page's saved results but not add to them. Its owner can change that.");
+	else (db = store_), saved();
 	try {
 		store_.collection("results").onSnapshot((snap) => rows(snap.docs.map((d) => d.data())), () => {});
 	} catch {}
@@ -546,6 +568,152 @@ function rows(all) {
 	}));
 }
 
+// ---- the longer tests ----
+
+const lock = (on, but) => {
+	for (const id of ["start", "ways-go", "heat-go", "memory-go"]) if (id !== but) $(id).disabled = on;
+};
+const back = () => new Promise((r) => {
+	const see = () => document.hidden || (document.removeEventListener("visibilitychange", see), r());
+	document.addEventListener("visibilitychange", see);
+	see();
+});
+
+// What a way runs on: the code's Workers, warmed until they are compiled in
+// full, and the drawing with the chip's own clock where there is one.
+async function makeRig(threads) {
+	const { share, laps, layers } = load(result.code.frameMs, result.drawing?.exact ? result.drawing.frameMs : null);
+	const rig = { share, laps, layers, workers: [], r: null, device: null };
+	rig.draws = async () => {
+		if (layers === 0 || rig.r) return;
+		const { device } = await gpuDevice(["timestamp-query"]);
+		rig.r = await raster.create(device, raster.makeScene(layers));
+		rig.device = device;
+		device.lost.then(() => rig.device === device && (rig.r = rig.device = null));
+	};
+	rig.end = () => {
+		const { device } = rig;
+		rig.r = rig.device = null;
+		device?.destroy();
+		for (const w of rig.workers) w.terminate();
+	};
+	const add = async () => {
+		const w = await worker("code-worker.js");
+		rig.workers.push(w);
+		await ask(w, { do: "load", url: new URL("speed.wasm", import.meta.url).href }, did("load"));
+		await ask(w, { do: "time", id: "frame", ms: 1500 }, did("time"));
+	};
+	try {
+		await add();
+		if (threads > 1) await add().catch((e) => ((rig.noSecond = e.message), rig.workers.splice(1).forEach((w) => w.terminate())));
+		await rig.draws().catch((e) => (rig.noDraws = e.message));
+		rig.waits = (await ask(rig.workers[0], { do: "ways" }, did("ways"))).wait;
+	} catch (e) {
+		rig.end();
+		throw e;
+	}
+	return rig;
+}
+
+// ---- the best way to run ----
+
+async function findWay() {
+	running = "ways";
+	lock(true);
+	$("ways-go").textContent = "Testing";
+	$("ways-said").textContent = "Getting ready";
+	const awake = await stayAwake();
+	let rig = null;
+	try {
+		rig = await makeRig(2);
+		const skipped = {};
+		const can = WAYS.filter((way) => {
+			const why = way.code === "wait" && !rig.waits ? "this browser gives the page no memory to share, which it needs"
+				: way.split && rig.workers.length < 2 ? `a second thread did not start: ${rig.noSecond}`
+				: way.depth && !rig.r ? (rig.noDraws ?? (result.drawing?.frameMs ? "drawing is too slow here to repeat" : "drawing did not work here"))
+				: null;
+			if (why) skipped[way.id] = why;
+			return !why;
+		});
+		const order = can.map((way) => [Math.random(), way]).sort((a, b) => a[0] - b[0]).map(([, way]) => way);
+		const runs = {};
+		let again = null;
+		waysShown(runs, skipped);
+		for (let k = 0; k <= order.length; ) {
+			const way = order[k % order.length];
+			$("ways-said").textContent = `${k + 1} of ${order.length + 1}: ${way.name}${k === order.length ? ", once more" : ""}`;
+			await back();
+			let left = false;
+			const leave = () => (left ||= document.hidden);
+			document.addEventListener("visibilitychange", leave);
+			const s = await measure(rig, way);
+			document.removeEventListener("visibilitychange", leave);
+			if (left) continue; // the page went away: that run again
+			if (way.depth && !rig.r) throw new Error("the graphics chip stopped answering");
+			if (k === order.length) again = { way: way.id, ...s };
+			else runs[way.id] = s;
+			waysShown(runs, skipped);
+			k++;
+			await rest(250);
+		}
+		result.ways = { load: { ofTheFrame: round(rig.share, 2), layers: rig.layers }, order: order.map((w) => w.id), runs, again, skipped, best: best(runs) };
+		delete result.problems.ways;
+	} catch (e) {
+		result.problems.ways = String(e?.message ?? e).slice(0, 200);
+	}
+	rig?.end();
+	awake?.release().catch(() => {});
+	running = null;
+	lock(false);
+	$("ways-go").textContent = "Test the ways again";
+	remember();
+	changed();
+	finish();
+}
+$("ways-go").onclick = () => findWay();
+
+// A row a way: its usual time, its slowest 5%, and the frames that kept up.
+function waysShown(runs = {}, skipped = result.ways?.skipped ?? {}) {
+	const b = running === "ways" ? null : result.ways?.best;
+	const isBest = (w) => b && ((w.depth && !w.code && runs.draw1 && runs.draw2 && w.depth === b.depth) || w.id === b.code);
+	const top = Math.max(FRAME_MS * 1.25, ...Object.values(runs).map((s) => Math.max(s.codeSlowMs ?? 0, s.drawSlowMs ?? 0)));
+	$("ways-list").replaceChildren(...WAYS.filter((w) => runs[w.id] || skipped[w.id]).map((w) => {
+		const li = document.createElement("li"), s = runs[w.id];
+		li.append(Object.assign(document.createElement("b"), { textContent: w.name }));
+		const note = (t) => li.append(Object.assign(document.createElement("span"), { textContent: t }));
+		if (!s) return note(`Left out: ${skipped[w.id]}.`), li;
+		if (isBest(w)) li.className = "best";
+		for (const [what, usual, slow] of [["Code", s.codeMs, s.codeSlowMs], ["Drawing", s.drawMs, s.drawSlowMs]]) {
+			if (usual === undefined) continue;
+			const t = document.createElement("div");
+			t.className = "track";
+			t.style.setProperty("--limit", `${(FRAME_MS / top) * 100}%`);
+			for (const v of [slow, usual]) t.append(Object.assign(document.createElement("i"), { style: `width:${((v ?? 0) / top) * 100}%` }));
+			li.append(t);
+			note(usual === null ? `${what}: no frame finished` : `${what} ${ms(usual)}, slowest frames ${ms(slow)}${what === "Drawing" && s.gpuMs ? `. The graphics chip itself worked ${ms(s.gpuMs)}` : ""}`);
+		}
+		note(w.code === "flat" ? `${s.onTime}% of frames done within 16.7\u00a0ms` : `${s.onTime}% of frames kept up`);
+		return li;
+	}));
+}
+
+function waysSaid() {
+	const w = result.ways;
+	if (!w) return void ($("ways-said").textContent = result.problems.ways ? `The test stopped: ${result.problems.ways}` : "");
+	const { runs } = w, way = (id) => WAYS.find((x) => x.id === id).name.replace(/^Code( on|, )?/, (m) => (m === "Code on" ? "on" : "")).trim();
+	const said = [`Best for the code: ${way(w.best.code)}.`];
+	const quick = runs[w.best.code], times = runs.sleep?.codeMs / quick?.codeMs;
+	if (w.best.code !== "sleep" && times >= 1.25) said.push(`Sleeping by timer between frames made the same work take ${say(times, 2)} times as long: ${ms(runs.sleep.codeMs)} against ${ms(quick.codeMs)}.`);
+	else if (times < 1.25 && times > 0.8) said.push("Sleeping between frames cost little here.");
+	if (quick?.onTime < 95) said.push(`Even so, only ${quick.onTime}% of frames kept up.`);
+	if (runs.both) said.push(`With code and drawing together, ${runs.both.onTime}% of frames kept up.`);
+	const first = runs[w.again?.way], key = first?.codeMs ? "codeMs" : "drawMs";
+	const drift = w.again?.[key] / first?.[key];
+	if (drift > 1.2 || drift < 1 / 1.2) said.push(`The first way took ${ms(first[key])} at the start and ${ms(w.again[key])} at the end, so take small differences lightly.`);
+	if (w.load.ofTheFrame < 1 || (w.load.layers > 0 && w.load.layers < LAYERS)) said.push("The made\u2011up frame was cut down to what this device can do, so these times are not those above.");
+	$("ways-said").textContent = said.join(" ");
+}
+
 // ---- heat ----
 
 const PART = 30; // seconds a bar
@@ -553,148 +721,134 @@ const PARTS = 40;
 let heat = null;
 
 $("heat-go").onclick = () => (heat ? heat.stop("stopped by hand") : warm().catch((e) => {
+	$("heat-note").textContent = $("heat-ms").textContent = "";
 	$("heat-text").textContent = `The heat test stopped: ${e.message}`;
-	heat = null;
+	heat = running = null;
+	lock(false);
 	$("heat-go").textContent = "Start the heat test";
 }));
 
+// Only an ended test has a first and a last to compare.
+function heatEnds(h, why) {
+	delete h.status;
+	Object.assign(h, { ended: why, firstOnTime: h.parts[0].onTime, lastOnTime: h.parts.at(-1).onTime });
+}
+
 async function warm() {
-	$("heat-go").disabled = true;
-	$("start").disabled = $("memory-go").disabled = true;
+	if (!result.ways) {
+		$("ways").scrollIntoView({ block: "start" });
+		await findWay();
+		if (!result.ways) throw new Error(`the best way to run could not be found: ${result.problems.ways}`);
+		$("heat").scrollIntoView({ block: "start" });
+	}
+	running = "heat";
+	lock(true);
 	let awake = await stayAwake();
-	const w = await worker("code-worker.js");
-	await ask(w, { do: "load", url: new URL("speed.wasm", import.meta.url).href }, did("load"));
-	await ask(w, { do: "time", id: "frame", ms: 1500 }, did("time")); // compiled in full first
-	// Aim at 11 of the 16.7 ms at most, so a device that cannot do the whole
-	// frame still shows whether it slows down.
-	const share = Math.min(1, 11 / result.code.frameMs);
-	const laps = Object.fromEntries(Object.entries(FRAME).map(([k, n]) => [k, Math.max(1, Math.round(n * share))]));
-	// No drawing at all where even one layer would be late.
-	const layers = result.drawing?.frameMs ? Math.min(LAYERS, Math.floor((LAYERS * 11) / result.drawing.frameMs)) : 0;
-	let gpu = null, busy = 0;
-	const makeGpu = async () => {
-		if (layers === 0) return;
-		const { device } = await gpuDevice();
-		const r = await raster.create(device, raster.makeScene(layers));
-		gpu = { device, r };
-		device.lost.then(() => gpu?.device === device && (gpu = null));
-	};
-	await makeGpu();
+	const way = { ...WAYS.find((w) => w.id === result.ways.best.code), depth: result.ways.best.depth };
+	const rig = await makeRig(way.split ? 2 : 1);
+	if (way.split && rig.workers.length < 2) {
+		rig.end();
+		throw new Error(`a second thread did not start: ${rig.noSecond}`);
+	}
 
 	const parts = [];
-	const fresh = () => ({ asked: 0, onTime: 0, cpu: 0, cpuN: 0, gpu: 0, gpuN: 0, secs: 0 });
-	let part = fresh(), late = new Set(), last = performance.now(), pauses = 0;
-	const clock = () => performance.timeOrigin + performance.now();
+	let part = tally(), secs = 0, last = performance.now(), pauses = 0, run = null;
+	const minutes = () => (parts.reduce((n, p) => n + p.secs, 0) + secs) / 60;
+	delete result.heat;
+	exact();
 	$("heat-live").hidden = false;
 	$("heat-go").disabled = false;
 	$("heat-go").textContent = "Stop the heat test";
+	$("heat-now").textContent = "...";
+	$("heat-note").textContent = "starting";
+	chart(parts);
 	const close = () => {
-		if (part.asked > 0) {
-			parts.push({ onTime: Math.round((1000 * part.onTime) / part.asked) / 10, codeMs: round(part.cpu / part.cpuN), drawMs: part.gpuN ? round(part.gpu / part.gpuN) : null, secs: Math.round(part.secs) });
-		}
-		part = fresh();
-		record();
-	};
-	const record = (why) => {
+		const { codeOnTime, drawOnTime, onTime, ...times } = summary(part);
+		if (part.code.length + part.codeDropped > 0) parts.push({ onTime, ...times, secs: Math.round(secs) });
+		part = tally();
+		secs = 0;
 		if (parts.length === 0) return;
 		result.heat = {
-			minutes: round(parts.reduce((n, p) => n + p.secs, 0) / 60), firstOnTime: parts[0].onTime, lastOnTime: parts.at(-1).onTime,
-			load: { ofTheFrame: round(share, 2), layers }, pauses, ended: why ?? "still running", parts,
+			status: "still running, not a final result", minutes: round(minutes()),
+			load: { ofTheFrame: round(rig.share, 2), layers: rig.r ? rig.layers : 0, way: way.id, drawsUnderWay: way.depth }, pauses, parts,
 		};
 		remember();
+		exact();
+		changed();
 		chart(parts);
 	};
 	const paint = () => {
-		if (part.asked < 60) return;
-		$("heat-now").textContent = `${Math.round((100 * part.onTime) / part.asked)}%`;
-		$("heat-note").textContent = `of frames on time. ${say((parts.reduce((n, p) => n + p.secs, 0) + part.secs) / 60, 2)} of 20 minutes`;
-		$("heat-ms").textContent = `Code ${ms(part.cpu / Math.max(1, part.cpuN))}${part.gpuN ? `, drawing ${ms(part.gpu / part.gpuN)}` : ""}, of 16.7\u00a0ms.`;
+		if (part.code.length + part.codeDropped < 60) return;
+		const s = summary(part);
+		$("heat-now").textContent = `${Math.round(s.onTime)}%`;
+		$("heat-note").textContent = `of frames kept up. Still running, ${say(minutes(), 2)} of 20 minutes`;
+		$("heat-ms").textContent = `Code ${s.codeMs === null ? "did not finish a frame" : ms(s.codeMs)}${s.drawMs ? `, drawing ${ms(s.drawMs)}${s.gpuMs ? ` with ${ms(s.gpuMs)} of work in the graphics chip` : ""}` : ""}. Each has 16.7\u00a0ms.`;
 	};
-	const settle = (k, onTime) => {
-		// A frame counts once both halves are in: late when either was.
-		if (late.has(k)) {
-			part.onTime += late.has(-k - 1) && onTime ? 1 : 0;
-			late.delete(k);
-			late.delete(-k - 1);
-		} else {
-			late.add(k);
-			if (onTime) late.add(-k - 1);
-		}
-	};
-	w.onmessage = ({ data }) => {
-		if (data.fail) return heat?.stop(data.message);
-		if (data.tick !== undefined) {
-			part.asked++;
-			if (!gpu || busy > 1) return settle(data.tick, layers === 0);
-			const t = clock();
-			busy++;
-			gpu.r.frame();
-			gpu.device.queue.onSubmittedWorkDone().then(() => {
-				const now = clock();
-				part.gpu += now - t;
-				part.gpuN++;
-				settle(data.tick, now <= data.end + 1);
-			}, () => settle(data.tick, false)).finally(() => busy--);
-		} else if (data.frame !== undefined) {
-			part.cpu += data.ms;
-			part.cpuN++;
-			part.asked += data.skipped;
-			settle(data.frame, data.onTime);
-		}
+	const go = () => {
+		last = performance.now();
+		run = start(rig, way, 0, () => part);
+		run.done.catch((e) => heat?.stop(e.message));
 	};
 	const second = setInterval(() => {
 		const now = performance.now(), gap = (now - last) / 1000;
 		last = now;
+		if (document.hidden || !run) return;
 		if (gap > 3) return void pauses++; // asleep: that time does not count
-		if (document.hidden) return;
-		part.secs += gap;
+		if (rig.layers > 0 && !rig.r && !rig.noDraws) {
+			run.stop(); // the graphics chip was taken away: ask for it again
+			run = null;
+			return void seen();
+		}
+		secs += gap;
 		paint();
-		if (part.secs >= PART) close();
+		if (secs >= PART) close();
 		if (parts.length >= PARTS) heat.stop("finished");
 	}, 1000);
 	const seen = async () => {
 		if (document.hidden) {
 			pauses++;
-			w.postMessage({ do: "pause" });
+			run?.stop();
+			run = null;
 			$("heat-note").textContent = "paused while the page is away";
 			return;
 		}
-		last = performance.now();
-		late.clear();
 		awake = await stayAwake();
 		try {
-			if (!gpu) await makeGpu();
+			if (!rig.noDraws) await rig.draws();
 		} catch (e) {
 			return heat?.stop(`drawing did not come back: ${e.message}`);
 		}
-		w.postMessage({ do: "heat", laps });
+		if (heat && !run && !document.hidden) go();
 	};
 	document.addEventListener("visibilitychange", seen);
 	heat = {
 		stop(why) {
+			heat = running = null;
 			clearInterval(second);
 			document.removeEventListener("visibilitychange", seen);
-			w.terminate();
-			const g = gpu;
-			gpu = null;
-			g?.device.destroy();
+			run?.stop();
+			rig.end();
 			awake?.release().catch(() => {});
-			if (part.secs >= 5) close();
-			record(why);
-			heat = null;
-			$("start").disabled = $("memory-go").disabled = false;
+			if (secs >= 5) close();
+			lock(false);
 			$("heat-go").textContent = "Run the heat test again";
+			$("heat-now").textContent = "";
+			$("heat-note").textContent = "Stopped too early for a result.";
+			$("heat-ms").textContent = "";
 			if (parts.length > 0) {
+				heatEnds(result.heat, why);
+				remember();
 				const [a, b] = [parts[0], parts.at(-1)];
+				const slower = a.onTime - b.onTime >= 2 || b.codeMs > a.codeMs * 1.15 || b.gpuMs > a.gpuMs * 1.15;
 				$("heat-now").textContent = `${b.onTime}%`;
-				const drop = a.onTime - b.onTime;
-				$("heat-note").textContent = `on time at the end, ${a.onTime}% at the start. ${drop >= 2 ? "It slowed down as it ran." : result.heat.minutes < 10 ? "No slowdown yet, but the test was short." : "It kept its speed."}`;
-			}
+				$("heat-note").textContent = `kept up at the end, ${a.onTime}% at the start. ${slower ? "It slowed down as it ran." : result.heat.minutes < 10 ? "No slowdown yet, but the test was short." : "It kept its speed."}`;
+				$("heat-ms").textContent = `Code ${ms(a.codeMs)} at the start, ${ms(b.codeMs)} at the end.${a.drawMs && b.drawMs ? ` Drawing ${ms(a.drawMs)}, then ${ms(b.drawMs)}.` : ""}`;
+			} else delete result.heat;
 			changed();
 			finish();
 		},
 	};
-	w.postMessage({ do: "heat", laps });
+	if (!document.hidden) go();
 }
 
 // Frames on time, a bar for each 30 seconds of the 20 minutes.
@@ -708,7 +862,7 @@ function chart(parts) {
 	for (const m of [0, 5, 10, 15, 20]) s += `<text x="${left + m * 2 * step}" y="${h - 6}" text-anchor="${m === 20 ? "end" : m === 0 ? "start" : "middle"}">${m}${m === 20 ? " min" : ""}</text>`;
 	svg.innerHTML = s;
 }
-new ResizeObserver(() => result?.heat && !$("heat-live").hidden && chart(result.heat.parts)).observe($("chart"));
+new ResizeObserver(() => result?.heat && !$("heat-live").hidden && chart(result.heat.parts ?? [])).observe($("chart"));
 
 // ---- start ----
 
@@ -717,7 +871,7 @@ $("start").onclick = () => quick().catch((e) => {
 	$("start").disabled = false;
 });
 $("memory-go").onclick = async () => {
-	$("memory-go").disabled = true;
+	lock(true);
 	try {
 		await memory([256, 512, 1024, 1280, 1536, 1792, 2048, 2560, 3072, 3584, 4032], (t) => ($("memory-said").textContent = t));
 		$("memory-said").textContent = result.memory.refusedMB ? `The limit is between ${size(result.memory.heldMB)} and ${size(result.memory.refusedMB)}.` : `No limit found up to ${size(result.memory.heldMB)}.`;
@@ -726,7 +880,7 @@ $("memory-go").onclick = async () => {
 	} catch (e) {
 		$("memory-said").textContent = e.message;
 	}
-	$("memory-go").disabled = false;
+	lock(false);
 };
 if (window.top !== window) $("pass").textContent = "Know someone with a different phone? Use this page's Share button and send them the link. They press Start, then Copy the result, and paste it back to you.";
 
@@ -740,7 +894,7 @@ show(raster.reference(raster.makeScene(LAYERS)));
 			store.set(TRYING, null);
 			remember();
 		}
-		if (result.heat?.ended === "still running") result.heat.ended = "the page closed", remember();
+		if (result.heat && (!result.heat.ended || result.heat.ended === "still running")) heatEnds(result.heat, "the page closed"), remember();
 		$("kept").hidden = false;
 		$("kept").textContent = trying ? `The browser closed this page while it was trying ${size(trying)} of memory. That is a real answer, and the other readings were kept.` : `Your last result, from ${result.day}.`;
 		$("start").textContent = "Test again";

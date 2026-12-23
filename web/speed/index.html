@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Device speed check</title>
-<meta name="claude:search" content="A speed test for phones, tablets and computers. Press one button and in about a minute it says how fast the device runs converted PlayStation 2 style code, draws a test picture with WebGPU, and handles memory and storage. An optional 20-minute heat test charts slowdown. Teal page, orange button. Also: phone benchmark, performance test.">
+<meta name="claude:search" content="A speed test for phones, tablets and computers. Press one button and in about a minute it says how fast the device runs converted PlayStation 2 style code, draws a test picture with WebGPU, and handles memory and storage. Two optional tests: a one-minute comparison of ways to run, and a 20-minute heat test that charts slowdown. Teal page, orange button. Also: phone benchmark, performance test.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="speed.css">
 </head>
@@ -34,10 +34,20 @@
 	<p id="honest"></p>
 </section>
 
+<section class="band deep" id="ways" hidden>
+	<div>
+		<h2>Find the best way to run</h2>
+		<p>Phones can slow a program down for resting between frames. This runs the same work in up to eight ways, six seconds each, in a shuffled order. It takes about a minute. Keep the page open.</p>
+		<p><button id="ways-go" class="go">Find the best way</button></p>
+		<p id="ways-said" role="status"></p>
+	</div>
+	<ul id="ways-list"></ul>
+</section>
+
 <section class="band" id="heat" hidden>
 	<div>
 		<h2>Does it slow down when it gets warm?</h2>
-		<p id="heat-text">This repeats one made-up game frame 60 times a second for up to 20 minutes and counts the frames that finish on time. Take the device off its charger, and set the screen to stay on if you can. If it locks, the test waits and carries on.</p>
+		<p id="heat-text">This repeats one made-up game frame 60 times a second for up to 20 minutes and counts the frames that keep up, in the best way found above. Take the device off its charger, and set the screen to stay on if you can. If it locks, the test waits and carries on.</p>
 		<p><button id="heat-go" class="go">Start the heat test</button></p>
 	</div>
 	<div id="heat-live" hidden>
@@ -51,8 +61,9 @@
 	<div>
 		<h2>Save or send the result</h2>
 		<p>This is everything the result holds. It has no name, no account, no location and no address.</p>
-		<p id="model-row"><label for="model">Which device is it?</label><select id="model"></select></p>
+		<p id="model-row"><label for="model">Which device is it?</label><select id="model"></select><span id="model-said" class="soft"></span></p>
 		<div class="row"><button id="keep" class="go" hidden>Save this result</button><button id="copy" class="go">Copy the result</button></div>
+		<p id="unsaved" class="soft"></p>
 		<p id="said" role="status"></p>
 		<p class="soft" id="pass">Know someone with a different phone? Send them this page. They press Start, then Copy the result, and paste it back to you.</p>
 	</div>

@@ -20,7 +20,7 @@ if command -v wasm-opt >/dev/null; then
 else
 	echo "build.sh: no wasm-opt, speed.wasm left unoptimized" >&2
 fi
-for f in index.html speed.css speed.js code.js code-worker.js store-worker.js memory-worker.js device.js raster.js; do
+for f in index.html speed.css speed.js code.js code-worker.js pace.js ways.js store-worker.js memory-worker.js device.js raster.js; do
 	cp "$root/web/speed/$f" "$out/$f"
 done
 cp "$root/web/native.js" "$root/web/wasi.js" "$out/"

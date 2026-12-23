@@ -83,10 +83,13 @@ export const frameWork = (check) => ({
 	vertices: FRAME.vertex * 80,
 });
 export function runFrame(c, laps) {
-	c.ee(0, laps.logic);
-	c.ee(1, laps.maths);
-	c.vu(laps.vertex);
+	if (laps.logic) c.ee(0, laps.logic);
+	if (laps.maths) c.ee(1, laps.maths);
+	if (laps.vertex) c.vu(laps.vertex);
 }
+// The frame's two halves, which two Workers can run side by side: the main
+// chip's code, and the 3D points.
+export const halves = ({ logic, maths, vertex }) => [{ logic, maths }, { vertex }];
 
 // Times run in slices of about 60 ms, long against a clock that may tick
 // only every millisecond, for ms and then, up to three times as long, while

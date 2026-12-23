@@ -26,6 +26,23 @@ const IPHONES = {
 	"375x667@2": ["iPhone SE (3rd)", "iPhone SE (2nd)", "iPhone 8"],
 };
 
+// Android phones by the pixels they really have, their threads and the maker
+// of their graphics chip, for a browser that keeps the model to itself. Only
+// ones all three tell apart: most Android phones share these with many.
+const ANDROIDS = [
+	["1344x2992 1008x2244", 9, /arm|valhall|mali/i, ["Pixel 8 Pro"]],
+	["1080x2400", 9, /arm|valhall|mali/i, ["Pixel 8", "Pixel 8a"]],
+	["1344x2992 1008x2244", 8, /arm|valhall|mali/i, ["Pixel 9 Pro XL"]],
+	["1280x2856 960x2142", 8, /arm|valhall|mali/i, ["Pixel 9 Pro"]],
+	["1080x2424", 8, /arm|valhall|mali/i, ["Pixel 9", "Pixel 9a"]],
+];
+export function androids({ system, cores, screen: text }, chip) {
+	const [lo, hi, ratio] = (text ?? "").match(/[\d.]+/g)?.map(Number) ?? [];
+	if (!/Android/.test(system) || !ratio) return [];
+	const near = (size) => size.split("x").every((v, k) => Math.abs(v - [lo, hi][k] * ratio) <= 4);
+	return ANDROIDS.find(([sizes, n, maker]) => n === cores && maker.test(chip) && sizes.split(" ").some(near))?.[3] ?? [];
+}
+
 export async function device() {
 	const ua = nav.userAgent;
 	const m = (re) => ua.match(re)?.[1];
