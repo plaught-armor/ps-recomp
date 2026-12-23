@@ -952,14 +952,16 @@ inline_op :: proc(a: ^native.Asm, i: Insn) -> bool {
 		case .C_LE_S: fpu_compare(a, .Le, fs, ft)
 		}
 	case .MTSA:
-		// SA = rs, a bit count, masked as the interpreter does
+		// SA = rs's low 4 bits, a byte count, kept as a bit count
 		get(a, .A, rs)
-		native.alu_imm(a, .And, .A, 127)
+		native.alu_imm(a, .And, .A, 15)
+		native.alu_imm(a, .Shl, .A, 3)
 		native.state_store(a, SA, .A)
 	case .MFSA:
-		// rd's low doubleword = SA; the high one stays
+		// rd's low doubleword = SA in bytes; the high one stays
 		if rd == 0 {return true}
 		native.state_load(a, .A, SA)
+		native.alu_imm(a, .Shr, .A, 3)
 		native.state_store(a, gpr_off(rd), .A)
 		native.state_store_imm(a, gpr_off(rd) + 4, 0)
 	case .MTSAB, .MTSAH:
@@ -1197,7 +1199,8 @@ inline_op :: proc(a: ^native.Asm, i: Insn) -> bool {
 		if rd == 0 {return true}
 		// rd = the 128 bits at bit SA of rs:rt, as the interpreter's u128
 		// shifts give: rs for SA = 128, 0 above. A shift by whole bytes,
-		// 128 too, is a funnel. Any other, which only MTSA can set, takes for lane k
+		// 128 too, is a funnel. Any other, which only a state file
+		// from before MTSA counted bytes can hold, takes for lane k
 		// words q + k and q + k + 1 of rs:rt, from SA = 32q + r; the
 		// second is shifted by 1 then by ~r & 31 = 31 - r, so r = 0 moves
 		// nothing across without a branch.

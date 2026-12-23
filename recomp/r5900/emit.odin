@@ -176,7 +176,7 @@ emit_op :: proc(i: Insn, out: ^[dynamic]string) -> (slow: bool) {
 		if rd != 0 {append(out, fmt.tprintf("if %s != 0 {{%s.d[0] = %s}}", R64(rt), gpr_field(rd), R64(rs)))}
 	case .MFHI: set64(out, rd, "c.hi.d[0]")
 	case .MFLO: set64(out, rd, "c.lo.d[0]")
-	case .MFSA: set64(out, rd, "u64(c.sa)")
+	case .MFSA: set64(out, rd, "u64(c.sa >> 3)")
 	case .MTHI: append(out, fmt.tprintf("c.hi.d[0] = %s", R64(rs)))
 	case .MTLO: append(out, fmt.tprintf("c.lo.d[0] = %s", R64(rs)))
 	case .MTHI1: append(out, fmt.tprintf("c.hi.d[1] = %s", R64(rs)))
@@ -400,7 +400,7 @@ emit_mmi :: proc(i: Insn, out: ^[dynamic]string) -> bool {
 	sh := i.sa & 15
 	#partial switch i.op {
 	case .MTSA:
-		append(out, fmt.tprintf("c.sa = %s & 127", R32(i.rs)))
+		append(out, fmt.tprintf("c.sa = (%s & 15) * 8", R32(i.rs)))
 		return true
 	case .MTSAB:
 		append(out, fmt.tprintf("c.sa = ((%s ~ %d) & 15) * 8", R32(i.rs), u32(i.imm) & 15))

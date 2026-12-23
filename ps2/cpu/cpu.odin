@@ -68,7 +68,7 @@ Cpu :: struct {
 	unwinding:  bool,
 	r:          Gpr_File,
 	hi, lo:     Gpr, // d[1] are HI1/LO1 of the second multiply pipe
-	sa:         u32, // shift amount for QFSRV, in bits
+	sa:         u32, // shift amount for QFSRV, in bits: 8 times what MFSA reads
 	f:          [32]Fpr,
 	acc:        Fpr,
 	fcr31:      u32,
