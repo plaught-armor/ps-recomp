@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 16:55 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 17:11 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -88,6 +88,10 @@ then `phone-saves`, `phone-touch`, `phone-gsstream`, `phone-homebrew`,
   slower in Chromium in a single noisy run. Whole discs in Chromium showed
   **no gain** so far (a busy machine, and one disc ran interpreted). To be
   measured again; it is the last merge of round one, so it reverts alone.
+- The WebGPU GS against the software GS, on a CPU stand-in for a GPU: 592 of 592
+  recorded scenes word-exact, then 149 of 149 its author never saw, with both
+  the general and the specialised shaders. Two PS2 programs its author never saw
+  (not in the repository) drew the same at three moments each.
 - ps2autotests: 66 of 78 programs match the console, from 39 (interpreter and
   wasm; 65 in native x64). `tests/ps2autotests/run.py` has the reason for each
   that does not.
