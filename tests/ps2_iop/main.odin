@@ -306,6 +306,7 @@ game :: proc(_: rawptr) {
 	test_card_dirty()
 	test_mc2()
 	test_mc_get_info_reboot()
+	test_mc_rom()
 	test_mc_side()
 	test_sd_mmix()
 	test_fmod_stream_sample()
@@ -8616,6 +8617,48 @@ test_mc_get_info_reboot :: proc() {
 	check(info(0) == -1 && info(0) == 0 && info(1) == -1 && mem.rd32(OUT) == 2, "mc getinfo: new card once per port, then the same card")
 	send_pkt(iop.SIF_CMD_RESET, 0, 0, 0) // an empty path at +24
 	check(info(0) == -1 && info(0) == 0 && info(1) == -1, "mc getinfo: an IOP reset makes each card new again")
+}
+
+// The ROM MCSERV's function numbers, as libmc sends them after its Init 0x70:
+// a save made, listed, read back and deleted, and GetInfo's own answer.
+test_mc_rom :: proc() {
+	SRC, DST, INFO :: 0x00110000, 0x00111000, 0x00112000
+	dir, err := os.make_directory_temp("", "ps_iop_mc_rom_*", context.allocator)
+	if err != nil {
+		check(false, "mc rom: no temp directory")
+		return
+	}
+	defer os.remove_all(dir)
+	root := iop.mc_root
+	defer iop.mc_root = root
+	iop.mc_root = dir
+	iop.mcserv_reboot()
+	mc :: proc(fno: u32, w: []u32, name := "") -> i32 {
+		buf: [0x420]u8
+		ww := ([^]u32)(raw_data(buf[:]))
+		for v, i in w {ww[i] = v}
+		if name != "" {copy(buf[0x14:], name)}
+		check(iop.sif.servers[0x80000400](fno, buf[:], 0x420), "mc rom: served")
+		return i32(ww[0])
+	}
+	check(mc(0x70, {0, 0, 0, 0, 0xffffff27}) == 0, "mc rom: Init")
+	fill :: proc(at, n: u32) {for i in u32(0) ..< n {mem.wr8(at + i, 0xcc)}}
+	fill(INFO, 0x94)
+	check(mc(0x78, {0, 0, 0, 1, 1, 0, 0, INFO}) == -1 && mem.rd32(INFO) == 2 && mem.rd32(INFO + 4) == 0x2000, "mc rom: GetInfo: a new card, its type and free space")
+	check(mem.rd32(INFO + 0x90) == 0xcccccccc, "mc rom: GetInfo: nothing past the 64 bytes of its answer")
+	check(mc(0x71, {1, 0, iop.MC_CREATE_DIR}, "/ROMSAVE") == iop.MC_OK, "mc rom: a directory made")
+	h := mc(0x71, {1, 0, iop.MC_CREAT | iop.MC_RDWR}, "/ROMSAVE/A")
+	check(h >= 0, "mc rom: Open")
+	copy(mem.ram_slice(SRC, 6), "SAVED!")
+	check(mc(0x74, {u32(h), 0, 0, 6, 0, 0, SRC}) == 6 && mc(0x7a, {u32(h)}) == iop.MC_OK, "mc rom: Write, Flush")
+	check(mc(0x75, {u32(h), 0, 0, 0, 2, 0}) == 2 && mc(0x73, {u32(h), 0, 0, 16, 0, 0, DST}) == 4 && string(mem.ram_slice(DST, 4)) == "VED!", "mc rom: Seek, Read")
+	check(mc(0x72, {u32(h)}) == iop.MC_OK, "mc rom: Close")
+	check(mc(0x7b, {1, 0, 0, 0, INFO}, "/ROMSAVE") == iop.MC_OK && mem.rd8(INFO) == '/', "mc rom: ChDir")
+	check(mc(0x76, {1, 0, 0, 1, DST}, "A") == 1 && string(cstring(raw_data(mem.ram_slice(DST + 0x20, 2)))) == "A", "mc rom: GetDir")
+	check(mc(0x79, {1, 0, 0, 0, 0}, "/ROMSAVE/A") == iop.MC_OK && mc(0x71, {1, 0, 1}, "/ROMSAVE/A") == -4, "mc rom: Delete")
+	buf: [0x30]u8
+	check(!iop.sif.servers[0x80000400](0x7e, buf[:], 0x30), "mc rom: raw pages are not served")
+	iop.mcserv_reboot()
 }
 
 sd_loaded, mcs_loaded, mcs_back: bool // not emulated state
