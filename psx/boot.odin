@@ -30,10 +30,11 @@ Boot :: struct {
 	// A native blob to use in place of the Odin functions ("" none;
 	// load_native). With no funcs the blob is all the game's code: its
 	// functions are registered from it, and the boot stops if it cannot be
-	// loaded. With neither, the game is interpreted.
+	// loaded (a FLAT build interprets the game instead). With neither, the
+	// game is interpreted.
 	native:        string,
 	// Called when a standalone blob cannot be loaded, before run returns
-	// false; nil none.
+	// false (a FLAT build goes on, interpreted); nil none.
 	native_failed: proc(),
 	// The blob's functions to leave to the interpreter (load_native's
 	// skip), and what a wasm32 build calls with the native entries a
@@ -144,7 +145,9 @@ run :: proc(b: Boot) -> bool {
 		when core.FLAT {cpu.flat_native_switched = b.native_switched}
 		if b.native != "" && !load_native(b.native, standalone, b.native_skip) && standalone {
 			if b.native_failed != nil {b.native_failed()}
-			return false
+			// A wasm32 build has no program to go back to: the game runs,
+			// interpreted.
+			when !core.FLAT {return false}
 		}
 	}
 	if standalone && b.native == "" {

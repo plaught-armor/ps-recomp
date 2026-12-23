@@ -26,10 +26,10 @@ Boot :: struct {
 	title:          cstring,
 	// A native blob holding all the game's code ("" none: the functions
 	// hooks registers run, every other one is interpreted). The boot stops
-	// if it cannot be loaded.
+	// if it cannot be loaded (a FLAT build interprets the game instead).
 	native:         string,
-	// Called when the blob cannot be loaded, before boot returns false; nil
-	// none.
+	// Called when the blob cannot be loaded, before boot returns false (a
+	// FLAT build goes on, interpreted); nil none.
 	native_failed:  proc(),
 	// A blob of the IOP's learned functions ("" none;
 	// psx_native.load_learned), and what to call when it cannot be loaded
@@ -142,7 +142,8 @@ boot :: proc(b: Boot) -> bool {
 		if b.native != "" {
 			if !load_native(b.native, hooked) {
 				if b.native_failed != nil {b.native_failed()}
-				return false
+				// As psx.run: a wasm32 build interprets the game instead.
+				when !core.FLAT {return false}
 			}
 		}
 	}

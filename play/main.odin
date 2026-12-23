@@ -168,7 +168,7 @@ native_switched :: proc(entries: []u32) {
 native_failed :: proc() {
 	os.remove(native_key)
 	when core.NATIVE_ARCH == core.NATIVE_ARCH_WASM32 {
-		fmt.eprintln("play: the stored native code would not load; the next run is interpreted")
+		fmt.eprintln("play: the stored native code would not load; the game is interpreted")
 	} else {
 		fmt.eprintln("play: the stored native code would not load; it is converted again next run")
 	}

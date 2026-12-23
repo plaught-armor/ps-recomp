@@ -367,6 +367,10 @@ native_load :: proc(blob: []u8, imports: map[string]u64, warm := Native_Warm.Non
 	// function can point into it (its offsets are below limit, 0).
 	if size == 0 {return code, ""}
 	when ODIN_ARCH == .wasm32 {
+		// The same of a disc the recompiler found no function in (a small
+		// homebrew program, all left to the interpreter): its module is not
+		// empty, but it puts nothing in the table.
+		if len(code.funcs) == 0 && len(code.ovls) == 0 && len(code.spans) == 0 {return code, ""}
 		vals := make([]u32, n_imports, context.temp_allocator)
 		for name, k in slots {
 			v, ok := imports[name]
