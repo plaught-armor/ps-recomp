@@ -29,7 +29,7 @@ for (const line of readFileSync(dir + "/calls.txt", "utf8").trim().split("\n")) 
 		process.exit(1);
 	}
 	if (name === "draw") drawing += performance.now() - t;
-	if (name === "size") size = args;
+	if (name === "size") size = [m.width(), m.height()];
 	let same = got === want;
 	if (name === "words") same = Buffer.from(m.memory.buffer, got, m.words_len()).equals(data);
 	if (name === "pad") same = createHash("sha256").update(new Uint8Array(m.memory.buffer, got, args[1] * args[2] * 4)).digest().equals(data);

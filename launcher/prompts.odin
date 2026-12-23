@@ -249,38 +249,43 @@ draw_foot :: proc(l: ^State, cv: Canvas) {
 }
 
 // str in the middle of (cx, cy).
-@(private = "file")
-centred :: proc(cv: Canvas, str: string, cx, cy, size: f32, c: Color) {
-	paint_text(cv, str, cx - letters_width(str, size) / 2 + LETTER_SPACE * size / 2, int(math.round(cy + size * LETTER_CAP / 2)), size, c)
+@(private)
+centred :: proc(cv: Canvas, str: string, cx, cy, size: f32, c: Color, bold := false) {
+	paint_text(cv, str, cx - letters_width(str, size, bold) / 2 + LETTER_SPACE * size / 2, int(math.floor(cy + size * LETTER_CAP / 2 + 0.5)), size, c, bold = bold)
 }
 
 // Draw button p for device dev, its middle at (cx, cy), w wide.
 draw_prompt :: proc(cv: Canvas, lo: Layout, p: Prompt, dev: Device, cx, cy, w: f32) {
 	u := lo.u
-	r := 15 * u
-	d := int(2 * r + 0.5)
 	#partial switch p {
 	case .Pad_A, .Pad_B, .Pad_X, .Pad_Y:
 		k := int(p) - int(Prompt.Pad_A)
-		paint_button(cv, {int(cx - f32(d) / 2 + 0.5), int(cy - f32(d) / 2 + 0.5), d, d}, f32(d) / 2, u, .Button)
+		// A round one, 15 points across half, in a picture with room for its
+		// shadow.
+		n := int(44 * u) + 1
+		x, y := int(cx - f32(n) / 2 + 0.5), int(cy - f32(n) / 2 + 0.5)
+		t := target_make(n, n)
+		high := 16.8 * LOW_SIN * 15 * u / 24
+		round_draw(&t, {far = 3200, sn = LOW_SIN, cs = LOW_COS, k = 15 * u / 24, mid = {cx - f32(x), cy - f32(y) + high / 2}}, 0, 20, KEY_BLACK)
+		paint_picture(cv, t.px, n, x, y)
+		top := cy - high / 2
 		if dev == .PlayStation {
 			// Cross south, circle east, square west, triangle north.
 			SHAPES := [4]Face{.Cross, .Circle, .Square, .Triangle}
-			draw_symbol(cv, SHAPES[k], cx, cy, 8.5 * u, 1.9 * u)
+			draw_symbol(cv, SHAPES[k], cx, top, 7.4 * u, 1.9 * u)
 			return
 		}
 		LETTERS := [4]string{"A", "B", "X", "Y"}
 		XBOX := [4]Color{.Xbox_A, .Xbox_B, .Xbox_X, .Xbox_Y}
-		centred(cv, LETTERS[k], cx, cy, 17 * u, XBOX[k] if dev == .Xbox else .Text)
+		centred(cv, LETTERS[k], cx, top, 17 * u, XBOX[k] if dev == .Xbox else .Text)
 	case:
 		h := 28 * u
-		box := Rect{int(cx - w / 2 + u), int(cy - h / 2), int(w - 2 * u), int(h)}
-		paint_button(cv, box, 6 * u, u, .Button)
+		up := paint_button(cv, {int(cx - w / 2 + u), int(cy - h / 2), int(w - 2 * u), int(h)}, u)
 		text := KEY_TEXT[p]
 		if p >= .Pad_L1 {
 			text = SHOULDER_TEXT[dev][int(p) - int(Prompt.Pad_L1)]
 		}
-		centred(cv, text, cx, cy, 14 * u, .Text)
+		centred(cv, text, cx, cy - up, 14 * u, .Text)
 	}
 }
 

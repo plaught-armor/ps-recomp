@@ -30,21 +30,28 @@ Room_Button :: struct {
 
 @(private = "file")
 Cube :: struct {
-	x, y, side: f32, // points from the middle, and its edge
-	turn:       f32, // seconds a turn takes, below 0 the other way
-	lean, from: f32, // degrees: seen from above, and where it starts
+	at:         [3]f32, // points from the middle
+	side:       f32,
+	turn, lean: f32, // where it starts, radians
 }
 
 @(private = "file", rodata)
 CUBES := [?]Cube {
-	{0, 0, 92, 26, 24, 20},
-	{-104, -78, 34, -19, 32, 50},
-	{98, -96, 42, 22, 18, 10},
-	{122, 34, 26, -14, 36, 70},
-	{-118, 48, 44, 32, 20, 35},
-	{-34, 112, 24, 17, 30, 0},
-	{62, 104, 32, -24, 26, 60},
+	{{0, 0, -20}, 128, 0.6, 0.45},
+	{{-118, -150, -190}, 82, 0.9, 0.2},
+	{{128, -118, -260}, 92, 0.2, 1},
+	{{-128, 128, -150}, 66, 0.6, 1.2},
+	{{120, 146, -90}, 72, 1, 0.4},
+	{{14, -228, -340}, 98, 0.35, 0.35},
+	{{-30, 236, -330}, 84, 1.2, 0.9},
 }
+
+// How far they reach from the middle as they turn, in points.
+@(private = "file")
+REACH :: [2]f32{176, 236}
+// How far off the viewer is.
+@(private = "file")
+ROOM_FAR :: 900
 
 // Milliseconds between two pictures of the room at the most often.
 ROOM_PACE :: 40
@@ -123,8 +130,8 @@ draw_room :: proc(l: ^State, px: []u32) {
 		r.key, v.onto = 1, raw_data(px)
 	}
 	// The cubes over what is behind them, and only there.
-	reach := 172 * u
-	box := rect_clip(cv, {int(cx - reach), int(cy - reach), int(2 * reach), int(2 * reach)})
+	rx, ry := REACH.x * u, REACH.y * u
+	box := rect_clip(cv, {int(cx - rx), int(cy - ry), int(2 * rx), int(2 * ry)})
 	if !fresh {
 		for y in box.y ..< box.y + box.h {
 			copy(px[y * lo.w + box.x:][:box.w], r.back[y * lo.w + box.x:][:box.w])
@@ -132,70 +139,108 @@ draw_room :: proc(l: ^State, px: []u32) {
 	}
 	r.box = box
 	v.everything, v.damages, v.damage[0] = fresh, 1, box
-	ms := r.ms if !r.still else 0
-	for c in CUBES[1:] {
-		room_cube(cv, cx + c.x * u, cy + c.y * u, c.side * u, c, ms)
+	// Light is added to light, so it does not matter which cube is nearer.
+	t, _ := target_on(cv)
+	t.clip = box
+	e := Eye{far = ROOM_FAR, cs = 1, k = u, mid = {cx, cy}}
+	sides, edges := mesh_make(), mesh_make()
+	for c, i in CUBES {
+		room_cube(&sides, &edges, c, i, r.ms if !r.still else 0)
 	}
-	room_cube(cv, cx, cy, CUBES[0].side * u, CUBES[0], ms)
+	mesh_draw(&t, sides, {tex = stuff(.Glass), unlit = true, blend = .Add, col = 255}, e, {})
+	mesh_draw(&t, edges, {unlit = true, blend = .Add, col = {120, 165, 255}, even = true}, e, {})
 }
 
 // Where the cubes are, and how large a point of theirs is.
 @(private = "file")
 room_middle :: proc(l: ^State) -> (u, cx, cy: f32) {
 	lo := l.layout
-	cx, cy = f32(lo.w) / 2, f32(lo.h) * (0.4 if lo.h > lo.w else 0.37)
+	top, words := f32(l.inset[0]) + 4 * lo.u, room_top(l)
+	cx, cy = f32(lo.w) / 2, max(f32(lo.h) * 0.44, 0)
 	// Clear of the words under them.
-	u = min(lo.u * (1.35 if lo.large else 1), (cy - 4) / 168, f32(lo.w) / 330)
+	u = min(lo.u * (1.25 if lo.large else 1.1), (words - top) / 2 / REACH.y, f32(lo.w) / 2 / REACH.x)
+	cy = clamp(cy, top + REACH.y * u, words - REACH.y * u)
 	return
 }
 
+// The words' top: four fifths down, or as high as they need over the buttons.
+@(private = "file")
+room_top :: proc(l: ^State) -> f32 {
+	lo, r := l.layout, &l.room
+	lines: f32 = 1.75 if r.title != "" else 0
+	lines += 1.4 if r.progress >= 0 else 0
+	for t in ([?]string{r.detail, r.note}) {
+		rest := t
+		for n := 0; rest != "" && n < 3; n += 1 {
+			_, rest = title_line(rest, lo.small, room_wide(lo))
+			lines += 1.6
+		}
+	}
+	size := room_size(lo)
+	buf: [2]Rect
+	end := f32(lo.h - l.inset[2]) - 14 * lo.u
+	if b := room_buttons(l, buf[:]); len(b) > 0 {
+		end = f32(b[0].y) - 10 * lo.u
+	}
+	return min(f32(lo.h) * 0.8 - size, end - size * 1.4 - lines * lo.small)
+}
+
+@(private = "file")
+room_size :: proc(lo: Layout) -> f32 {
+	return (26 if lo.large else 20) * lo.u
+}
+
+@(private = "file")
+room_wide :: proc(lo: Layout) -> f32 {
+	return min(f32(lo.w - 2 * lo.margin), 560 * lo.u)
+}
+
+// Smoke in a dark blue light.
 @(private = "file")
 room_light :: proc(cv: Canvas, cy: f32) {
-	STOPS := [4]f32{0, 0.3, 0.62, 1}
-	COLORS := [4]Color{.Room_0, .Room_1, .Room_2, .Room_3}
+	t, e := target_on(cv)
+	NX, NY :: 12, 16
+	m := mesh_make()
 	w, h := f32(cv.w), f32(cv.h)
-	rx, ry := w * 0.9, h * 0.52
-	if w > h {
-		rx, ry = w * 0.52, h * 0.9
-	}
-	part :: proc(c: Color, shift: uint) -> f32 {return f32(u32(c) >> shift & 255)}
-	for y in 0 ..< cv.h {
-		dy := (f32(y) + 0.5 - cy) / ry
-		for x in 0 ..< cv.w {
-			dx := (f32(x) + 0.5 - w / 2) / rx
-			t := min(math.sqrt(dx * dx + dy * dy), 1)
-			k := 0
-			for k < 2 && t > STOPS[k + 1] {
-				k += 1
-			}
-			a := (t - STOPS[k]) / (STOPS[k + 1] - STOPS[k])
-			d := dither(x, y)
-			c: u32
-			for shift in ([3]uint{16, 8, 0}) {
-				c |= u32(part(COLORS[k], shift) * (1 - a) + part(COLORS[k + 1], shift) * a + d) << shift
-			}
-			cv.px[y * cv.w + x] = c
+	for y in 0 ..= NY {
+		for x in 0 ..= NX {
+			p := [2]f32{f32(x) / NX, f32(y) / NY}
+			// As wide as it is high on a wide picture.
+			d := [2]f32{(p.x - 0.5) * 1.6 * max(w / h * 0.75, 1), (p.y - cy / h) * 1.75}
+			q := max(1 - math.sqrt(d.x * d.x + d.y * d.y), 0)
+			append(&m.v, Vert{{p.x * w, p.y * h, 0}, {}, {p.x * 0.75 * max(w / h, 1), p.y * 0.75}, q * q * 1.9, 1})
 		}
+	}
+	for y in 0 ..< NY {
+		for x in 0 ..< NX {
+			i := i32(y * (NX + 1) + x)
+			append(&m.t, i, i + 1, i + NX + 2, i, i + NX + 2, i + NX + 1)
+		}
+	}
+	mesh_draw(&t, m, {tex = stuff(.Night), unlit = true, col = {60, 112, 255}}, e, {})
+	for &p in cv.px {
+		p &= 0xffffff
 	}
 }
 
 @(private = "file")
 room_words :: proc(l: ^State, cv: Canvas) {
 	lo, r := l.layout, &l.room
-	u, _, cy := room_middle(l)
-	size := (26 if lo.large else 19) * lo.u
+	size := room_size(lo)
 	small := lo.small
 	room := f32(lo.w - 2 * lo.margin)
-	middle :: proc(cv: Canvas, str: string, y: int, size, room: f32, c: Color, shadow: Text_Shadow) {
+	middle :: proc(cv: Canvas, str: string, y: int, size, room: f32, c: Color) {
 		s := letters_fit(str, size, room)
-		paint_text(cv, s, (f32(cv.w) - letters_width(s, size)) / 2, y, size, c, shadow)
+		x, d := (f32(cv.w) - letters_width(s, size)) / 2, 2 if size >= 13 else 1
+		paint_text(cv, s, x + f32(d), y + d, size, .Room_Shadow)
+		paint_text(cv, s, x, y, size, c)
 	}
-	y := cy + 168 * u + size * 0.6
+	y := room_top(l) + size
 	r.at = int(y - size)
-	middle(cv, r.step, int(y), size, room, .Room_Text, .Glow)
+	middle(cv, r.step, int(y), size, room, .Room_Text)
 	if r.title != "" {
 		y += small * 1.75
-		middle(cv, r.title, int(y), small, room, .Room_Title, .None)
+		middle(cv, r.title, int(y), small, room, .Room_Title)
 	}
 	if r.progress >= 0 {
 		y += small * 1.1
@@ -210,149 +255,66 @@ room_words :: proc(l: ^State, cv: Canvas) {
 		rest := t
 		for lines := 0; rest != "" && lines < 3; lines += 1 {
 			line: string
-			line, rest = title_line(rest, small, min(room, 560 * lo.u))
+			line, rest = title_line(rest, small, room_wide(lo))
 			y += small * 1.6
-			middle(cv, line, int(y), small, room, .Room_Title, .None)
+			middle(cv, line, int(y), small, room, .Room_Title)
 		}
 	}
 	buf: [2]Rect
 	for b, i in room_buttons(l, buf[:]) {
-		paint_button(cv, b, 3 * lo.u, lo.u, .Button)
-		if i == r.chosen {
-			paint_fill(cv, b, .White, 0.12)
-			paint_fill(cv, {b.x, b.y, max(pt(lo, 3), 2), b.h}, .Title)
-		}
+		up := paint_button(cv, b, lo.u)
 		label := letters_fit(r.buttons[i].label, lo.body, f32(b.w - pt(lo, 20)))
-		paint_text(cv, label, f32(b.x) + (f32(b.w) - letters_width(label, lo.body)) / 2, b.y + b.h / 2 + int(lo.body * 0.36), lo.body, .Text)
+		paint_text(cv, label, f32(b.x) + (f32(b.w) - letters_width(label, lo.body)) / 2, b.y + b.h / 2 + int(lo.body * 0.36 - up), lo.body, .Title if i == r.chosen else .Text)
 	}
 }
 
-// A cube of glass, its middle at (cx, cy) and its edges `side`, at ms:
-// its three far faces, then its three near ones.
+// A cube of glass at ms, the i-th: its six sides, each lighter the more it faces
+// the light, and a strip along each side's edges.
 @(private = "file")
-room_cube :: proc(cv: Canvas, cx, cy, side: f32, c: Cube, ms: u64) {
-	whole := u64(abs(c.turn) * 1000)
-	turns := f32(ms % whole) / (c.turn * 1000)
-	s, co := sin_cos((turns + c.from / 360) * 2 * math.PI)
-	ls, lc := sin_cos(c.lean * math.PI / 180)
-	h := side / 2
-	// A corner turned about the upright, then leaned to the eye: x, y and depth.
-	at :: proc(v: [3]f32, s, co, ls, lc: f32) -> [3]f32 {
+room_cube :: proc(sides, edges: ^Mesh, c: Cube, i: int, ms: u64) {
+	// Whole turns taken off before they would cost an f32 its small numbers.
+	angle :: proc(from: f32, ms: u64, speed: f64) -> f32 {
+		a := f64(ms) / 1000 * speed / (2 * math.PI)
+		return from + f32((a - f64(i64(a))) * 2 * math.PI)
+	}
+	s, co := sin_cos(angle(c.turn, ms, 0.2 + 0.03 * f64(i)))
+	ls, lc := sin_cos(angle(c.lean, ms, 0.17))
+	turned :: proc(v: [3]f32, s, co, ls, lc: f32) -> [3]f32 {
 		x, z := v.x * co + v.z * s, v.z * co - v.x * s
-		return {x, v.y * lc + z * ls, z * lc - v.y * ls}
+		return {x, v.y * lc - z * ls, v.y * ls + z * lc}
 	}
-	@(static, rodata) FACES := [6][4][3]f32 {
-		{{-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1}},
-		{{1, -1, 1}, {-1, -1, 1}, {-1, 1, 1}, {1, 1, 1}},
-		{{1, -1, -1}, {1, -1, 1}, {1, 1, 1}, {1, 1, -1}},
-		{{-1, -1, 1}, {-1, -1, -1}, {-1, 1, -1}, {-1, 1, 1}},
-		{{-1, -1, 1}, {1, -1, 1}, {1, -1, -1}, {-1, -1, -1}},
-		{{-1, 1, -1}, {1, 1, -1}, {1, 1, 1}, {-1, 1, 1}},
+	@(static, rodata)
+	AXES := [6][3][3]f32 {
+		{{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},
+		{{0, 0, -1}, {-1, 0, 0}, {0, 1, 0}},
+		{{1, 0, 0}, {0, 0, -1}, {0, 1, 0}},
+		{{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},
+		{{0, 1, 0}, {1, 0, 0}, {0, 0, -1}},
+		{{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},
 	}
-	for near in 0 ..< 2 {
-		for f in FACES {
-			p: [4][2]f32
-			depth: f32
-			for v, i in f {
-				q := at(v * h, s, co, ls, lc)
-				p[i] = {cx + q.x, cy + q.y}
-				depth += q.z
-			}
-			if (depth < 0) != (near == 1) {
-				continue
-			}
-			room_face(cv, p, 0.55 if near == 0 else 1)
+	for f in AXES {
+		n := turned(f[0], s, co, ls, lc)
+		away := n.z < 0
+		light := max(n.x * -0.4 + n.y * -0.7 + n.z * 0.6, 0) / 1.005
+		on :: proc(f: [3][3]f32, u, v, half: f32) -> [3]f32 {
+			return (f[0] + f[1] * u + f[2] * v) * half
 		}
-	}
-}
-
-// One face, its corners p: light at the first corner, clear in the middle and
-// blue at the third, `most` of it, and its edges.
-@(private = "file")
-room_face :: proc(cv: Canvas, p: [4][2]f32, most: f32) #no_bounds_check {
-	area: f32
-	for i in 0 ..< 4 {
-		q := p[(i + 1) & 3]
-		area += p[i].x * q.y - q.x * p[i].y
-	}
-	lo, hi := p[0], p[0]
-	for q in p {
-		lo = {min(lo.x, q.x), min(lo.y, q.y)}
-		hi = {max(hi.x, q.x), max(hi.y, q.y)}
-	}
-	if abs(area) > 2 {
-		// How far along from the first corner to the third, as x and y add.
-		ax, ay := p[1] - p[0], p[3] - p[0]
-		det := ax.x * ay.y - ax.y * ay.x
-		gx, gy := (ay.y - ax.y) / det / 2, (ax.x - ay.x) / det / 2
-		y0, y1 := clamp(int(math.ceil(lo.y - 0.5)), 0, cv.h), clamp(int(math.ceil(hi.y - 0.5)), 0, cv.h)
-		for y in y0 ..< y1 {
-			// Where the row's middle meets the edges.
-			fy := f32(y) + 0.5
-			l, r := max(f32), min(f32)
-			for i in 0 ..< 4 {
-				a, b := p[i], p[(i + 1) & 3]
-				if (a.y <= fy) != (b.y <= fy) {
-					x := a.x + (b.x - a.x) * (fy - a.y) / (b.y - a.y)
-					l, r = min(l, x), max(r, x)
-				}
-			}
-			if l >= r {
-				continue
-			}
-			x0, x1 := clamp(int(math.ceil(l - 0.5)), 0, cv.w), clamp(int(math.ceil(r - 0.5)), 0, cv.w)
-			g := (f32(x0) + 0.5 - p[0].x) * gx + (fy - p[0].y) * gy
-			// In whole steps of a 65536th: the same on every processor, and fast.
-			at, by := int(g * 65536), int(gx * 65536)
-			for &q in cv.px[y * cv.w + x0:][:max(x1 - x0, 0)] {
-				k := clamp(at, 0, 65535)
-				at += by
-				c: u32
-				a: int
-				if k < 26214 {
-					c, a = mix(0xdff1ff, 0x7fb2ff, u32(k * 256 / 26214)), 102 - 69 * k / 26214
-				} else {
-					c, a = mix(0x7fb2ff, 0x1c4bb0, u32((k - 26214) * 256 / 39322)), 33 + 51 * (k - 26214) / 39322
-				}
-				q = mix(q, c, u32(a) if most == 1 else u32(a * 9 / 16))
-			}
+		CORNERS := [4][2]f32{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}
+		at := i32(len(sides.v))
+		for q in CORNERS {
+			// What it mirrors, by the way its corner leans.
+			r := turned(unit(f[0] + (f[1] * q.x + f[2] * q.y) * 0.5), s, co, ls, lc)
+			append(&sides.v, Vert{turned(on(f, q.x, q.y, c.side / 2), s, co, ls, lc) + c.at, n, {r.x * 0.45 + 0.5, r.y * 0.45 + 0.5}, (0.26 if away else 0.5) + light * 0.5, 1})
 		}
-	}
-	for i in 0 ..< 4 {
-		room_edge(cv, p[i], p[(i + 1) & 3], 0.4 * most)
-	}
-}
-
-// A line a pixel and a half wide from a to b, its cover spread over the pixels
-// across it.
-@(private = "file")
-room_edge :: proc(cv: Canvas, a, b: [2]f32, alpha: f32) #no_bounds_check {
-	a, b := a, b
-	d := b - a
-	upright := abs(d.y) > abs(d.x)
-	if upright {
-		a, b, d = a.yx, b.yx, d.yx
-	}
-	if a.x > b.x {
-		a, b, d = b, a, -d
-	}
-	if d.x < 0.01 {
-		return
-	}
-	slope := d.y / d.x
-	wide := 0.75 * math.sqrt(1 + slope * slope)
-	long, across := cv.h if upright else cv.w, cv.w if upright else cv.h
-	for i in max(int(math.floor(a.x)), 0) ..< min(int(math.ceil(b.x)), long) {
-		x := clamp(f32(i) + 0.5, a.x, b.x)
-		part := min(f32(i) + 1, b.x) - max(f32(i), a.x)
-		y := a.y + (x - a.x) * slope
-		for j in max(int(math.floor(y - wide)), 0) ..< min(int(math.floor(y + wide)) + 1, across) {
-			cover := min(f32(j) + 1, y + wide) - max(f32(j), y - wide)
-			if cover <= 0 {
-				continue
+		append(&sides.t, at, at + 1, at + 2, at, at + 2, at + 3)
+		B :: 0.94
+		STRIPS := [4][4]f32{{-1, -1, 1, -B}, {-1, B, 1, 1}, {-1, -B, -B, B}, {B, -B, 1, B}}
+		for q in STRIPS {
+			p: [4][3]f32
+			for v, k in ([4][2]f32{{q[0], q[1]}, {q[2], q[1]}, {q[2], q[3]}, {q[0], q[3]}}) {
+				p[k] = turned(on(f, v.x, v.y, c.side / 2), s, co, ls, lc) + c.at
 			}
-			q := &cv.px[(i * cv.w + j) if upright else (j * cv.w + i)]
-			q^ = mix(q^, 0xcfe6ff, u32(clamp(cover * part * alpha, 0, 1) * 256))
+			mesh_face(edges, p, n, 0.14 if away else 0.36)
 		}
 	}
 }

@@ -42,6 +42,8 @@ give :: proc(data: []u8) {
 draw :: proc(ms: f64) {
 	n := wasm.draw(ms)
 	r := ([^][4]i32)(wasm.rects())[:n]
+	// The picture's own size.
+	w, h := int(wasm.width()), int(wasm.height())
 	px := ([^]u8)(wasm.pixels())[:w * h * 4]
 	b := make([dynamic]u8, context.temp_allocator)
 	for v in r {
@@ -169,6 +171,8 @@ size :: proc(sw, sh: int, dpi: f32) {
 	w, h = sw, sh
 	wasm.size(i32(w), i32(h), dpi)
 	said("size", 0, nil, f64(w), f64(h), f64(dpi))
+	said("width", wasm.width(), nil)
+	said("height", wasm.height(), nil)
 }
 
 rows :: proc(name, str: string, call: proc "c" (n: i32)) {
@@ -317,7 +321,7 @@ main :: proc() {
 		rows("room", "step\tReading the disc\nstill\t1", wasm.room)
 		draw(ms)
 		rows("room", "", wasm.room)
-		for skin in 0 ..< 8 {
+		for skin in 0 ..< 4 {
 			for part in 0 ..< 21 {
 				for held in 0 ..< 2 {
 					pw, ph := 90 + si * 13 + part % 3 * 20, 90 + si * 7

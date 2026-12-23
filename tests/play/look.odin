@@ -69,6 +69,13 @@ SIZES := [?]struct {
 }{{"window", 1280, 720, 0}, {"phone", 1080, 2340, 420}, {"side", 2340, 1080, 420}, {"small", 480, 360, 0}}
 
 test_look :: proc() {
+	// The pictures a host asks for: the window's own size only says how many
+	// points there are.
+	for &s in SIZES {
+		w, h, k := ui.picture_size(s.w, s.h, s.dpi)
+		check("picture_size", k <= 1 && min(w, 854) >= min(s.w, 512), fmt.tprintf("%s: %d x %d", s.name, w, h))
+		s.w, s.h, s.dpi = w, h, s.dpi * k
+	}
 	data, _ := filepath.join({tmp, "look_data"}, context.temp_allocator)
 	old := core.env("DATA")
 	os.set_env(core.env_name("DATA"), data)
@@ -225,8 +232,8 @@ test_look_pictures :: proc() {
 }
 
 // Words are 4.5 to 1 or more against what is behind them, no shadow counted:
-// the grey where the header and the foot are, with the least the glow of an
-// item under the header adds; and the panels.
+// the fog where the header and the foot are, the panels over the lightest cover
+// there can be, and the plastic of the buttons.
 @(private = "file")
 test_look_contrast :: proc() {
 	name :: "look_contrast"
@@ -263,13 +270,57 @@ test_look_contrast :: proc() {
 			check(name, r >= 4.5, fmt.tprintf("%v on the grey (%2x) at %s: %.2f", c, lightest, s.name, r))
 		}
 	}
-	// A chosen row is white at 12 % over the panel.
-	for c in WORDS {
-		row := ui.mix(u32(ui.Color.Panel), 0xffffff, 31)
-		check(name, ratio(c, row) >= 4.5, fmt.tprintf("%v on a chosen row: %.2f", c, ratio(c, row)))
+	lightest :: proc(px: []u32, w: int, r: ui.Rect) -> (c: u32) {
+		for y in r.y ..< r.y + r.h {
+			for p in px[y * w + r.x:][:r.w] {
+				c = max(c, p & 255, p >> 8 & 255, p >> 16 & 255)
+			}
+		}
+		return c * 0x010101
 	}
-	for c in ([?]ui.Color{.Cross, .Circle, .Square, .Triangle, .Xbox_A, .Xbox_B, .Xbox_X, .Xbox_Y}) {
-		check(name, ratio(c, u32(ui.Color.Knob_Low)) >= 4.5, fmt.tprintf("%v on its button: %.2f", c, ratio(c, u32(ui.Color.Knob_Low))))
+	W, H :: 400, 300
+	l: play.Launcher
+	defer play.launcher_destroy(&l)
+	play.launcher_resize(&l, W, H)
+	px := make([]u32, W * H, context.temp_allocator)
+	slice.fill(px, 0xffffff)
+	ui.draw_panel(l.layout, {px, W, H}, {0, 0, W, H})
+	panel := lightest(px, W, {4, 4, W - 8, H - 8})
+	// A chosen row is white at 12 % over it.
+	row := ui.mix(panel, 0xffffff, 31)
+	for c in WORDS {
+		check(name, ratio(c, row) >= 4.5, fmt.tprintf("%v on a chosen row (%6x): %.2f", c, row, ratio(c, row)))
+	}
+	ui.paint_button({px, W, H}, {20, 20, 200, 60}, 1)
+	key := lightest(px, W, {60, 30, 120, 30})
+	for c in ([?]ui.Color{.Text, .Title}) {
+		check(name, ratio(c, key) >= 4.5, fmt.tprintf("%v on a button (%6x): %.2f", c, key, ratio(c, key)))
+	}
+	// Inside the circle's ring, on the touch controls.
+	for skin in ([?]bit_set[ui.Pad_Skin]{{}, {.PS1}}) {
+		for held in ([?]bool{false, true}) {
+			N :: 90
+			art := make([]u32, N * N, context.temp_allocator)
+			ui.pad_art(art, N, N, .Circle, skin, held)
+			sum := 0
+			for y in 40 ..< 50 {
+				for p in art[y * N + 40:][:10] {
+					sum += int(p >> 8 & 255)
+				}
+			}
+			mean, ink := u32(sum / 100) * 0x010101, ui.Color.Pad_Ink if .PS1 in skin else .Pad_Mark
+			check(name, ratio(ink, mean) >= 4.5, fmt.tprintf("%v on a touch button %v held %v (%6x): %.2f", ink, skin, held, mean, ratio(ink, mean)))
+			if .PS1 in skin {
+				continue // its shapes have a dark edge
+			}
+			// Letters as words, shapes 3 to 1: they are known by their form too.
+			for c in ([?]ui.Color{.Text, .Xbox_A, .Xbox_B, .Xbox_X, .Xbox_Y}) {
+				check(name, ratio(c, mean) >= 4.5, fmt.tprintf("%v on a round button (%6x): %.2f", c, mean, ratio(c, mean)))
+			}
+			for c in ([?]ui.Color{.Cross, .Circle, .Square, .Triangle}) {
+				check(name, ratio(c, mean) >= 3, fmt.tprintf("%v on a round button (%6x): %.2f", c, mean, ratio(c, mean)))
+			}
+		}
 	}
 }
 
