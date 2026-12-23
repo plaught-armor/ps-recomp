@@ -54,6 +54,10 @@ const server = createServer((req, res) => {
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const root = `http://127.0.0.1:${server.address().port}/ps-recomp/`;
 
+// A page here, a test version's with its HTML library: what each keeps does
+// not hang on who draws it (tests/wasi/launcher.mjs has the launcher).
+const html = (at) => root + at + (at.startsWith("try/") ? "?launcher=0" : "");
+
 // The same build of another commit: what an update deploys.
 function update(at) {
 	const from = mounts.get(at), to = mkdtempSync(join(work, "update-"));
@@ -120,7 +124,7 @@ async function normal() {
 const ready = (page) => page.waitForFunction(() => window.crossOriginIsolated && document.getElementById("ph-built").textContent.includes("Built") && document.querySelector("#ph-sel h2").textContent !== "", null, { timeout: 60000 });
 async function openTry(at = "try/") {
 	const page = await context.newPage();
-	await page.goto(root + at);
+	await page.goto(html(at));
 	await ready(page);
 	return page;
 }
@@ -235,7 +239,7 @@ try {
 	const settled = async (at, commit) => {
 		const p = await context.newPage();
 		for (let i = 0; i < 20; i++) {
-			await p.goto(root + at);
+			await p.goto(html(at));
 			await p.waitForTimeout(1500);
 			const keys = (await p.evaluate(() => caches.keys())).filter((k) => k.startsWith(at.startsWith("try/") ? "ps-port-" : "ps-recomp-"));
 			if (keys.length === 1 && keys[0].endsWith(commit)) return p;
@@ -277,7 +281,7 @@ try {
 	// A browser that cannot play is told why.
 	const cannot = await context.newPage();
 	await cannot.addInitScript(() => Object.defineProperty(window, "crossOriginIsolated", { value: false }));
-	await cannot.goto(`${root}try/`);
+	await cannot.goto(html("try/"));
 	check(await cannot.waitForSelector("#ph-refused:not([hidden])", { timeout: 20000 }).then(() => cannot.locator("#ph-foot button >> visible=true").count()) === 0, "a browser that cannot play is told why, with nothing to press");
 	await cannot.close();
 
@@ -285,7 +289,7 @@ try {
 	const ids = [];
 	for (const at of ["play.html?phone=0", "try/", ...(portDir ? ["try/port/"] : [])]) {
 		const q = await context.newPage();
-		await q.goto(root + at);
+		await q.goto(html(at));
 		await q.waitForTimeout(500);
 		const cdp = await context.newCDPSession(q);
 		const { url, data } = await cdp.send("Page.getAppManifest");
@@ -324,7 +328,7 @@ try {
 		window.pads = [];
 		navigator.getGamepads = () => window.pads;
 	});
-	await lib.goto(`${root}try/`);
+	await lib.goto(html("try/"));
 	await ready(lib);
 	const first = await at(lib);
 	check((await caps(lib)) === "cro tri squ", "the foot has a touch screen's shapes", await caps(lib));

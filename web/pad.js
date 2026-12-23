@@ -331,10 +331,10 @@ export class TouchPad {
 			all.push({ kind, x, y, w, h, e, held: button >= 0 });
 		};
 		if (c.kind === "face") {
-			add(16, 0, 0, 1, 1);
+			add(16, 0, 0, 1 / PAD_ROOM, 1 / PAD_ROOM);
 			for (const f of FACE) add({ cro: 0, cir: 1, squ: 2, tri: 3 }[f.cls], f.x * FACE_AT / 2, f.y * FACE_AT / 2, FACE_R, FACE_R, f.button, f.name);
 		} else if (c.kind === "dpad") {
-			add(16, 0, 0, 1, 1);
+			add(16, 0, 0, 1 / PAD_ROOM, 1 / PAD_ROOM);
 			// Each key from the rim nearly to the middle, on a pad 144 across.
 			const at = 38.5 / 144, long = 65 / 144, wide = 40 / 144;
 			add(4, 0, -at, wide, long, B.UP, "Up");

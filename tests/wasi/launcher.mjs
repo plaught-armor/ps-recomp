@@ -70,7 +70,11 @@ function record() {
 				if (name === "draw" && window.broken) throw new Error("broken for the test");
 				calls.push({ name, args, bytes: size ? new Uint8Array(m.memory.buffer, at, size).slice() : null });
 				size = 0;
-				return f(...args);
+				if (name !== "draw") return f(...args);
+				const t = performance.now(), n = f(...args), d = (window.drawing ??= { ms: 0, frames: 0 });
+				d.ms += performance.now() - t;
+				d.frames++;
+				return n;
 			};
 		}
 		window.launcher = m;
@@ -172,7 +176,7 @@ for (const size of Object.keys(SIZES)) {
 	const shot = (name) => page.screenshot({ path: join(out, `${size.replaceAll(" ", "-")}-${name}.png`) });
 	await page.waitForTimeout(2000);
 	await same(page, size, "library");
-	const list = await words(page);
+	const list = await words(page), client = await context.newCDPSession(page);
 	check(list.some((w) => w.is === "h2" && w.label === "Your games") && ["Windward Light, PS2 disc", "Windward Light, PS1 disc", "Insert a disc", "Play", "Options", "Saves"].every((l) => list.some((w) => w.is === "button" && w.label === l)), `${size}: a screen reader has the library's words and buttons`, list);
 
 	await tap(page, "Options");
@@ -225,13 +229,37 @@ for (const size of Object.keys(SIZES)) {
 	check(playing, `${size}: the game is shown`, await words(page));
 	await page.waitForTimeout(22000); // no place is kept in a run's first 20 s
 	await shot("game");
+	if (touch) {
+		// Each control answers where its picture is.
+		const wrong = [];
+		for (const name of ["Cross", "Circle", "Square", "Triangle", "Up", "Right", "Down", "Left", "L1", "R1", "L2", "R2", "L3", "R3", "Select", "Start"]) {
+			const [x, y] = await page.evaluate((n) => { const r = document.querySelector(`.art[aria-label="${n}"]`).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }, name);
+			await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+			await page.waitForTimeout(120);
+			const on = await page.evaluate(() => [...document.querySelectorAll(".art.on")].map((e) => [e.ariaLabel, e.lastChild.checkVisibility(), e.firstChild.checkVisibility()]));
+			if (JSON.stringify(on) !== JSON.stringify([[name, true, false]])) wrong.push([name, on]);
+			if (name === "Cross") await shot("held");
+			await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+			await page.waitForTimeout(80);
+		}
+		check(wrong.length === 0, `${size}: every control answers where its picture is, and shows it`, wrong);
+	}
 	const { frames } = await page.evaluate(() => ({ frames: window.calls.filter((c) => c.name === "draw").length }));
 	await page.waitForTimeout(1000);
 	check(await page.evaluate((n) => window.calls.filter((c) => c.name === "draw").length === n, frames), `${size}: the launcher draws nothing while a game runs`);
-	if (touch) await page.touchscreen.tap(...await page.evaluate(() => { const r = document.getElementById("ph-menu-open").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }));
-	else await page.click("#ph-menu-open");
+	const menu = async () => {
+		if (touch) await page.touchscreen.tap(...await page.evaluate(() => { const r = document.getElementById("ph-menu-open").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }));
+		else await page.click("#ph-menu-open");
+	};
+	await menu();
 	check(await shows(page, "Paused"), `${size}: the game's menu`, await words(page));
-	check(await shows(page, "Your place is kept", 90000), `${size}: which says the place is kept`, await words(page));
+	// A slow machine may hold the run before its state is written: once more.
+	if (!await shows(page, "Your place is kept", 8000)) {
+		await tap(page, "Resume");
+		await page.waitForTimeout(3000);
+		await menu();
+	}
+	check(await shows(page, "Your place is kept", 8000), `${size}: which says the place is kept`, await words(page));
 	await shot("menu");
 	if (touch) {
 		await tap(page, "Stick dead zone");
@@ -242,6 +270,19 @@ for (const size of Object.keys(SIZES)) {
 	await page.waitForTimeout(1500);
 	await same(page, size, "continue");
 	await page.waitForTimeout(100);
+	await context.close();
+}
+
+// Offline, from what the service worker keeps; what a picture costs.
+{
+	const { context, page } = await open("a phone upright");
+	await page.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 30000 });
+	await page.waitForTimeout(2000);
+	const { ms, frames } = await page.evaluate(() => window.drawing);
+	console.log(`     the turning case: ${(ms / frames).toFixed(1)} ms a picture in the module, ${frames} pictures`);
+	await context.setOffline(true);
+	await page.reload();
+	check(await shows(page, "Insert a disc", 30000), "the launcher comes offline too");
 	await context.close();
 }
 

@@ -95,7 +95,9 @@ async function open(d, query) {
 		window.buzz = [];
 		navigator.vibrate = (ms) => window.buzz.push(ms) > 0;
 	});
-	await page.goto(`${base}?${query}`);
+	// The page's own library and controls; tests/wasi/launcher.mjs has the
+	// launcher's, over the same places and code.
+	await page.goto(`${base}?launcher=0&${query}`);
 	// Chromium's emulation has no notch: its insets are given.
 	await page.evaluate((s) => ["top", "right", "bottom", "left"].forEach((side, i) => document.getElementById("ph-pad").style.setProperty(`--safe-${side}`, `${s[i]}px`)), d.safe);
 	return { context, page, problems };

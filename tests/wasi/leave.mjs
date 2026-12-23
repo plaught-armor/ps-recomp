@@ -71,7 +71,7 @@ const open = async (context) => {
 	const page = await context.newPage();
 	// keep: states from the start of a run on, which a player's first 20
 	// seconds have none of, and none by the clock.
-	await page.goto(`${base}?phone=1&keep=600`);
+	await page.goto(`${base}?phone=1&launcher=0&keep=600`);
 	await page.waitForFunction(() => window.crossOriginIsolated && document.getElementById("ph-built").textContent.includes("Built"));
 	return page;
 };
