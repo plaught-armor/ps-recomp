@@ -4,13 +4,22 @@
 // nothing here a frame waits on: web/store-worker.js runs it for a run.
 //
 // /data ("data", mirrored file for file: settings, memory cards, native
-// code) is changed through a journal. A change is first written whole to the
-// journal with its hash and flushed, then made in the files, and the journal
-// is emptied once they are flushed too. The next page to load the store
-// makes the journal's changes again, in order, up to the first record that
+// code) is changed through journals. A change is first written whole to a
+// journal with its hash, then made in the files. The next page to load the
+// store makes the journals' changes again, in order, up to the first that
 // is not whole: each file is then as it was before a change or after it,
-// never between. Each store open has a journal of its own, locked by its
-// handle, so a tab does not take back another's.
+// never between.
+//
+// A run has two, "journal/<run>" and "journal/<run>.now". The Worker the
+// game runs on writes a change to .now itself (Front), before the game goes
+// on: what a file handle took is the system's, and is there when the page's
+// process is not. It does not flush, which waits on the disk for longer
+// than a frame, so the other is for the power going: the store Worker
+// (Journal) writes the same change there, flushes it, makes it in the files
+// and flushes them. Each change has a number, one more than the last, and
+// Journal starts with a record of none, of the last change the files have:
+// what .now holds up to it is done, and may be older than the files. Both
+// are locked by their handles, so a tab does not take back another's.
 //
 // "states/<disc>/<0-2>" are the save states a run keeps to continue from
 // (StateSlots).
@@ -21,6 +30,10 @@ const STATES = "states";
 
 const RECORD = 0x4a525350; // "PSRJ"
 const RECORD_HEAD = 16; // magic, payload bytes, two hash words
+const NOW = ".now";
+// The most .now takes, past which the game's changes go to the store Worker
+// alone until it has caught up.
+const NOW_MAX = 32 << 20;
 
 export const opfsRoot = () => navigator.storage.getDirectory();
 const dirAt = async (name) => (await opfsRoot()).getDirectoryHandle(name, { create: true });
@@ -62,17 +75,19 @@ function writeAll(h, bytes, at, what) {
 // A change is a list of ops, made together: {path, size, parts: [[at,
 // bytes], ...]} writes the parts and cuts (or makes) the file `size` bytes
 // long; {path, remove: true} takes a file or a whole directory away. path is
-// under /data.
-function encode(ops) {
+// under /data. seq is its number. The payload: seq, the length of a JSON
+// text, the text, the parts' bytes.
+function encode(seq, ops) {
 	const list = ops.map((o) => (o.remove ? { path: o.path, remove: true } : { path: o.path, size: o.size, parts: o.parts.map(([at, b]) => [at, b.length]) }));
 	const head = new TextEncoder().encode(JSON.stringify(list));
-	let n = 4 + head.length;
+	let n = 8 + head.length;
 	for (const o of ops) for (const [, b] of o.parts ?? []) n += b.length;
 	const rec = new Uint8Array(RECORD_HEAD + n);
 	const dv = new DataView(rec.buffer);
-	dv.setUint32(RECORD_HEAD, head.length, true);
-	rec.set(head, RECORD_HEAD + 4);
-	let at = RECORD_HEAD + 4 + head.length;
+	dv.setUint32(RECORD_HEAD, seq, true);
+	dv.setUint32(RECORD_HEAD + 4, head.length, true);
+	rec.set(head, RECORD_HEAD + 8);
+	let at = RECORD_HEAD + 8 + head.length;
 	for (const o of ops) {
 		for (const [, b] of o.parts ?? []) {
 			rec.set(b, at);
@@ -88,9 +103,9 @@ function encode(ops) {
 }
 
 function decode(payload) {
-	const n = new DataView(payload.buffer, payload.byteOffset).getUint32(0, true);
-	const list = JSON.parse(new TextDecoder().decode(payload.subarray(4, 4 + n)));
-	let at = 4 + n;
+	const n = new DataView(payload.buffer, payload.byteOffset).getUint32(4, true);
+	const list = JSON.parse(new TextDecoder().decode(payload.subarray(8, 8 + n)));
+	let at = 8 + n;
 	for (const o of list) {
 		if (o.remove) continue;
 		o.parts = o.parts.map(([to, len]) => {
@@ -143,86 +158,204 @@ export async function recover() {
 const JOURNAL_TRIES = 10;
 const JOURNAL_WAIT_MS = 100;
 
+// The sync access handle of journal `name`; null when there is none,
+// undefined when a run has it.
+async function journalHandle(dir, name) {
+	for (let i = 0; i <= JOURNAL_TRIES; i++) {
+		if (i > 0) await new Promise((resolve) => setTimeout(resolve, JOURNAL_WAIT_MS));
+		try {
+			return await (await dir.getFileHandle(name)).createSyncAccessHandle();
+		} catch (e) {
+			if (e.name === "NotFoundError") return null;
+			if (e.name !== "NoModificationAllowedError" && e.name !== "InvalidStateError") throw e;
+		}
+	}
+	return undefined;
+}
+
+// The whole records from the start of journal h, number -> payload. A
+// number that is not the next is what an older record left there.
+function records(h) {
+	const out = new Map();
+	const size = h.getSize();
+	let last = null;
+	for (let at = 0; at + RECORD_HEAD <= size;) {
+		const head = new DataView(new ArrayBuffer(RECORD_HEAD));
+		h.read(head, { at });
+		const n = head.getUint32(4, true);
+		if (head.getUint32(0, true) !== RECORD || n < 8 || at + RECORD_HEAD + n > size) break;
+		const payload = new Uint8Array(n);
+		if (h.read(payload, { at: at + RECORD_HEAD }) !== n) break;
+		const [x, y] = hash2(payload);
+		if (x !== head.getUint32(8, true) || y !== head.getUint32(12, true)) break;
+		const seq = new DataView(payload.buffer).getUint32(0, true);
+		if (last !== null && seq !== last + 1) break;
+		out.set(seq, payload);
+		last = seq;
+		at += RECORD_HEAD + n;
+	}
+	return out;
+}
+
 async function recoverNow() {
 	const root = await dirAt(DATA);
 	const dir = await dirAt(JOURNALS);
-	const names = [];
-	for await (const name of dir.keys()) names.push(name);
+	const runs = new Set();
+	for await (const name of dir.keys()) runs.add(name.endsWith(NOW) ? name.slice(0, -NOW.length) : name);
 	let made = 0;
-	for (const name of names.sort()) {
-		let h = null;
-		for (let i = 0; h === null && i <= JOURNAL_TRIES; i++) {
-			if (i > 0) await new Promise((resolve) => setTimeout(resolve, JOURNAL_WAIT_MS));
-			try {
-				h = await (await dir.getFileHandle(name)).createSyncAccessHandle();
-			} catch (e) {
-				if (e.name === "NotFoundError") break; // its run has just ended
-				if (e.name !== "NoModificationAllowedError" && e.name !== "InvalidStateError") throw e;
-			}
-		}
-		if (h === null) continue;
+	for (const run of [...runs].sort()) {
+		const j = await journalHandle(dir, run);
+		const now = j === undefined ? undefined : await journalHandle(dir, run + NOW);
 		try {
-			const size = h.getSize();
-			for (let at = 0; at + RECORD_HEAD <= size;) {
-				const head = new DataView(new ArrayBuffer(RECORD_HEAD));
-				h.read(head, { at });
-				const n = head.getUint32(4, true);
-				if (head.getUint32(0, true) !== RECORD || at + RECORD_HEAD + n > size) break;
-				const payload = new Uint8Array(n);
-				if (h.read(payload, { at: at + RECORD_HEAD }) !== n) break;
-				const [x, y] = hash2(payload);
-				if (x !== head.getUint32(8, true) || y !== head.getUint32(12, true)) break;
-				await apply(root, decode(payload));
+			if (j === undefined || now === undefined) continue;
+			// No journal: its run had not started, or had ended.
+			const flushed = j === null ? new Map() : records(j);
+			const all = new Map([...(flushed.size > 0 && now !== null ? records(now) : []), ...flushed]);
+			let [seq] = flushed.keys();
+			while (all.has(++seq)) {
+				await apply(root, decode(all.get(seq)));
 				made++;
-				at += RECORD_HEAD + n;
 			}
-			h.truncate(0);
-			h.flush();
 		} finally {
-			h.close();
+			j?.close();
+			now?.close();
 		}
-		await dir.removeEntry(name).catch(notFound);
+		// The journal first: .now means nothing without it.
+		await dir.removeEntry(run).catch(notFound);
+		await dir.removeEntry(run + NOW).catch(notFound);
 	}
 	return made;
 }
 
-export class Journal {
-	// recover() first: this journal's changes are later than theirs.
+// Named by the time, so recover takes several in order.
+const newRun = () => `${String(Date.now()).padStart(15, "0")}-${crypto.randomUUID()}`;
+
+// Takes away a run's journals, whose changes the files have by other means.
+export async function journalForget(run) {
+	const dir = await dirAt(JOURNALS);
+	await dir.removeEntry(run).catch(notFound);
+	await dir.removeEntry(run + NOW).catch(notFound);
+}
+
+// The game's side of a run's journals: numbers its changes and keeps them
+// in .now until the files have them. run names both; done, an Int32Array
+// the two Workers share, is the last change the files have (Journal).
+export class Front {
+	// Without .now (no handle to be had) the changes are only numbered.
 	static async open() {
-		const dir = await dirAt(JOURNALS);
-		// Named by the time, so recover takes several in order.
-		const name = `${String(Date.now()).padStart(15, "0")}-${crypto.randomUUID()}`;
-		const handle = await (await dir.getFileHandle(name, { create: true })).createSyncAccessHandle();
-		return new Journal(await dirAt(DATA), dir, name, handle);
+		const run = newRun();
+		let handle = null;
+		try {
+			const dir = await dirAt(JOURNALS);
+			handle = await (await dir.getFileHandle(run + NOW, { create: true })).createSyncAccessHandle();
+		} catch {}
+		return new Front(run, handle);
 	}
 
-	constructor(root, dir, name, handle) {
+	constructor(run, handle) {
+		this.run = run;
+		this.handle = handle;
+		this.done = new Int32Array(new SharedArrayBuffer(4));
+		this.seq = 0;
+		this.end = 0;
+		this.off = handle === null; // until the files have every change
+	}
+
+	// Keeps a change, and returns its record for Journal.take. The cost is a
+	// copy, a hash and a write to the system's cache.
+	put(ops) {
+		if (this.handle !== null && Atomics.load(this.done, 0) === this.seq) {
+			this.end = 0;
+			this.off = false;
+		}
+		const rec = encode(++this.seq, ops);
+		if (this.off) return rec;
+		try {
+			if (this.end + rec.length > NOW_MAX) throw new DOMException("journal: full", "QuotaExceededError");
+			writeAll(this.handle, rec, this.end, "journal");
+			this.end += rec.length;
+		} catch {
+			// Never a later change without this one.
+			this.off = true;
+			try {
+				this.handle.truncate(0);
+			} catch {}
+		}
+		return rec;
+	}
+
+	// Once the store Worker is done. whole: whether the files have every
+	// change; else recover makes them.
+	async close(whole) {
+		this.handle?.close();
+		this.handle = null;
+		this.off = true;
+		if (whole) await journalForget(this.run);
+	}
+}
+
+export class Journal {
+	// recover() first: this journal's changes are later than theirs. front:
+	// the run and done of a Front whose changes it takes; without, it stands
+	// alone (put).
+	static async open(front = { run: newRun(), done: new Int32Array(1) }) {
+		const dir = await dirAt(JOURNALS);
+		const handle = await (await dir.getFileHandle(front.run, { create: true })).createSyncAccessHandle();
+		const j = new Journal(await dirAt(DATA), dir, front, handle);
+		j.floor(0);
+		return j;
+	}
+
+	constructor(root, dir, front, handle) {
 		this.root = root;
 		this.dir = dir;
-		this.name = name;
+		this.front = front;
 		this.handle = handle;
+		this.seq = 0; // the last change taken
 		this.end = 0;
 		this.todo = []; // ops lists in the journal, not yet in the files
 		this.running = null;
 		this.failed = null; // the first error; the journal is kept then
+		this.hole = null; // why a change could not be taken: none is after it
+	}
+
+	// Starts the journal again after change seq, which the files have. The
+	// record goes over the old ones before they are cut off, so there is one
+	// at any moment.
+	floor(seq) {
+		const rec = encode(seq, []);
+		writeAll(this.handle, rec, 0, "journal");
+		this.handle.truncate(rec.length);
+		this.handle.flush();
+		this.end = rec.length;
+		Atomics.store(this.front.done, 0, seq);
 	}
 
 	// The change is durable when this returns; the files follow (settled).
 	// Throws, with nothing changed, when the journal cannot take it.
 	put(ops) {
-		const rec = encode(ops);
+		return this.take(encode(this.seq + 1, ops));
+	}
+
+	// put, of a Front's record. Returns the change's ops.
+	take(rec) {
+		if (this.hole !== null) throw this.hole;
+		const ops = decode(rec.subarray(RECORD_HEAD));
 		try {
 			writeAll(this.handle, rec, this.end, "journal");
 			this.handle.flush();
 		} catch (e) {
+			this.hole = this.failed ??= e;
 			try {
 				this.handle.truncate(this.end);
 			} catch {}
 			throw e;
 		}
+		this.seq++;
 		this.end += rec.length;
 		this.todo.push(ops);
 		this.running ??= this.run();
+		return ops;
 	}
 
 	async run() {
@@ -239,10 +372,10 @@ export class Journal {
 			}
 			this.todo.shift();
 		}
-		if (this.failed === null) {
-			this.handle.truncate(0);
-			this.handle.flush();
-			this.end = 0;
+		try {
+			if (this.failed === null) this.floor(this.seq);
+		} catch (e) {
+			this.failed = e;
 		}
 		this.running = null;
 	}
@@ -264,7 +397,7 @@ export class Journal {
 	async close() {
 		await this.settled().catch(() => {});
 		this.handle.close();
-		if (this.failed === null) await this.dir.removeEntry(this.name).catch(notFound);
+		if (this.failed === null) await this.dir.removeEntry(this.front.run).catch(notFound);
 	}
 }
 

@@ -9,10 +9,12 @@
 // {memory, disc, run, fresh} with it: the module's shared memory, for the
 // states it hands over, the disc they are kept under (absent: none are),
 // the run's id and whether it is a new start (StateSlots); page: a port to
-// the page, for what is said while the play Worker reads nothing. {ready}
+// the page, for what is said while the play Worker reads nothing; journal:
+// the run and done of the play Worker's Front (store.js). {ready}
 // answers on port, or {failed}. On the port:
-//   {ops}             changes to /data, durable (journal) as this message is
-//                     handled, then made in the files
+//   {rec}             a change to /data, as Front.put gave it: flushed to
+//                     the journal as this message is handled, then made in
+//                     the files
 //   {state: {ptr, len, frame, dir, cards}, busy}  a state in the module's
 //                     memory, written to a slot; busy's word is cleared once
 //                     its bytes are read
@@ -29,7 +31,7 @@ let slots = null;
 const errors = [];
 
 const fail = (page, what, e) => {
-	errors.push(what);
+	if (errors.push(what) > 1) return; // said once a run
 	page.postMessage({ log: `play: ${what} cannot be stored (${e.name}: ${e.message})\n` });
 };
 
@@ -44,10 +46,10 @@ onmessage = async ({ data }) => {
 		}
 		return;
 	}
-	const { port, memory, disc, run, fresh, page = port } = data;
+	const { port, memory, disc, run, fresh, journal: front, page = port } = data;
 	onmessage = null;
 	try {
-		journal = await Journal.open();
+		journal = await Journal.open(front);
 	} catch (e) {
 		port.postMessage({ failed: `${e.name}: ${e.message}` });
 		return;
@@ -76,14 +78,15 @@ onmessage = async ({ data }) => {
 	};
 	let state = Promise.resolve();
 	port.onmessage = ({ data: m }) => {
-		if (m.ops !== undefined) {
+		if (m.rec !== undefined) {
+			let path = "a change";
 			try {
-				journal.put(m.ops);
+				path = journal.take(m.rec).at(-1).path;
 				journal.running?.then(() => {
-					if (journal.failed !== null) fail(page, m.ops[0].path, journal.failed);
+					if (journal.failed !== null) fail(page, path, journal.failed);
 				});
 			} catch (e) {
-				fail(page, m.ops[0].path, e);
+				fail(page, path, e);
 			}
 		} else if (m.state !== undefined) {
 			state = state.then(() => keep(m));

@@ -7,7 +7,7 @@ import { LearnImports, NO_LEARN, NO_SDL, NO_VU, VuImports } from "./learn.js";
 import { dataLoad, dataSave, discOf, openStored, store } from "./readers.js";
 import { CONTROL, errorText } from "./layout.js";
 import { HostState, NO_STATE } from "./state.js";
-import { CARDS_VER, stateOpen } from "./store.js";
+import { CARDS_VER, Front, stateOpen } from "./store.js";
 import { Native } from "./native.js";
 import { Sdl } from "./sdl.js";
 import { makeMemory, memoryImport, Wasi } from "./wasi.js";
@@ -181,6 +181,7 @@ onmessage = async ({ data }) => {
 	let t1 = null; // when the module started
 	let stored = null; // the paths dataLoad gave, null when /data is not stored
 	let writer = null; // storeWorker, while /data is stored
+	let front = null; // the run's journal on this side (store.js), with writer
 	let held = null; // the state continued from (stateOpen), until it is loaded
 	// What of /data the store does not have yet, before done or error goes to
 	// the page: a run started after it then finds the store whole.
@@ -195,8 +196,14 @@ onmessage = async ({ data }) => {
 		// What the store Worker could not write is tried again whole.
 		const files = failed ? wasi.files(wasi.data) : wasi.unstored();
 		const gone = failed || !beside ? stored.filter((path) => !wasi.files(wasi.data).has(path)) : [];
-		await dataSave(files, gone).catch((e) =>
-			postMessage({ log: `play: the data of this run cannot be stored (${e.name}: ${e.message})\n` }));
+		let whole = true;
+		await dataSave(files, gone).catch((e) => {
+			whole = false;
+			postMessage({ log: `play: the data of this run cannot be stored (${e.name}: ${e.message})\n` });
+		});
+		// Last: until here its changes are not all in the files if the store
+		// Worker failed.
+		await front?.close(whole || !failed).catch(() => {});
 	};
 	// Waits for what was sent to the store Worker, then ends it. True when
 	// some of it, or the Worker, failed. A Worker that died, whose error may
@@ -280,9 +287,10 @@ onmessage = async ({ data }) => {
 			disc = await discFor(data, new Int32Array(control));
 			postMessage({ store: disc.info });
 		}
-		// What the module made durable in /data (wasi.js changed) goes to the
-		// store Worker, which stores it at once: a page closed skips the end
-		// of the run. write_file_atomic's tmp file is left out; its rename
+		// What the module made durable in /data (wasi.js changed) is written
+		// to the run's journal here, before the module goes on, and goes to
+		// the store Worker, which stores it at once: a page closed skips the
+		// end of the run. write_file_atomic's tmp file is left out; its rename
 		// brings it. The run's game data, each time it writes it
 		// (core/gamedata.odin renames a tmp file over gamedata.tsv), goes to
 		// the page for its Send, and is stored when the run ends. A disc's
@@ -306,7 +314,7 @@ onmessage = async ({ data }) => {
 				return false;
 			}
 			if (writer === null) return false;
-			const op = parts === null ? { path, remove: true } : { path, size, parts: parts.map(([at, b]) => [at, b.slice()]) };
+			const op = parts === null ? { path, remove: true } : { path, size, parts };
 			const ops = [op];
 			const disc = CARDS.exec(path);
 			if (disc !== null) {
@@ -316,7 +324,8 @@ onmessage = async ({ data }) => {
 				ops.unshift({ path: `${disc[1]}/${CARDS_VER}`, size: ver.length, parts: [[0, ver]] });
 				state?.cards();
 			}
-			writer.port.postMessage({ ops }, ops.flatMap((o) => (o.parts ?? []).map(([, b]) => b.buffer)));
+			const rec = front.put(ops);
+			writer.port.postMessage({ rec }, [rec.buffer]);
 			return true;
 		};
 		// Learned code, then the native blob, is compiled in the pace sleep
@@ -347,7 +356,8 @@ onmessage = async ({ data }) => {
 						held = await stateOpen(name, resume, (text) => postMessage({ log: text }));
 						if (held === null) postMessage({ continued: { ok: false } });
 					}
-					writer = await storeWorker({ memory, disc: name, run: held?.meta.run ?? run, fresh: held === null, page });
+					front = await Front.open();
+					writer = await storeWorker({ journal: { run: front.run, done: front.done }, memory, disc: name, run: held?.meta.run ?? run, fresh: held === null, page });
 				}
 			} catch (e) {
 				stored = null;
