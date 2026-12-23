@@ -243,6 +243,13 @@ for (const d of process.env.PART === "start" ? [] : DEVICES.filter((d) => !only 
 	await fingers.set({ 1: [p.l3.x + 20, p.l3.y - 30] });
 	await fingers.set({});
 	await page.tap("#ph-edit-more");
+	const middle = () => page.evaluate(() => { const r = document.getElementById("ph-menu-open").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });
+	const [mx, my] = await middle();
+	await fingers.set({ 1: [mx, my] });
+	await fingers.set({ 1: [mx + 15, my + 25] });
+	await fingers.set({});
+	const [nx, ny] = await middle();
+	check(Math.abs(nx - mx - 15) < 1 && Math.abs(ny - my - 25) < 1 && await page.locator("#ph-edit-off").isDisabled() && !(await page.locator("#ph-menu").isVisible()), say("the editor moves the menu button, and does not hide it"), [mx, my, nx, ny]);
 	await page.screenshot({ path: `${outDir}/${d.name}-edit.png` });
 	const q = await places(page);
 	check(Math.abs(q.l3.x - p.l3.x - 20) < 1 && Math.abs(q.l3.y - p.l3.y + 30) < 1 && q.l3.r > p.l3.r, say("the editor moves and sizes a control"));
@@ -254,6 +261,8 @@ for (const d of process.env.PART === "start" ? [] : DEVICES.filter((d) => !only 
 	await page.waitForFunction(() => window.testPhone?.phone.state === "play");
 	const kept = await places(page);
 	check(Math.abs(kept.l3.x - q.l3.x) < 1 && kept.l3.r === q.l3.r, say("the layout is kept over a reload"));
+	const [kx, ky] = await middle();
+	check(Math.abs(kx - nx) < 1 && Math.abs(ky - ny) < 1, say("so is the menu button's place"), [kx, ky]);
 
 	// Hidden: held, and back with the menu up.
 	const f1 = await page.evaluate(async () => {

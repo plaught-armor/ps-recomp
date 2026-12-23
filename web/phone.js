@@ -1182,7 +1182,11 @@ export class Phone {
 		Object.assign($("picture").style, { left: `${p.x}px`, top: `${p.y}px`, width: `${p.w}px`, height: `${p.h}px` });
 		$("stage").classList.toggle("upright", L.portrait && pad);
 		$("body").style.top = this.face ? "0" : `${p.y + p.h}px`;
-		Object.assign($("menu-open").style, { left: `${L.menu.x}px`, top: `${L.menu.y}px` });
+		// At least 48 px for a finger.
+		const wide = Math.max(48, 2 * L.menu.hw), tall = Math.max(48, 2 * L.menu.hh);
+		Object.assign($("menu-open").style, { left: `${L.menu.x}px`, top: `${L.menu.y}px`, width: `${wide}px`, height: `${tall}px`, margin: `${-tall / 2}px 0 0 ${-wide / 2}px` });
+		$("menu-open").classList.toggle("editing", this.pad.editing);
+		$("menu-open").classList.toggle("picked", this.pad.editing && this.pad.picked === "menu");
 		$("opacity").max = this.face && !L.portrait ? "0.6" : "1"; // as they are drawn
 		$("opacity").value = String(this.pad.settings.opacity[this.pad.orient()]);
 		if (!this.face) return;
@@ -1192,8 +1196,6 @@ export class Phone {
 		this.painted = key;
 		const art = this.face.pad(19, 2 * hw * PAD_ROOM, 2 * hh * PAD_ROOM, skin, false);
 		Object.assign(art.style, { width: `${2 * hw * PAD_ROOM}px`, height: `${2 * hh * PAD_ROOM}px` });
-		const wide = Math.max(48, 2 * hw);
-		Object.assign($("menu-open").style, { width: `${wide}px`, marginLeft: `${-wide / 2}px` });
 		$("menu-open").replaceChildren(art);
 		$("menu-open").setAttribute("aria-label", "Menu");
 		$("body").replaceChildren(this.face.pad(20, 4, 4, skin & 1, false));
@@ -1292,7 +1294,6 @@ export class Phone {
 	edit(on) {
 		$("menu").hidden = on;
 		$("edit").hidden = !on;
-		$("menu-open").hidden = on;
 		this.pad.setEditing(on);
 		this.editing();
 	}
@@ -1301,6 +1302,7 @@ export class Phone {
 		const id = this.pad.picked;
 		$("edit-name").textContent = id ? this.pad.nameOf(id) : "Drag a control. Pinch it to size it.";
 		for (const b of ["edit-less", "edit-more", "edit-off"]) $(b).disabled = !id;
+		$("edit-off").disabled ||= id === "menu"; // the way out of a game
 		$("edit-off").textContent = id && this.pad.control(id).off ? "Show" : "Hide";
 	}
 

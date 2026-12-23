@@ -274,6 +274,10 @@ body.phone > main { display: none; }
 	position: absolute; width: 48px; height: 48px; margin: -24px 0 0 -24px; padding: 0; border: 0; background: none; cursor: pointer;
 	display: grid; place-content: center; justify-items: center; gap: 6px; font-size: 0.8125rem; line-height: 1; color: var(--word); touch-action: none;
 }
+/* In the editor the pad's layer has the touches. */
+#phone #ph-menu-open.editing { pointer-events: none; outline: 1.5px dashed #e8e8e8; }
+.ps1.upright #ph-menu-open.editing { outline-color: #26262a; }
+#phone #ph-menu-open.picked { outline: 3px solid var(--title); }
 #ph-menu-open i { width: 26px; height: 6px; border-radius: 3px; background: #e23b34; }
 #ph-stage:not(.upright) #ph-menu-open { opacity: 0.85; }
 #ph-stage:not(.upright) #ph-menu-open span { padding: 3px 5px; border-radius: 3px; background: #1c1c1e; color: #fff; }
@@ -288,6 +292,16 @@ body.phone > main { display: none; }
 #ph-edit p { text-align: center; color: var(--title); }
 #ph-edit label { display: grid; grid-template-columns: 6rem 1fr; align-items: center; min-height: 40px; font-size: 0.9375rem; }
 #ph-edit .ph-row button { padding-inline: 0.25rem; }
+/* Sideways it stands under the menu button and over Select and Start, which
+   the player may want to move too. */
+@media (orientation: landscape) {
+	#ph-edit { top: calc(max(env(safe-area-inset-top), 4px) + 52px); padding: 6px 10px; gap: 5px; grid-template-columns: 1fr 1fr; }
+	#ph-edit > :not(label) { grid-column: 1 / -1; }
+	#ph-edit p { margin: 0; font-size: 0.9375rem; line-height: 1.3; }
+	#ph-edit label { grid-template-columns: 1fr; min-height: 0; font-size: 0.8125rem; }
+	#ph-edit label input { width: 100%; min-width: 0; height: 28px; margin: 0; }
+	#ph-edit button { min-height: 44px; }
+}
 
 /* Wider than a phone held upright: five to a row. */
 @media (min-width: 600px) {

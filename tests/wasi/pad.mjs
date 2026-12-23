@@ -95,6 +95,10 @@ if (wasm) {
 			const ox = a.hw + b.hw - Math.abs(a.x - b.x), oy = a.hh + b.hh - Math.abs(a.y - b.y);
 			check(ox <= 0.5 || oy <= 0.5 || (round(a) && round(b) && Math.hypot(a.x - b.x, a.y - b.y) >= a.hw + b.hw - 0.5), say(`${a.id} and ${b.id} overlap by ${ox.toFixed(1)} x ${oy.toFixed(1)}`));
 		}
+		for (const at of [0, 1]) {
+			const m = padLayout(w, h, safe, { ...DEFAULTS, size, layout: Object.fromEntries(["landscape", "portrait"].map((o) => [o, { menu: { x: at, y: at, s: 0.6, off: true } }])) }, places).menu;
+			check(m.x - m.hw >= safe.left - 0.01 && m.y - m.hh >= safe.top - 0.01 && m.x + m.hw <= w - safe.right + 0.01 && m.y + m.hh <= h - safe.bottom + 0.01 && m.hw >= L.menu.hw && !m.off, say("the menu button, put in a corner, is whole and in the safe area"));
+		}
 		// Moved and sized by the player.
 		const mine = { ...DEFAULTS, size, layout: { landscape: { l1: { x: 0.5, y: 0.5, s: 2 }, face: { s: 0.6 } }, portrait: { l1: { x: 0.5, y: 0.5, s: 2 }, face: { s: 0.6 } } } };
 		const M = padLayout(w, h, safe, mine, places), one = (l, id) => l.controls.find((c) => c.id === id);

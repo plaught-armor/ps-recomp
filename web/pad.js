@@ -99,7 +99,7 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // The controls' places on a screen of w by h px with safe area `safe`
 // ({top, right, bottom, left}): {portrait, picture: {x, y, w, h},
-// menu: {x, y}, slack, controls: [{...CONTROLS row, x, y (its middle), hw, hh
+// menu: {x, y, hw, hh}, slack, controls: [{...CONTROLS row, x, y (its middle), hw, hh
 // (half its size), u (its scale), off, at and fr (a face button's middle and
 // radius, of hw)}]}. places: the launcher's, {w, h, safe, size} to its rows of
 // [x, y, hw, hh], else this file's own.
@@ -171,8 +171,17 @@ export function padLayout(w, h, safe, settings = DEFAULTS, places = null) {
 		return { ...c, ...p, hw, hh, off: !!mine?.off, at: FACE_AT, fr: FACE_R };
 	});
 	// The page's menu button, between the shoulders or at the top.
-	const menu = portrait ? { x: w / 2, y: at.get("l1").y } : { x: w / 2, y: Math.max(safe.top, 4) + 24 };
+	const menu = menuAt({ x: w / 2, y: portrait ? at.get("l1").y : Math.max(safe.top, 4) + 24, hw: 24, hh: 24 }, own.menu, w, h, safe);
 	return { w, h, portrait, picture, menu, controls, slack: SLACK };
+}
+
+// The menu button at `p`, or where and how large the player has it (mine).
+// The game is left through it: it is never hidden, and stays in the safe area.
+function menuAt(p, mine, w, h, safe) {
+	const s = mine?.s ? clamp(mine.s, 1, 2) : 1, hw = p.hw * s, hh = p.hh * s;
+	const x = mine?.x === undefined ? p.x : clamp(mine.x * w, safe.left + hw, w - safe.right - hw);
+	const y = mine?.y === undefined ? p.y : clamp(mine.y * h, safe.top + hh, h - safe.bottom - hh);
+	return { id: "menu", name: "Menu", x, y, hw, hh };
 }
 
 // The launcher's places, with what the player moved.
@@ -205,7 +214,8 @@ function placed(w, h, safe, settings, places) {
 	});
 	const picture = portrait ? { x: px - pw, y: py - ph, w: 2 * pw, h: 2 * ph } : { x: 0, y: 0, w, h };
 	const [mx, my, mw, mh] = rows[MENU];
-	const menu = { x: mx, y: my, hw: mw, hh: mh, over: Math.abs(mx - px) < mw + pw && Math.abs(my - py) < mh + ph };
+	const menu = menuAt({ x: mx, y: my, hw: mw, hh: mh }, own.menu, w, h, safe);
+	menu.over = Math.abs(menu.x - px) < menu.hw + pw && Math.abs(menu.y - py) < menu.hh + ph;
 	return { w, h, portrait, picture, menu, controls, slack, placed: true };
 }
 
@@ -264,7 +274,7 @@ export function loadSettings() {
 		for (const k of ["floating", "vibrate"]) if (typeof got[k] === "boolean") s[k] = got[k];
 		for (const o of ["landscape", "portrait"]) {
 			if (Number.isFinite(got.opacity?.[o])) s.opacity[o] = clamp(got.opacity[o], 0.1, 1);
-			for (const { id } of CONTROLS) {
+			for (const id of [...CONTROLS.map((c) => c.id), "menu"]) {
 				const p = got.layout?.[o]?.[id];
 				if (p && typeof p === "object") s.layout[o][id] = p;
 			}
@@ -516,7 +526,7 @@ export class TouchPad {
 	}
 
 	control(id) {
-		return this.layout.controls.find((c) => c.id === id);
+		return id === "menu" ? this.layout.menu : this.layout.controls.find((c) => c.id === id);
 	}
 
 	// ---- play ----
@@ -671,7 +681,7 @@ export class TouchPad {
 			let g = this.drags.get(t.identifier);
 			if (!g) {
 				const dist = (c) => Math.hypot(Math.max(Math.abs(x - c.x) - c.hw, 0), Math.max(Math.abs(y - c.y) - c.hh, 0));
-				const c = [...this.layout.controls].sort((a, b) => dist(a) - dist(b))[0];
+				const c = [...this.layout.controls, this.layout.menu].sort((a, b) => dist(a) - dist(b))[0];
 				// A second finger near none sizes the one the first holds.
 				const held = this.picked && [...this.drags.values()].some((o) => o.id === this.picked);
 				const id = dist(c) < 16 ? c.id : held ? this.picked : null;
@@ -712,7 +722,7 @@ export class TouchPad {
 	}
 
 	toggleOff() {
-		if (!this.picked) return;
+		if (!this.picked || this.picked === "menu") return;
 		const m = this.mine(this.picked);
 		m.off = !m.off;
 		this.save();
@@ -727,6 +737,6 @@ export class TouchPad {
 	}
 
 	nameOf(id) {
-		return CONTROLS.find((c) => c.id === id)?.name ?? "";
+		return this.control(id)?.name ?? "";
 	}
 }
