@@ -284,6 +284,78 @@ vk_device :: proc(pixel_interlock: bool, want_interlock := false) -> bool {
 	return true
 }
 
+// Pick the first Vulkan 1.1 device with a compute queue and limits of at
+// least `invocations` a workgroup and `shared` bytes of workgroup memory, and
+// create it with no feature or extension on: for a renderer made of compute
+// shaders alone, on phones whose drivers vk_device would refuse. Buffers
+// have no device address there (vk_buf_create is not for it). False,
+// reported, when no device will do, with nothing left made (vk_release).
+vk_compute_device :: proc(invocations, shared: u32) -> bool {
+	n: u32
+	if !vk_ok(vk.EnumeratePhysicalDevices(vkc.instance, &n, nil), "vkEnumeratePhysicalDevices") {
+		vk_release()
+		return false
+	}
+	devs := make([]vk.PhysicalDevice, n, context.temp_allocator)
+	vk.EnumeratePhysicalDevices(vkc.instance, &n, raw_data(devs))
+	props: vk.PhysicalDeviceProperties
+	for d in devs[:n] {
+		vk.GetPhysicalDeviceProperties(d, &props)
+		l := &props.limits
+		if props.apiVersion < vk.API_VERSION_1_1 || l.maxComputeWorkGroupInvocations < invocations || l.maxComputeSharedMemorySize < shared {continue}
+		qn: u32
+		vk.GetPhysicalDeviceQueueFamilyProperties(d, &qn, nil)
+		qs := make([]vk.QueueFamilyProperties, qn, context.temp_allocator)
+		vk.GetPhysicalDeviceQueueFamilyProperties(d, &qn, raw_data(qs))
+		for q, i in qs {
+			if .COMPUTE not_in q.queueFlags {continue}
+			vkc.phys, vkc.family = d, u32(i)
+			break
+		}
+		if vkc.phys != nil {break}
+	}
+	if vkc.phys == nil {
+		fmt.eprintfln("vulkan: no Vulkan 1.1 device that computes in workgroups of %d with %d KiB", invocations, shared >> 10)
+		vk_release()
+		return false
+	}
+	fmt.eprintfln("vulkan: %s, compute only", cstring(&props.deviceName[0]))
+	vk.GetPhysicalDeviceMemoryProperties(vkc.phys, &vkc.mem_props)
+	prio: f32 = 1
+	qinfo := vk.DeviceQueueCreateInfo {
+		sType            = .DEVICE_QUEUE_CREATE_INFO,
+		queueFamilyIndex = vkc.family,
+		queueCount       = 1,
+		pQueuePriorities = &prio,
+	}
+	exts := [1]cstring{"VK_KHR_portability_subset"} // a device that has it must be asked for it
+	info := vk.DeviceCreateInfo {
+		sType                   = .DEVICE_CREATE_INFO,
+		queueCreateInfoCount    = 1,
+		pQueueCreateInfos       = &qinfo,
+		enabledExtensionCount   = 1 when ODIN_OS == .Darwin else 0,
+		ppEnabledExtensionNames = &exts[0],
+	}
+	if !vk_ok(vk.CreateDevice(vkc.phys, &info, nil, &vkc.device), "vkCreateDevice") {
+		vkc.device = nil
+		vk_release()
+		return false
+	}
+	vk.load_proc_addresses_device(vkc.device)
+	vk.GetDeviceQueue(vkc.device, vkc.family, 0, &vkc.queue)
+	pool := vk.CommandPoolCreateInfo {
+		sType            = .COMMAND_POOL_CREATE_INFO,
+		flags            = {.RESET_COMMAND_BUFFER},
+		queueFamilyIndex = vkc.family,
+	}
+	if !vk_ok(vk.CreateCommandPool(vkc.device, &pool, nil, &vkc.pool), "vkCreateCommandPool") {
+		vkc.pool = 0
+		vk_release()
+		return false
+	}
+	return true
+}
+
 // The features of those vk_device needs that a Vulkan 1.3 device lacks,
 // pixel interlock among them when asked for, comma-separated; "" when it
 // has them all.
