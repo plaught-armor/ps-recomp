@@ -10,7 +10,17 @@
 var<private> own_w: u32;
 var<private> own_hi: u32;
 
+// The ordered pass: bit k is set when the pixel's texel k is one that an
+// earlier pixel wrote, so in memory; else it is in the snapshot.
+var<private> live_taps: u32;
+
 fn tex_word(w: u32) -> u32 {
+	if (ORDERED) {
+		let live = (live_taps & 1u) != 0u;
+		live_taps >>= 1u;
+		if (live) {return vram[w];}
+		return snap[w];
+	}
 	if (SNAP) {
 		if (w == own_w) {return fraw | own_hi;}
 		return snap[w];
