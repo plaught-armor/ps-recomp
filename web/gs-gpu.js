@@ -341,8 +341,10 @@ export class GsGpu {
 	// a URL) or shaders ({name: text}), canvas (an OffscreenCanvas to show
 	// SCANOUTs on), specialize ("async", "sync" or "off"), soft (true:
 	// integer f32 arithmetic whatever the probe says), feedback ("exact", or
-	// "fast": a primitive over fastPixels that samples its own writes takes
-	// what they replaced), onError.
+	// "fast": a primitive of more than fastPixels pixels that would run
+	// serially runs in parallel, and what it samples of its own writes is
+	// what they replaced; one whose frame overlaps its own depth buffer may
+	// leave either's words), onError.
 	static async make(opts = {}) {
 		let device = opts.device;
 		let info = opts.info;
@@ -372,6 +374,7 @@ export class GsGpu {
 		this.device = device;
 		this.shaders = shaders;
 		this.opts = opts;
+		this.fastPixels = opts.fastPixels ?? 2048;
 		this.lost = false;
 		this.error = null;
 		const die = (e) => {
@@ -1043,8 +1046,18 @@ export class GsGpu {
 			}
 		}
 		// It samples pages it draws in, or its own buffers overlap.
-		const how = !st.odd && this.conflict === "texture" ? this.feedback(st, p, x0, y0, x1, y1, kind) : "serial";
-		this.batchReset();
+		let how = "serial";
+		if (!st.odd) {
+			const texture = this.conflict === "texture";
+			this.batchReset();
+			const apart = this.ownPages(st, x0, y0, x1, y1);
+			if (texture && apart) how = this.feedback(st, p, x0, y0, x1, y1, kind);
+			else if (!texture && st.fbw > 0 && Math.floor(x0 / (st.fbw * 64)) !== Math.floor(x1 / (st.fbw * 64))) {
+				this.strips(st, p, x0, y0, x1, y1, kind);
+				return false;
+			} else if (this.opts.feedback === "fast" && (x1 - x0 + 1) * (y1 - y0 + 1) > this.fastPixels) how = "live";
+			this.batchReset();
+		}
 		if (how !== "serial") {
 			this.flush(); // the uploads and serial primitives before it
 			if (how === "snap") this.snapshot(st, kind);
@@ -1064,6 +1077,29 @@ export class GsGpu {
 		this.serialPixels += px;
 		this.stats.serial += px;
 		return false;
+	}
+
+	// Whether each word the primitive draws in is one pixel's, in one buffer.
+	ownPages(st, x0, y0, x1, y1) {
+		return this.pagesFit(st.fbp, st.fbw, (st.a & 2) !== 0, 0, st.fchan, x0, y0, x1, y1) &&
+			(!st.usesZ || this.pagesFit(st.zbp, st.fbw, ((st.a >> ZPSM_SHIFT) & 7) >= 2, 1, st.zchan, x0, y0, x1, y1));
+	}
+
+	// Draws a primitive wider than its buffer as strips of the buffer's
+	// width, the rightmost first: pixel (x + width, y) is the pixel a page
+	// lower at x, and the GS, going down row by row, draws it before that.
+	strips(st, p, x0, y0, x1, y1, kind) {
+		const w = this.words;
+		const wide = st.fbw * 64;
+		for (let k = Math.floor(x1 / wide); k >= Math.floor(x0 / wide); k--) {
+			const a = Math.max(x0, k * wide), b = Math.min(x1, (k + 1) * wide - 1);
+			const q = this.at;
+			w.copyWithin(q, p, p + TRI_WORDS);
+			this.at += TRI_WORDS;
+			w[q + 2] = a | (y0 << 16);
+			w[q + 3] = b | (y1 << 16);
+			this.big ||= this.add(st, q, a, y0, b, y1, kind) && kind === 3;
+		}
 	}
 
 	// The target for st's buffers in the open batch, or -1: a new one.
@@ -1299,7 +1335,7 @@ export class GsGpu {
 			const how = this.spriteOrder(st, p, x0, y0, x1, y1);
 			if (how) return how;
 		}
-		if (this.opts.feedback === "fast" && px > (this.opts.fastPixels ?? 2048)) return "snap";
+		if (this.opts.feedback === "fast" && px > this.fastPixels) return "snap";
 		return "serial";
 	}
 
