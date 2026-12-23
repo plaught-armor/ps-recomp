@@ -78,8 +78,13 @@ SDL_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {
 	// dialog comes from there too.
 	core.exit_hook = game_failed
 	core.back_relaunch_hook = relaunch
+	check_init()
 	status := 0
 	if len(args) > 1 || !check_resume() {status = run(args)}
+	if check_playing {
+		android_disc = check_disc
+		check_scene()
+	}
 	if status == 0 && android_disc != "" {
 		if !check_playing {core.playing_begin(android_disc)}
 		status = run({args[0], android_disc})

@@ -56,7 +56,9 @@ public class PlayActivity extends SDLActivity {
     // the app again when this process ends (ANDROID_RELAUNCH).
     static final int RELAUNCH = COMMAND_USER + 2;
     // What the game asks of the window (core/perf_android.odin
-    // ANDROID_WINDOW): bit 0 a clock the phone can hold, bit 1 its rate.
+    // ANDROID_WINDOW): bit 0 a clock the phone can hold, bit 1 its rate,
+    // bit 2 the screen on through the phone check, whose scenes convert
+    // before SDL's window keeps it on.
     static final int WINDOW = COMMAND_USER + 3;
     // Show the phone check's result (play/check_android.odin ANDROID_RESULT).
     static final int RESULT = COMMAND_USER + 4;
@@ -67,12 +69,20 @@ public class PlayActivity extends SDLActivity {
     private static final int BACK_LIBRARY = 2;
     // The launcher's: close what is open over the list.
     private static final int BACK_CLOSE = 3;
+    // The phone check's: go on with its next scene.
+    private static final int BACK_SKIP = 4;
+    // The launcher's: go on with a check that was stopped.
+    static final int BACK_CHECK = 5;
     // The hint the game sets as it starts (core.BACK_HINT): Back asks the
     // player rather than closing the app.
     private static final String BACK_HINT = "PS_BACK_HOLDS";
     // The hint the launcher sets while something is open over its list
     // (core.BACK_CLOSE_HINT): Back closes it rather than the app.
     private static final String BACK_CLOSE_HINT = "PS_BACK_CLOSES";
+
+    // The hint set while a scene of the phone check plays
+    // (core.BACK_CHECK_HINT): Back's question is the check's.
+    private static final String BACK_CHECK_HINT = "PS_BACK_CHECK";
 
     // Push Back's code to the console (play/main_android.odin native_back).
     static native void nativeBack(int code);
@@ -178,6 +188,17 @@ public class PlayActivity extends SDLActivity {
             return;
         }
         nativeBack(BACK_HOLD);
+        if (SDLActivity.nativeGetHintBoolean(BACK_CHECK_HINT, false)) {
+            backDialog = new AlertDialog.Builder(this)
+                    .setTitle("Stop the check?")
+                    .setMessage("What it has so far is shown, and it can go on later where it stopped.")
+                    .setNegativeButton("Keep going", (d, w) -> backAnswer(BACK_KEEP))
+                    .setNeutralButton("Skip this scene", (d, w) -> backAnswer(BACK_SKIP))
+                    .setPositiveButton("Stop", (d, w) -> backAnswer(BACK_LIBRARY))
+                    .setOnCancelListener(d -> backAnswer(BACK_KEEP))
+                    .show();
+            return;
+        }
         backDialog = new AlertDialog.Builder(this)
                 .setTitle("Back to the library?")
                 .setMessage("Play since your last save is lost.")
@@ -203,7 +224,8 @@ public class PlayActivity extends SDLActivity {
     // playing).
     private void backAnswer(int code) {
         backDialog = null;
-        Log.i(TAG, code == BACK_LIBRARY ? "back: to the library" : "back: keep playing");
+        Log.i(TAG, code == BACK_LIBRARY ? "back: to the library"
+                : code == BACK_SKIP ? "back: next scene" : "back: keep playing");
         nativeBack(code);
     }
 
@@ -223,7 +245,7 @@ public class PlayActivity extends SDLActivity {
             return true;
         }
         if (command == RESULT) {
-            PhoneCheck.show(this);
+            PhoneCheck.show(this, param instanceof Integer && (Integer) param != 0);
             return true;
         }
         if (command != PICK) {
@@ -247,6 +269,9 @@ public class PlayActivity extends SDLActivity {
             } else {
                 Log.i(TAG, "perf: this phone has no sustained mode");
             }
+        }
+        if ((helps & 4) != 0 && mLayout != null) {
+            mLayout.setKeepScreenOn(true);
         }
         if ((helps & 2) == 0 || Build.VERSION.SDK_INT < 30 || mSurface == null || rateAsked) {
             return;

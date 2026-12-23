@@ -79,18 +79,18 @@ gsc_stop :: proc() {
 	gsc_close(g)
 }
 
-// What a frame has cost so far, in ms: recording it, on the GS thread, and
-// the device's work on it. ok is false when the compute GS does not draw.
-gsc_costs :: proc() -> (cpu, gpu: f64, ok: bool) {
-	if !gsc_on() || live.frames == 0 {return}
-	n := f64(live.frames) * 1e6
-	return f64(live_ns) / n, f64(gsc_gpu_ns) / n, true
+// What the frames so far have cost, in ms: recording them, on the GS thread,
+// and the device's work on them. frames is 0 when the compute GS does not
+// draw.
+gsc_costs :: proc() -> (cpu, gpu: f64, frames: int) {
+	if !gsc_on() {return}
+	return f64(live_ns) / 1e6, f64(gsc_gpu_ns) / 1e6, int(live.frames)
 }
 
 // Two lines on the device's work so far.
 gsc_print :: proc() {
 	if live == nil {return}
-	if c, p, ok := gsc_costs(); ok {fmt.eprintfln("gsc: a frame: %.2f ms to record, %.2f ms on the GPU", c, p)}
+	if c, p, n := gsc_costs(); n > 0 {fmt.eprintfln("gsc: a frame: %.2f ms to record, %.2f ms on the GPU", c / f64(n), p / f64(n))}
 	s := &live.stats
 	n := max(gsc_gpu_n, 1)
 	fmt.eprintfln("gsc: %d submissions, %.2f ms of the GPU's each; %d batches, %d of them on %d pipelines of their own; %d dispatches, %d primitives, %d pixels in %d ordered steps, %d one by one",

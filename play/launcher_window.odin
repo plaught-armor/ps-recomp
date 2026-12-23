@@ -247,7 +247,9 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 	}
 	core.input_event(e) // controller hotplug
 	if e.type == core.BACK_EVENT {
-		// Android's Back, while core.back_launcher has it close.
+		// Android's Back, while core.back_launcher has it close; or the
+		// phone check's result asks to go on with it.
+		if e.user.code == i32(core.Back.Check) {return .Check}
 		return .Back if e.user.code == i32(core.Back.Close) else .None
 	}
 	#partial switch e.type {

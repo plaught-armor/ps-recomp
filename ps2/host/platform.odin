@@ -331,6 +331,7 @@ platform_init :: proc(title: cstring) -> bool {
 	last = time.tick_now()
 	audio_tick = last
 	prof_t0, prof_c0 = last, cpu.prof_now()
+	core.perf_parts_hook = perf_parts
 	if v, ok := core.env_lookup("SHOT"); ok {
 		for item in strings.split(v, ",", context.temp_allocator) {
 			if f, ok2 := strconv.parse_int(item); ok2 && f > 0 {append(&shots, f)}
@@ -361,6 +362,41 @@ audio_host_speed :: proc() -> f64 {
 // Called by quit before the counters are printed; nil none.
 quit_hook: proc()
 
+// What the vblank's own work is spent on, in ns since the start of a recorded
+// run: a frame's PRESENT section and the waits around it, told apart.
+@(private = "file")
+Shown_Part :: enum {
+	GS_WAIT, // for the GS's thread to have run all the frame's data
+	GPU_WAIT, // for the graphics chip to have drawn the picture to show
+	UPLOAD, // the picture's copy to a texture
+	FLIP, // the window's drawing and its handing to the display
+}
+@(private = "file")
+shown_ns: [Shown_Part]u64
+
+@(private = "file")
+shown_mark :: #force_inline proc(p: Shown_Part, t: ^time.Tick) {
+	if !core.perf_recording() {return}
+	now := time.tick_now()
+	shown_ns[p] += u64(time.tick_diff(t^, now))
+	t^ = now
+}
+
+// core.perf_parts_hook: each section's time so far. The clock the sections
+// count is read against the monotonic one since the start.
+@(private = "file")
+perf_parts :: proc() {
+	when ODIN_ARCH != .wasm32 {
+		if c, p, n := gs.gsc_costs(); n > 0 {
+			core.perf_part("GS_RECORD", c)
+			core.perf_part("GPU", p)
+		}
+	}
+	ms := time.duration_milliseconds(time.tick_diff(prof_t0, time.tick_now())) / f64(max(cpu.prof_now() - prof_c0, 1))
+	for p in cpu.Prof {core.perf_part(fmt.tprint(p), f64(cpu.prof[p]) * ms)}
+	for p in Shown_Part {core.perf_part(fmt.tprint(p), f64(shown_ns[p]) / 1e6)}
+}
+
 // Exit, after writing the memory card's pending blocks and printing the
 // fallback counters when built with them, the VU1 program counters when
 // VU1_STATS is set, and the unmapped access counts when some went unlogged.
@@ -368,6 +404,7 @@ quit_hook: proc()
 @(private)
 quit :: proc(code: int, reason := "") -> ! {
 	iop.mcraw_flush_all() // the card's last changes, before anything else can fail
+	core.perf_end() // before the work of ending is counted
 	when ODIN_ARCH != .wasm32 {
 		gs.gst_join(.Quit)
 		if core.env("GST_STATS") == "1" {gs.gst_print()}
@@ -376,10 +413,6 @@ quit :: proc(code: int, reason := "") -> ! {
 	if code == 0 {thumb_save()}
 	when ODIN_ARCH != .wasm32 {
 		if stats {gs.gsc_print()}
-		if c, p, ok := gs.gsc_costs(); ok && core.perf_recording() {
-			core.perf_part("GS_RECORD", c)
-			core.perf_part("GPU", p)
-		}
 		gs.gsc_stop()
 	}
 	when cpu.FALLBACK_COUNT {cpu.fallback_print()}
@@ -391,12 +424,6 @@ quit :: proc(code: int, reason := "") -> ! {
 	cpu.flat_print()
 	core.learn_report()
 	core.compat_report()
-	if n := f64(vblank); core.perf_recording() && n > 0 {
-		// The whole run's sections, per vblank: the clock both count is read
-		// against the monotonic one since the first paced frame.
-		ms := time.duration_milliseconds(time.tick_diff(prof_t0, time.tick_now())) / f64(max(cpu.prof_now() - prof_c0, 1)) / n
-		for p in cpu.Prof {core.perf_part(fmt.tprint(p), f64(cpu.prof[p]) * ms)}
-	}
 	core.exit(code, reason)
 }
 
@@ -410,20 +437,30 @@ vblank_frame :: proc() {
 	core.on_host_stack(proc(_: rawptr) {vblank_work()})
 }
 
+// The event loop holding a vblank this long is no work of the frame's.
+@(private = "file")
+AWAY :: 250 * time.Millisecond
+
 @(private = "file")
 vblank_work :: proc() {
 	// Nothing outlives a frame in the temp arena; without this it grows
 	// with every DMA transfer gathered into it.
 	free_all(context.temp_allocator)
+	mark := time.tick_now()
 	when ODIN_ARCH != .wasm32 {
 		gs.gst_join(.Vblank)
 		if gs.gst_on {gs.gst_temp()}
 	}
+	shown_mark(.GS_WAIT, &mark)
 	vblank += 1
 	if gs.tex_hook_on {gs.tex_dump_frame()}
 	ev: sdl.Event
+	mark = time.tick_now()
 	for sdl.PollEvent(&ev) {
-		if ev.type == .QUIT {quit(0)}
+		if ev.type == .QUIT {
+			core.back_closed()
+			quit(0)
+		}
 		// Android's Back: held until the player answers. Pacing starts
 		// again from now on its own ("far behind" below).
 		switch core.back_hold(ev) {
@@ -436,6 +473,12 @@ vblank_work :: proc() {
 		if ev.type == .KEYDOWN {state_key(ev.key)}
 		// A finger lifted while the app is away is never reported.
 		if ev.type == .WINDOWEVENT && ev.window.event == .FOCUS_LOST && core.touch_ui {core.touch_release()}
+	}
+	// SDL holds the loop above while the app is away, and Back's question
+	// while the player answers: neither is the next frame's work.
+	if d := time.tick_since(mark); d > AWAY {
+		core.perf_gap(d)
+		if work_mark != {} {work_mark = time.tick_add(work_mark, d)}
 	}
 	if core.touch_ui {
 		pw, ph: i32
@@ -468,13 +511,16 @@ vblank_work :: proc() {
 	w, h := gs.scanout()
 	shown = {w, h}
 	if w > 0 && h > 0 && !core.headless && !hw && !rerun {
+		mark = time.tick_now()
 		src := sdl.Rect{0, 0, i32(w), i32(h)}
 		drawn := false
 		when ODIN_ARCH != .wasm32 {
 			// The compute GS's picture, the last frame's.
 			if gs.gsc_on() {
 				drawn = true
-				if px, pw, ph, ok := gs.gsc_shown(); ok {
+				px, pw, ph, ok := gs.gsc_shown()
+				shown_mark(.GPU_WAIT, &mark)
+				if ok {
 					sdl.UpdateTexture(tex, nil, raw_data(px), gs.DISP_W * 4)
 					src.w, src.h = i32(pw), i32(ph)
 				} else {
@@ -486,11 +532,13 @@ vblank_work :: proc() {
 		// a frame since (a rerun) filled it without an upload.
 		if !drawn && (gs.scan_fresh || tex_stale) {sdl.UpdateTexture(tex, nil, &gs.screen, gs.DISP_W * 4)}
 		tex_stale = drawn
+		shown_mark(.UPLOAD, &mark)
 		sdl.RenderClear(ren)
 		dst := picture_rect(ren)
 		sdl.RenderCopy(ren, tex, &src, &dst)
 		if core.touch_ui {touch_draw()}
 		sdl.RenderPresent(ren)
+		shown_mark(.FLIP, &mark)
 	} else if gs.scan_fresh {
 		tex_stale = true
 	}

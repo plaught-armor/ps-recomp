@@ -131,8 +131,9 @@ final class PhoneCheck {
         }
     }
 
-    // Show result.txt, with a button that shares it.
-    static void show(final Activity a) {
+    // Show result.txt, with a button that shares it, and for a check that was
+    // stopped one that goes on with it.
+    static void show(final Activity a, boolean stopped) {
         final String text;
         try {
             text = new String(Files.readAllBytes(new File(a.getFilesDir(), "check/result.txt").toPath()),
@@ -150,13 +151,16 @@ final class PhoneCheck {
         view.setPadding(pad, pad, pad, pad);
         ScrollView scroll = new ScrollView(a);
         scroll.addView(view);
-        new AlertDialog.Builder(a)
+        AlertDialog.Builder dialog = new AlertDialog.Builder(a)
                 .setTitle("This phone")
                 .setView(scroll)
                 .setPositiveButton("Share result", (d, w) -> a.startActivity(Intent.createChooser(
                         new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text),
                         "Share result")))
-                .setNegativeButton("Close", null)
-                .show();
+                .setNegativeButton("Close", null);
+        if (stopped) {
+            dialog.setNeutralButton("Go on with the check", (d, w) -> PlayActivity.nativeBack(PlayActivity.BACK_CHECK));
+        }
+        dialog.show();
     }
 }

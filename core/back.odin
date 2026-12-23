@@ -20,6 +20,8 @@ Back :: enum i32 {
 	Keep,
 	Library,
 	Close, // the launcher's: close what is open
+	Skip, // the phone check's: end this scene, go on with the next
+	Check, // the launcher's: go on with a check that was stopped
 }
 
 // What back_hold did with an event: not Back's (None), held the console
@@ -47,6 +49,10 @@ back_relaunch_hook: proc()
 // whose Back asks the player, from the launcher, whose Back closes the
 // app as before.
 BACK_HINT :: "PS_BACK_HOLDS"
+
+// The hint Java reads for a scene of the phone check, whose Back may also
+// skip the scene (play/check.odin).
+BACK_CHECK_HINT :: "PS_BACK_CHECK"
 
 // Called by play as a game starts: from now on Back asks the player.
 back_ready :: proc() {
@@ -101,15 +107,26 @@ back_hold :: proc(ev: sdl.Event) -> Back_Result {
 				fmt.eprintln("back: SDL_WaitEvent:", sdl.GetError(), "; the game goes on")
 				return .Resumed
 			}
-			if e.type == .QUIT {return .Quit}
+			if e.type == .QUIT {
+				back_closed()
+				return .Quit
+			}
 			if e.type == BACK_EVENT && e.user.code == i32(Back.Keep) {return .Resumed}
-			if e.type == BACK_EVENT && e.user.code == i32(Back.Library) {
+			if e.type == BACK_EVENT && (e.user.code == i32(Back.Library) || e.user.code == i32(Back.Skip)) {
+				perf_why("skipped" if e.user.code == i32(Back.Skip) else "back")
 				back_relaunch = true
 				return .Quit
 			}
 			input_event(e)
 		}
 	}
+}
+
+// The app is being closed (SDL_QUIT), not left for its library: nothing
+// starts it again.
+back_closed :: proc() {
+	perf_why("closed")
+	back_relaunch = false
 }
 
 // Set by Java (play/main_android.odin nativeRelaunchStarted) once the
