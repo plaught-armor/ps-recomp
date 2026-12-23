@@ -95,6 +95,8 @@ Flat_Ctx :: struct {
 	enter:   bool,
 	// goto_target(pc) is owed: the events check before it stopped the run.
 	goto_owed: bool,
+	// It is a conditional branch's (goto_target's own).
+	goto_own:  bool,
 	// The word after the owed jump's delay slot (goto_link).
 	goto_next: u32,
 	ended:   bool,
@@ -472,12 +474,12 @@ when core.FLAT {
 	// Host code runs now; an interpreted callee goes on at x.pc after the
 	// checks it makes on entry.
 	@(private = "file")
-	flat_enter :: proc(x: ^Flat_Ctx, addr, ret: u32, kind: Flat_Kind, lookup := Flat_Lookup.All) {
+	flat_enter :: proc(x: ^Flat_Ctx, addr, ret: u32, kind: Flat_Kind, lookup := Flat_Lookup.All, own := false) {
 		if .Call in core.trace.active && core.trace_pc_ok(addr) {
 			core.tracef(.Call, "%08x ra=%x sp=%x a0=%x a1=%x", addr, state.r[31], state.r[29], state.r[4], state.r[5])
 		}
 		f := flat_push(x, kind, ret)
-		frame_ret = state.r[31]
+		if !own {frame_ret = state.r[31]}
 		if kind == .Jump {tail_depth += 1}
 		// A game task held in native code: the others run interpreted (task_holding).
 		native := !task_holding()
@@ -692,7 +694,7 @@ when core.FLAT {
 			}
 			if x.goto_owed {
 				x.goto_owed = false
-				if flat_fn_target(x.pc) {flat_enter(x, x.pc, goto_link(x.pc, x.start, x.goto_next), .Tail)}
+				if flat_fn_target(x.pc) {flat_enter(x, x.pc, goto_link(x.pc, x.start, x.goto_next), .Tail, own = x.goto_own)}
 				continue
 			}
 			return true
@@ -737,19 +739,19 @@ when core.FLAT {
 	// while one is owed, or a callback they deliver would nest under a run
 	// that has to stop.
 	@(private = "file")
-	flat_goto :: #force_inline proc(x: ^Flat_Ctx, pc, target: u32, check: bool) -> bool {
+	flat_goto :: #force_inline proc(x: ^Flat_Ctx, pc, target: u32, check: bool, own := false) -> bool {
 		x.pc = target
 		if flat_stop {
-			x.goto_owed, x.goto_next = true, pc + 8
+			x.goto_owed, x.goto_own, x.goto_next = true, own, pc + 8
 			return false
 		}
 		if (check || target <= pc) && state.cycles >= next_event {
-			x.goto_owed, x.goto_next = true, pc + 8
+			x.goto_owed, x.goto_own, x.goto_next = true, own, pc + 8
 			run_events()
 			return false
 		}
 		if flat_fn_target(target) {
-			x.goto_owed, x.goto_next = true, pc + 8
+			x.goto_owed, x.goto_own, x.goto_next = true, own, pc + 8
 			return false
 		}
 		return true
@@ -860,7 +862,7 @@ when core.FLAT {
 					}
 				} else {
 					flat_slot(x, pc, L, lf)
-					settle = taken ? !flat_goto(x, pc, target, false) : flat_stop
+					settle = taken ? !flat_goto(x, pc, target, false, own = true) : flat_stop
 				}
 			case 0x02:
 				target := (pc & 0xf0000000) | ((w & 0x3ffffff) << 2)
@@ -891,7 +893,7 @@ when core.FLAT {
 				}
 				target := pc + 4 + (signed_imm(w) << 2)
 				flat_slot(x, pc, L, lf)
-				settle = taken ? !flat_goto(x, pc, target, false) : flat_stop
+				settle = taken ? !flat_goto(x, pc, target, false, own = true) : flat_stop
 			case 0x28 ..= 0x2e:
 				// A store to I/O can run events (an interrupt acknowledged)
 				// that switch threads: the run stops before the next

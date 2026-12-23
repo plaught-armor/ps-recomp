@@ -341,7 +341,7 @@ emit_func :: proc(f: ^Func, out: ^strings.Builder, name: string, patches: []Patc
 		case .Call_Back:
 			put(out, depth, fmt.aprintf("if cpu.call_back(%s) != 0 {{return}}", hexu(s.target)))
 		case .Tail_Call:
-			put(out, depth, fmt.aprintf("if back := cpu.tail_call(%s, %s, %s); back != 1 {{", hexu(s.target), hexu(f.start), hexu(f.end)))
+			put(out, depth, fmt.aprintf("if back := cpu.tail_call(%s, %s, %s); back != 1 {{", hexu(s.target), hexu(f.start), hexu(f.end | u32(s.check))))
 			put(out, depth + 1, "pc = back")
 			put(out, depth + 1, "if c.cycles >= cpu.next_event {io.run_events()}")
 			put(out, depth + 1, "continue")
