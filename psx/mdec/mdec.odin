@@ -342,9 +342,15 @@ mdec_emit :: proc(rgb: ^[256][3]u8, depth: u32) {
 		return
 	}
 	bit15: u32 = mdec.cmd & (1 << 25) != 0 ? 0x8000 : 0
+	// The console rounds to the nearest of the 32 levels.
+	pack :: proc(p: [3]u8) -> u32 {
+		v: u32
+		for c, i in p {v |= min(u32(c) + 4, 0xff) >> 3 << (5 * u32(i))}
+		return v
+	}
 	for i := 0; i < 256; i += 2 {
-		lo := u32(rgb[i][0] >> 3) | u32(rgb[i][1] >> 3) << 5 | u32(rgb[i][2] >> 3) << 10 | bit15
-		hi := u32(rgb[i + 1][0] >> 3) | u32(rgb[i + 1][1] >> 3) << 5 | u32(rgb[i + 1][2] >> 3) << 10 | bit15
+		lo := pack(rgb[i]) | bit15
+		hi := pack(rgb[i + 1]) | bit15
 		append(&mdec.output, lo | hi << 16)
 	}
 }
