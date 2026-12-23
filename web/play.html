@@ -84,9 +84,9 @@ test version's page on every device. -->
 </div>
 </div>
 <footer id="ph-foot">
-<button id="ph-go" type="button" aria-keyshortcuts="Enter Z"><svg viewBox="0 0 24 24" class="cro" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19"/></svg>Play</button>
-<button id="ph-opts-open" type="button" aria-keyshortcuts="S"><svg viewBox="0 0 24 24" class="tri" aria-hidden="true"><path d="M12 4 21 19H3z"/></svg>Options</button>
-<button id="ph-saves-open" type="button" aria-keyshortcuts="A"><svg viewBox="0 0 24 24" class="squ" aria-hidden="true"><path d="M5 5h14v14H5z"/></svg>Saves</button>
+<button id="ph-go" type="button" aria-keyshortcuts="Enter"><kbd aria-hidden="true"></kbd><span>Play</span></button>
+<button id="ph-opts-open" type="button" aria-keyshortcuts="S"><kbd aria-hidden="true"></kbd><span>Options</span></button>
+<button id="ph-saves-open" type="button" aria-keyshortcuts="A"><kbd aria-hidden="true"></kbd><span>Saves</span></button>
 <p id="ph-version" hidden></p>
 </footer>
 </section>
@@ -106,7 +106,7 @@ test version's page on every device. -->
 <div id="ph-body"></div>
 <div id="ph-picture"></div>
 <div id="ph-pad"></div>
-<button id="ph-menu-open" type="button"><i></i>Menu</button>
+<button id="ph-menu-open" type="button"><i></i><span>Menu</span></button>
 <p id="ph-toast" role="status" hidden></p>
 <div id="ph-edit" hidden>
 <p id="ph-edit-name"></p>
@@ -124,9 +124,9 @@ test version's page on every device. -->
 <h2 id="ph-menu-title">Paused</h2>
 <p id="ph-menu-text" hidden></p>
 <p id="ph-kept" role="status" hidden></p>
-<button id="ph-resume" type="button" class="ph-main">Resume</button>
-<div class="ph-row"><button id="ph-edit-open" type="button">Move and size controls</button>
-<button id="ph-quit" type="button">Quit game</button></div>
+<button id="ph-resume" type="button">Resume</button>
+<button id="ph-edit-open" type="button">Move and size controls</button>
+<button id="ph-quit" type="button">Quit game</button>
 <div id="ph-options">
 <label class="ph-opt"><span>Stick follows the thumb</span><input id="ph-floating" type="checkbox"></label>
 <label class="ph-opt"><span>Stick dead zone</span><input id="ph-dead" type="range" min="0" max="0.4" step="0.02"></label>
@@ -136,23 +136,21 @@ test version's page on every device. -->
 <option value="auto">Turns with the phone</option><option value="landscape">Always sideways</option><option value="portrait">Always upright</option></select></label>
 <label class="ph-opt" id="ph-opt-loud"><span>Sound in silent mode</span><input id="ph-loud" type="checkbox"></label>
 </div>
-<div class="ph-row"><button id="ph-report" type="button">Save a report</button>
-<button id="ph-send" type="button">Send game data</button></div>
+<button id="ph-report" type="button">Save a report</button>
+<button id="ph-send" type="button">Send game data</button>
 <details><summary>Log</summary><div id="ph-log"></div></details>
 </div>
 </section>
 <section id="ph-opts" class="ph-over" role="dialog" aria-label="Options" hidden>
 <div class="ph-sheet">
 <h2>Options</h2>
-<div id="ph-game">
 <h3></h3>
-<div class="ph-row"><button id="ph-anew" type="button">Start over</button>
-<button id="ph-drop" type="button">Remove this disc</button></div>
-</div>
+<button id="ph-anew" type="button">Start over</button>
 <div id="ph-more"></div>
+<button id="ph-drop" type="button" class="ph-bad">Remove this disc</button>
 <details id="ph-help"><summary>Help</summary>
 <p>Make a disc image from your own disc on a computer, put it on this device
-(or in a cloud drive its file app shows), then tap <b>Insert a disc</b>: an
+(or in a cloud drive its file app shows), then pick <b>Insert a disc</b>: an
 .iso or .bin file, or a .cue and its .bin files together.</p>
 <p>The disc is copied into this browser, on this device. Nothing is sent
 anywhere.</p>
@@ -160,31 +158,40 @@ anywhere.</p>
 play for a minute: <b>Play</b> goes on from there. <b>Start over</b> starts the
 game from its beginning, with the saves on its memory card.</p>
 <p>A game controller works too, here and in a game; the touch controls hide
-while one is connected. On a keyboard the arrow keys move, Enter or Z is
-Play, S is Options, A is Saves and Escape goes back.</p>
+while one is connected. On a keyboard the arrow keys move, Enter is Play, S is
+Options, A is Saves and Escape goes back.</p>
 <p id="ph-silent">No sound? An iPhone in silent mode silences web games too: check the
 switch on its side, or Silent Mode in Control Centre. The game&rsquo;s menu
 can turn that off.</p>
 </details>
 <p id="ph-built"></p>
-<button id="ph-opts-close" type="button" class="ph-main">Back</button>
+<button id="ph-opts-close" type="button">Back</button>
+</div>
+</section>
+<section id="ph-remove" class="ph-over" role="alertdialog" aria-label="Remove this disc?" hidden>
+<div class="ph-sheet">
+<h2>Remove this disc?</h2>
+<h3></h3>
+<p>Its copy in this browser and your place in the game are lost. The saves on its memory cards are kept.</p>
+<button id="ph-keep" type="button">Keep</button>
+<button id="ph-drop-yes" type="button" class="ph-bad">Remove</button>
 </div>
 </section>
 <section id="ph-saves" class="ph-over" role="dialog" aria-label="Saves" hidden>
 <div class="ph-sheet">
 <h2>Saves</h2>
 <h3></h3>
-<div class="ph-save"><canvas width="320" height="240"></canvas><p><b>Place in the game</b><span id="ph-save-place"></span></p></div>
-<div class="ph-save"><i class="ph-memcard" aria-hidden="true"></i><p><b>Memory card</b><span id="ph-save-card"></span></p></div>
-<div class="ph-row"><button id="ph-saves-go" type="button" class="ph-main">Continue</button>
-<button id="ph-saves-close" type="button">Back</button></div>
+<div class="ph-save"><canvas width="320" height="240"></canvas><p>Place in the game<span id="ph-save-place"></span></p></div>
+<div class="ph-save"><i class="ph-memcard" aria-hidden="true"></i><p>Memory card 1<span id="ph-save-card1"></span></p></div>
+<div class="ph-save"><i class="ph-memcard" aria-hidden="true"></i><p>Memory card 2<span id="ph-save-card2"></span></p></div>
+<button id="ph-saves-close" type="button">Back</button>
 </div>
 </section>
 <section id="ph-chosen" class="ph-over" role="dialog" aria-label="The disc you picked" hidden>
 <div class="ph-sheet">
 <h2></h2><p></p>
-<button id="ph-play" type="button" class="ph-main">Play</button>
 <button id="ph-play-on" type="button" hidden></button>
+<button id="ph-play" type="button">Play</button>
 <button id="ph-unpick" type="button">Cancel</button>
 </div>
 </section>

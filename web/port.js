@@ -59,7 +59,7 @@ export function portShow(phone) {
 	if (PORT.options?.length) {
 		const set = saved();
 		const list = document.createElement("details");
-		list.open = phone;
+		if (phone) list.open = true;
 		list.id = "port-options";
 		const head = document.createElement("summary");
 		head.textContent = "Options (from the next start)";

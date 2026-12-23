@@ -70,7 +70,7 @@ const CONTROLS = [
 ];
 // The face buttons: where in the cluster (parts of its r), and the mark.
 const FACE_AT = 48 / 75, FACE_R = 27 / 75;
-const FACE = [
+export const FACE = [
 	{ button: B.NORTH, x: 0, y: -1, name: "Triangle", cls: "tri", d: "M12 4 21 19H3z" },
 	{ button: B.EAST, x: 1, y: 0, name: "Circle", cls: "cir", d: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17z" },
 	{ button: B.SOUTH, x: 0, y: 1, name: "Cross", cls: "cro", d: "M5 5 19 19M19 5 5 19" },
@@ -234,6 +234,12 @@ const path = (d, cls, turn) => {
 	if (turn !== undefined) e.setAttribute("transform", `rotate(${turn})`);
 	return e;
 };
+// A face button's shape, FACE's row.
+export const shape = ({ cls, d }) => {
+	const e = svg("0 0 24 24", cls);
+	e.append(path(d));
+	return e;
+};
 // What a screen reader says of a drawn control.
 const named = (e, name) => {
 	e.setAttribute("role", "img");
@@ -331,9 +337,7 @@ export class TouchPad {
 		if (c.kind === "face") {
 			for (const f of FACE) {
 				const b = named(el("div", "key"), f.name);
-				const mark = svg("0 0 24 24", f.cls);
-				mark.append(path(f.d));
-				b.append(mark);
+				b.append(shape(f));
 				// The cluster is 200 units across for the style sheet: parts of it.
 				b.style.left = `${50 + f.x * FACE_AT * 50}%`;
 				b.style.top = `${50 + f.y * FACE_AT * 50}%`;

@@ -184,11 +184,11 @@ try {
 	});
 	check(said[0] === "save: none" && said[1] === "save: saved 1", "the disc's memory card there is a new one", said);
 	await page.tap("#ph-saves-open");
-	check(/^Last written Today/.test(await page.locator("#ph-save-card").textContent()), "Saves says when it was written", await page.locator("#ph-save-card").textContent());
+	check(/^1 save, last written Today/.test(await page.locator("#ph-save-card1").textContent()), "Saves says when it was written", await page.locator("#ph-save-card1").textContent());
 	await page.tap("#ph-saves-close");
 	said = await saves(page, async () => {
 		await page.tap("#ph-opts-open");
-		if (await page.locator("#ph-anew").isEnabled()) return page.tap("#ph-anew");
+		if (await page.locator("#ph-anew").isVisible()) return page.tap("#ph-anew");
 		await page.tap("#ph-opts-close");
 		await page.tap("#ph-go");
 	});
@@ -210,7 +210,7 @@ try {
 	if ((await page.locator(".ph-item.on").getAttribute("data-key")) !== "save.iso") await page.tap('[data-key="save.iso"] .ph-tile');
 	await page.tap("#ph-opts-open");
 	await page.tap("#ph-drop");
-	await page.tap("#ph-drop");
+	await page.tap("#ph-drop-yes");
 	await page.waitForFunction(() => !document.querySelector('[data-key="save.iso"]'));
 	all = await kept(page);
 	check(!Object.keys(all.try).some((k) => k.startsWith("opfs try/discs/save.iso")), "Remove takes the disc out of the test version");

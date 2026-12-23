@@ -207,6 +207,30 @@ export async function storedFiles(name) {
 	return files;
 }
 
+// How many saves each memory card of a disc holds: dir is the disc's
+// directory in /data, "discs/<id>". A PS1 card is an image whose directory
+// marks the first block of each save (psx/bios/memcard.odin), a PS2 one a
+// directory with one for each save (ps2/iop/mcserv.odin).
+export async function cardSaves(dir) {
+	const out = [0, 0];
+	try {
+		let at = await opfsRoot();
+		for (const name of `data/${dir}/cards`.split("/")) at = await at.getDirectoryHandle(name);
+		for await (const [name, h] of at.entries()) {
+			const [, kind, n] = /^(slot|memcard)(\d)(?:\.mcd)?$/.exec(name) ?? [];
+			if (kind === "slot" && h.kind === "file") {
+				const b = new Uint8Array(await (await h.getFile()).slice(0, 16 * 128).arrayBuffer());
+				for (let f = 1; f < 16; f++) if (b[f * 128] === 0x51) out[n - 1]++;
+			} else if (kind === "memcard" && h.kind === "directory") {
+				for await (const e of h.values()) if (e.kind === "directory") out[n]++;
+			}
+		}
+	} catch {
+		// No card yet.
+	}
+	return out;
+}
+
 // The stored disc `name` for Wasi: {disc: Map of name -> reader, close()},
 // read through sync access handles (Workers only).
 export async function openStored(name) {

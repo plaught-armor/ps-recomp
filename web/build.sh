@@ -115,7 +115,11 @@ done
 	printf 'const PORT = %s;\n' "$port_json"
 	cat "$root/web/port.js"
 } > "$out/port.js"
-files="$files port.js"
+# The page's letters (docs/look.md). The Japanese ones are loaded only for a
+# title that has some, so sw.js does not cache them ahead.
+cp "$root"/core/fonts/Inter-Regular.ttf "$root"/core/fonts/Inter-Bold.ttf "$root"/core/fonts/MPLUS1p-Regular.ttf \
+	"$root"/core/fonts/OFL-Inter.txt "$root"/core/fonts/OFL-MPLUS1p.txt "$out/"
+files="$files port.js Inter-Regular.ttf Inter-Bold.ttf OFL-Inter.txt OFL-MPLUS1p.txt"
 # own.js gets TRY, the test version's name and free games or null, and sw.js
 # OWN, the name.
 try_json=null

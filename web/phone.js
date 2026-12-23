@@ -27,9 +27,9 @@
 import { cueFiles, discInfo } from "./disc-info.js";
 import { CONTROL, EV } from "./layout.js";
 import { own, TRY } from "./own.js";
-import { B, TouchPad } from "./pad.js";
+import { B, FACE, shape, TouchPad } from "./pad.js";
 import { PORT } from "./port.js";
-import { forget, storedFiles, storedNames, storeRoom } from "./readers.js";
+import { cardSaves, forget, storedFiles, storedNames, storeRoom } from "./readers.js";
 import { fetchGame } from "./try.js";
 
 const $ = (id) => document.getElementById(`ph-${id}`);
@@ -63,7 +63,7 @@ function keep(key, value) {
 		// No storage: kept as long as the page.
 	}
 }
-const DISCS = own("ps-recomp-discs"); // name -> {size, played: ms, system, serial, saved: ms}
+const DISCS = own("ps-recomp-discs"); // name -> {size, played: ms, system, serial, saved: ms, dir}
 const SETTINGS = own("ps-recomp-phone");
 const INSERT = "+insert", CONTINUE = "+continue"; // not files' names
 const THUMBS = own("disc-pictures"); // Cache Storage; web/sw.js removes only its builds'
@@ -122,6 +122,11 @@ const KEYS = {
 	Enter: "cross", Space: "cross", KeyZ: "cross", Escape: "circle", Backspace: "circle", KeyX: "circle", KeyS: "triangle", KeyA: "square",
 };
 const PAD_ACTS = [[B.SOUTH, "cross"], [B.EAST, "circle"], [B.WEST, "square"], [B.NORTH, "triangle"], [B.UP, "up"], [B.DOWN, "down"], [B.LEFT, "left"], [B.RIGHT, "right"], [16, "menu"]];
+
+// What the foot's three buttons are on each device: the shapes of cross,
+// triangle and square, letters by their place, or keys.
+const SHAPES = [B.SOUTH, B.NORTH, B.WEST].map((b) => FACE.find((f) => f.button === b));
+const CAPS = { xbox: ["A", "Y", "X"], nintendo: ["B", "X", "Y"], keys: ["Enter", "S", "A"] };
 
 // The room shown while a game is made ready: cubes of glass.
 const CUBES = [[0, 0, 0, 120, 22, 38], [-120, -150, -160, 70, 50, 12], [130, -110, -240, 84, 12, 60], [-130, 130, -120, 58, 35, 70], [120, 150, -60, 64, 60, 25], [10, -230, -320, 90, 20, 20], [-30, 240, -300, 76, 70, 50]];
@@ -213,15 +218,14 @@ export class Phone {
 		tap("opts-close", () => this.shut());
 		tap("saves-open", () => this.saves());
 		tap("saves-close", () => this.shut());
-		tap("saves-go", () => {
-			this.shut();
-			this.play();
-		});
 		tap("anew", () => {
 			this.shut();
 			this.play(true);
 		});
 		this.wireDrop();
+		this.used(this.touch ? "touch" : "keys");
+		document.addEventListener("touchstart", () => this.used("touch"), { passive: true, capture: true });
+		new ResizeObserver(() => this.fit()).observe($("scroll"));
 		$("disc").addEventListener("focus", () => this.select(INSERT));
 		document.addEventListener("keydown", (e) => this.key(e));
 		// A disc can be dropped on the library.
@@ -388,6 +392,7 @@ export class Phone {
 		this.items = [...names, ...free].map((name) => ({ key: name, name, stored: names.includes(name) })).concat({ key: INSERT, name: null });
 		$("count").textContent = names.length === 1 ? "1 disc" : `${names.length} discs`;
 		$("discs").replaceChildren(...this.items.slice(0, -1).map((i) => this.tile(i, info[i.name])), $("insert"));
+		this.fit();
 		this.select(this.items.some((i) => i.key === this.sel) ? this.sel : this.items[0].key);
 		// Whose disc each is, once for a disc: a case has its console's shape.
 		for (const { name, stored } of this.items) {
@@ -410,6 +415,15 @@ export class Phone {
 		const all = load(DISCS, {});
 		all[name] = { ...all[name], ...more };
 		keep(DISCS, all);
+	}
+
+	// A wide window's cases get smaller, until three rows of them fit.
+	fit() {
+		// A larger window's points are larger (docs/look.md); a smaller one's
+		// are the browser's own.
+		$("home").parentNode.style.setProperty("--zoom", String(this.touch ? 1 : Math.max(1, Math.min(innerWidth / 1366, innerHeight / 768))));
+		const h = $("scroll").clientHeight, rows = Math.ceil(this.items.length / 5);
+		if (h) $("discs").style.setProperty("--fit", String(Math.min(1, Math.max(0.5, (h - 24) / (Math.min(rows, 3) * 232)))));
 	}
 
 	// The first run's words, until a disc is here.
@@ -440,6 +454,17 @@ export class Phone {
 		box.setAttribute("aria-label", [title(name), SYSTEM[system]].filter(Boolean).join(", "));
 		box.addEventListener("click", () => (this.sel === key ? this.play() : this.select(key)));
 		box.addEventListener("focus", () => box.matches(":focus-visible") && this.select(key));
+		// A long press, or the mouse's other button, is Options.
+		box.addEventListener("contextmenu", (e) => {
+			e.preventDefault();
+			if (this.front()) return;
+			this.select(key);
+			this.options();
+		});
+		let press = 0;
+		const off = () => clearTimeout(press);
+		box.addEventListener("touchstart", () => (press = setTimeout(() => box.dispatchEvent(new Event("contextmenu", { cancelable: true })), 600)), { passive: true });
+		for (const t of ["touchend", "touchmove", "touchcancel"]) box.addEventListener(t, off, { passive: true });
 		const li = make("li", "ph-item", box);
 		li.dataset.key = key;
 		return li;
@@ -461,7 +486,10 @@ export class Phone {
 		$("continue").classList.toggle("on", key === CONTINUE);
 		const box = $("sel"), free = freeGame(name), info = name ? this.about(name) : {};
 		box.querySelector("h2").textContent = name ? title(name) : "Insert a disc";
-		box.querySelector("p").textContent = name ? [SYSTEM[free?.system ?? info.system] ?? "Disc", free?.serial ?? info.serial, free ? "free" : ""].filter(Boolean).join(", ") : "PS1 or PS2";
+		box.querySelector("p").textContent = name ? [SYSTEM[free?.system ?? info.system] ?? "Disc", free?.serial ?? info.serial, free ? "free" : ""].filter(Boolean).join("  ") : "PS1 or PS2 disc";
+		// Insert a disc has nothing but itself at the foot.
+		$("go").querySelector("span").textContent = name === null ? "Insert a disc" : "Play";
+		$("opts-open").hidden = $("saves-open").hidden = name === null && this.items.length > 1;
 		const state = this.states.get(name);
 		$("sel-note").textContent = state ? `Kept ${when(state.time)}` : this.stale.includes(name) ? "Load your save in the game" : "";
 	}
@@ -485,7 +513,7 @@ export class Phone {
 
 	// The panel in front, or null.
 	front() {
-		return ["problem", "chosen", "opts", "saves", "menu"].map($).find((e) => !e.hidden) ?? null;
+		return ["problem", "chosen", "remove", "opts", "saves", "menu"].map($).find((e) => !e.hidden) ?? null;
 	}
 
 	open(id, first) {
@@ -511,50 +539,39 @@ export class Phone {
 
 	options() {
 		const { name, stored } = this.game();
-		$("game").hidden = !stored;
-		if (stored) {
-			$("game").querySelector("h3").textContent = title(name);
-			$("anew").disabled = !this.states.has(name);
-			this.unsure();
-		}
-		this.open("opts", $("opts-close"));
+		$("opts").querySelector("h3").textContent = name ? title(name) : "";
+		$("anew").hidden = !this.states.has(name);
+		$("drop").hidden = !stored;
+		this.open("opts", $("opts").querySelector("button:not([hidden]), input:not(:disabled)"));
 	}
 
 	saves() {
-		const { name, stored } = this.game(), state = stored ? this.states.get(name) : undefined, { saved } = this.about(name);
+		const { name, stored } = this.game(), state = stored ? this.states.get(name) : undefined, { saved, dir } = this.about(name);
 		$("saves").querySelector("h3").textContent = name ? title(name) : "No game is selected";
 		$("save-place").textContent = state ? `Kept ${when(state.time)}` : stored && this.stale.includes(name) ? "Older than the memory card, so it is not used: start the game and load your save" :
 			PORT ? "Not kept for this game: save in it, on its memory card" : "None yet. It is kept as you play";
-		$("save-card").textContent = saved ? `Last written ${when(saved)}` : "Nothing written yet";
+		for (const id of ["save-card1", "save-card2"]) $(id).textContent = "No saves yet";
+		if (dir) cardSaves(dir).then((n) => n.forEach((k, i) => ($(`save-card${i + 1}`).textContent = k === 0 ? "No saves yet" : `${k === 1 ? "1 save" : `${k} saves`}${n[1 - i] === 0 ? `, last written ${when(saved)}` : ""}`)));
 		this.picture($("saves").querySelector("canvas"), name ?? "");
-		$("saves-go").hidden = !state;
-		this.open("saves", state ? $("saves-go") : $("saves-close"));
-	}
-
-	// Two taps, so a thumb does not remove a disc by accident.
-	unsure() {
-		clearTimeout(this.sureTimer);
-		$("drop").classList.remove("sure");
-		$("drop").textContent = "Remove this disc";
+		this.open("saves", $("saves-close"));
 	}
 
 	wireDrop() {
-		$("drop").addEventListener("click", async () => {
-			if (!$("drop").classList.contains("sure")) {
-				$("drop").classList.add("sure");
-				$("drop").textContent = "Remove it? Tap again";
-				this.sureTimer = setTimeout(() => this.unsure(), 4000);
-				return;
-			}
+		$("drop").addEventListener("click", () => {
+			$("opts").hidden = true;
+			$("remove").querySelector("h3").textContent = title(this.game().name);
+			this.open("remove", $("keep"));
+		});
+		$("keep").addEventListener("click", () => this.shut());
+		$("drop-yes").addEventListener("click", async () => {
 			const { name } = this.game();
-			this.unsure();
-			this.shut();
+			$("remove").hidden = true;
 			try {
 				await forget(name);
 				await this.host.loadStates([name]);
 				const all = load(DISCS, {});
-				const { saved } = all[name] ?? {}; // its memory card stays
-				all[name] = saved ? { saved } : undefined;
+				const { saved, dir } = all[name] ?? {}; // its memory cards stay
+				all[name] = dir ? { saved, dir } : undefined;
 				keep(DISCS, all);
 				await caches.open(THUMBS).then((c) => c.delete(this.thumb(name))).catch(() => {});
 			} catch (e) {
@@ -567,6 +584,7 @@ export class Phone {
 	// ---- the keys and a controller ----
 
 	key(e) {
+		this.used("keys");
 		if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]")) return;
 		if (this.state !== "home" && this.state !== "busy" && !this.front()) return; // the game's
 		const at = document.activeElement, what = KEYS[e.code];
@@ -583,8 +601,9 @@ export class Phone {
 	controller(now) {
 		const pads = [...(navigator.getGamepads?.() ?? [])].filter((p) => p?.connected && p.mapping === "standard");
 		const down = new Set();
-		for (const { buttons, axes } of pads) {
+		for (const { id, buttons, axes } of pads) {
 			for (const [b, what] of PAD_ACTS) if (buttons[b]?.pressed) down.add(what);
+			if (buttons.some((b) => b.pressed)) this.used({ 4: "touch", 7: "touch", 5: "nintendo" }[this.host.padType(id)] ?? "xbox");
 			const [x = 0, y = 0] = axes;
 			if (Math.max(Math.abs(x), Math.abs(y)) > 0.6) down.add(Math.abs(x) > Math.abs(y) ? (x > 0 ? "right" : "left") : y > 0 ? "down" : "up");
 		}
@@ -596,6 +615,18 @@ export class Phone {
 			if (this.state === "play" && !this.front()) {
 				if (what === "menu") this.pause();
 			} else this.act(what);
+		}
+	}
+
+	// The foot's buttons are those of the device used last.
+	used(device) {
+		if (device === this.device) return;
+		this.device = device;
+		for (const [id, k] of [["go", 0], ["opts-open", 1], ["saves-open", 2]]) {
+			const cap = $(id).querySelector("kbd");
+			cap.className = device;
+			cap.replaceChildren(device === "touch" ? shape(SHAPES[k]) : CAPS[device][k]);
+			if (device === "xbox") cap.classList.add(`x${CAPS.xbox[k]}`);
 		}
 	}
 
@@ -721,8 +752,8 @@ export class Phone {
 		this.tapped();
 		const cut = new AbortController();
 		const say = (at, total) => this.working({
-			title: game.name, step: "Fetching the free game", part: total ? at / total : 0, text: total ? `${gigs(at)} of ${gigs(total)}` : "",
-			note: "Keep this page open.", stop: () => cut.abort(), stopText: "Cancel", moves: true,
+			title: game.name, step: "Reading the disc", part: total ? at / total : 0, text: total ? `${gigs(at)} of ${gigs(total)}` : "",
+			note: "Fetching it. Keep this page open.", stop: () => cut.abort(), stopText: "Cancel", moves: true,
 		});
 		say(0, 0);
 		try {
@@ -795,11 +826,11 @@ export class Phone {
 			// are let go a little after the Worker ends.
 			setTimeout(() => forget(name).catch(() => {}), 1000);
 		};
-		const step = "Step 1 of 2: copying the disc into this browser";
+		const step = "Reading the disc";
 		const say = (done) => {
 			const s = (performance.now() - t0) / 1000;
 			const left = done > 0 && s > 2 ? `, about ${span((s * (size - done)) / done)} left` : "";
-			this.working({ title: title(name), step, part: size ? done / size : 1, text: `${gigs(done)} of ${gigs(size)}${left}`, note: "Keep this page open.", moves: true, stop, stopText: "Cancel", direct: () => {
+			this.working({ title: title(name), step, part: size ? done / size : 1, text: `${gigs(done)} of ${gigs(size)}${left}`, note: "Copying it into this browser. Keep this page open.", moves: true, stop, stopText: "Cancel", direct: () => {
 				w.terminate();
 				cut();
 				direct[1]();
@@ -845,9 +876,9 @@ export class Phone {
 		$("stage").classList.toggle("ps1", system === "ps1");
 	}
 
-	// The run wrote its disc's memory card, at a time.
-	saved(time) {
-		if (this.disc) this.note(this.disc, { saved: time });
+	// The run wrote one of its disc's memory cards, in dir of /data.
+	saved(dir) {
+		if (this.disc) this.note(this.disc, { saved: Date.now(), dir });
 	}
 
 	// play.js playStored's conversion says the disc is not the port's
@@ -884,7 +915,7 @@ export class Phone {
 		if (this.state !== "busy") return;
 		this.working({
 			title: title(this.disc ?? ""),
-			step: `${this.copied ? "Step 2 of 2: g" : "G"}etting the game ready for this device`,
+			step: "Getting the game ready",
 			text: `${span(Math.max(1, seconds))} so far`,
 			note: skip ? "This is needed once for each disc. Without it the game runs, but slower." : "Storing the result.",
 			stop: skip ? () => skip() : undefined,

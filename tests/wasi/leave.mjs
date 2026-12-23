@@ -133,7 +133,7 @@ for (const disc of discs) for (const how of ["hidden", "pagehide", "menu", "busy
 	const note = await page.locator("#ph-sel-note").textContent();
 	const big = await page.locator("#ph-continue b").textContent();
 	await page.tap("#ph-opts-open");
-	const over = await page.locator("#ph-anew").isEnabled();
+	const over = await page.locator("#ph-anew").isVisible();
 	await page.tap("#ph-opts-close");
 	check(note.startsWith("Kept Today") && big === "Continue" && over, say("the start screen offers Continue and Start over"), { note, big, over });
 	if (how === "hidden") await page.screenshot({ path: join(work, `${name}-continue.png`), fullPage: true });

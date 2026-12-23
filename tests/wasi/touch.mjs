@@ -323,7 +323,7 @@ if (disc) for (const d of [DEVICES[1], DEVICES[0], DEVICES[5]].filter((d) => !on
 	await page.waitForSelector(".ph-tile");
 	await page.tap("#ph-opts-open");
 	await page.tap("#ph-drop");
-	await page.tap("#ph-drop");
+	await page.tap("#ph-drop-yes");
 	await page.waitForFunction(() => document.querySelectorAll(".ph-tile").length === 0);
 	check(true, say("and Remove takes it off the list"));
 
@@ -352,11 +352,11 @@ if (disc) for (const d of [DEVICES[1], DEVICES[0], DEVICES[5]].filter((d) => !on
 		return seen;
 	});
 	await page.tap("#ph-play");
-	await page.waitForFunction(() => /Step 2|getting/i.test(document.getElementById("ph-busy-step").textContent), null, { timeout: 60000 }).catch(() => {});
+	await page.waitForFunction(() => /getting/i.test(document.getElementById("ph-busy-step").textContent), null, { timeout: 60000 }).catch(() => {});
 	await page.screenshot({ path: `${outDir}/${d.name}-busy.png` });
 	await page.waitForSelector("#ph-stage:not([hidden])", { timeout: 180000 });
 	const seen = await page.evaluate(() => window.steps);
-	check(steps.length === 0 && seen.some((t) => t.startsWith("Step 1 of 2")) && seen.some((t) => t.startsWith("Step 2 of 2")), say(`the steps shown: ${seen.join(" / ")}`));
+	check(steps.length === 0 && seen.some((t) => t.includes("Reading the disc")) && seen.some((t) => t.includes("Getting the game ready")), say(`the steps shown: ${seen.join(" / ")}`));
 	await sleep(3000);
 	await page.screenshot({ path: `${outDir}/${d.name}-game.png` });
 	// The browser starts sound only from a tap, and the page says when it has none.

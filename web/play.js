@@ -1288,7 +1288,7 @@ async function main() {
 		playFiles: (list, resume) => playPicked(resume, list, false),
 		loadStates: (forget) => loadStates(forget).then(() => ({ list: states, stale: staleStates })),
 		ago,
-		image, canStore, saveReport, sendDialog,
+		image, canStore, saveReport, sendDialog, padType,
 		hasGamedata: () => gamedata !== null,
 		log: () => $("log").textContent,
 		capture: () => present?.capture(),
