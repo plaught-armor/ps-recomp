@@ -18,6 +18,15 @@ seconds, is given up: the software GS goes on from the shadow. What was drawn si
 the last READBACK is lost with the consumer, so a frame or more can show
 wrong until the game draws it again.
 
+On the play page `?gpu=1` attaches `web/gs-gpu-worker.js`, a Worker the page
+makes (`web/gs-gpu-page.js`) that draws on a canvas over the player's
+(`web/gs-gpu.js`). Without WebGPU, when its shaders take over 30 seconds or
+when the device is lost, the player's own canvas and the software GS are
+back. `gpu=1` is not exact for two kinds of primitive over 2048 pixels: one
+that samples what its own earlier pixels wrote takes what was there before
+it, and one whose frame overlaps its own depth buffer may leave either's
+words. `gpu=exact` draws those one pixel at a time, slowly.
+
 Native builds write streams to files (`.gss`, below) from the software GS,
 for a consumer's tests: `gs_stream write <dir>`, and `write <dir>` of
 `gs_hw`, `gs_pixel`, `gs_scanout`, `gs_tex` and `gs_upload`.

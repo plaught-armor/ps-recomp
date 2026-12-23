@@ -2,11 +2,11 @@
 // with the software GS and with the WebGPU GS, and compares the pictures:
 // PS_SHOT's, word for word, from a headless run each, then a screenshot of
 // each page, by eye. --lose (with --window) loses the GPU half way, and the
-// software GS must take over.
+// software GS must take over; --no-webgpu hides WebGPU from the page.
 //
 //     node tests/gsgpu/play.mjs <page dir> <disc.iso> <out dir>
 //         [--shots 60,120,...] [--seconds n] [--mode sw|gpu]... [--lose]
-//         [--window] [--gpu exact|1] [--specialize off|async]
+//         [--no-webgpu] [--window] [--gpu exact|1] [--specialize off|async]
 //
 // <page dir> is web/build.sh's out dir; on SwiftShader build play.wasm with
 // -define:PS_GSS_PATIENCE=600, or a slow frame counts as a lost GPU. Exits 1 when a picture differs or a
@@ -20,13 +20,14 @@ import path from "node:path";
 
 const [dir, disc, out, ...rest] = process.argv.slice(2);
 if (!out) throw new Error("usage: play.mjs <page dir> <disc.iso> <out dir> [options]");
-let shots = "60,120,180,240,300", seconds = 600, modes = [], lose = false, window_ = false, gpu = "exact", specialize = "off";
+let shots = "60,120,180,240,300", seconds = 600, modes = [], lose = false, none = false, window_ = false, gpu = "exact", specialize = "off";
 for (let i = 0; i < rest.length; i++) {
 	if (rest[i] === "--shots") shots = rest[++i];
 	else if (rest[i] === "--seconds") seconds = +rest[++i];
 	else if (rest[i] === "--mode") modes.push(rest[++i]);
 	else if (rest[i] === "--gpu") gpu = rest[++i];
 	else if (rest[i] === "--specialize") specialize = rest[++i];
+	else if (rest[i] === "--no-webgpu") none = true;
 	else if (rest[i] === "--lose") lose = true;
 	else if (rest[i] === "--window") window_ = true;
 	else throw new Error(`unknown option ${rest[i]}`);
@@ -76,6 +77,7 @@ const browser = await chromium.launch({ args: ["--enable-unsafe-webgpu", "--use-
 let failed = false;
 for (const mode of modes) {
 	const page = await browser.newPage({ viewport: { width: 1000, height: 1000 } });
+	if (none) await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "gpu", { value: undefined }));
 	page.on("pageerror", (e) => console.log(`${mode}: ${e}`));
 	const q = new URLSearchParams({ test: "1", store: "url", input: "0", seconds: String(seconds), disc: `disc/${discName}` });
 	const last = Math.max(...shots.split(",").map(Number));
@@ -90,12 +92,12 @@ for (const mode of modes) {
 	if (window_) {
 		const at = seconds * 500;
 		await page.waitForTimeout(at);
-		await page.locator("#screen").screenshot({ path: path.join(out, `${mode}-half.png`) });
+		await page.screenshot({ path: path.join(out, `${mode}-half.png`), timeout: 300000 });
 		if (lose && mode === "gpu") await page.evaluate(() => window.loseGpu());
 		await page.waitForTimeout(at - 2000);
-		await page.locator("#screen").screenshot({ path: path.join(out, `${mode}-end.png`) });
+		await page.screenshot({ path: path.join(out, `${mode}-end.png`), timeout: 300000 });
 	}
-	for (let said = performance.now(); !results[mode] && performance.now() - t < seconds * 1000 + 60000; ) {
+	for (let said = performance.now(); !results[mode] && performance.now() - t < seconds * 1000 + (window_ ? 600000 : 60000); ) {
 		await page.waitForTimeout(250);
 		if (performance.now() - said < 30000) continue;
 		said = performance.now();
@@ -117,8 +119,8 @@ for (const mode of modes) {
 		console.log(gone ? "gpu: the consumer was lost, and the software GS drew the rest" : "gpu: the software GS did not take over");
 		failed = true;
 	}
-	if (mode === "gpu" && !r.log.includes("gs: WebGPU draws this run")) {
-		console.log("gpu: the WebGPU GS did not draw");
+	if (mode === "gpu" && r.log.includes("gs: WebGPU draws this run") === none) {
+		console.log(`gpu: the WebGPU GS ${none ? "drew" : "did not draw"}`);
 		failed = true;
 	}
 	for (const [name, b] of Object.entries(files[mode] ?? {})) if (/\.ppm$/.test(name)) fs.writeFileSync(path.join(out, `${mode}-${path.basename(name)}`), b);
