@@ -34,8 +34,6 @@ japanese: sync.Once
 Action :: ui.Action
 Command :: ui.Command
 Game :: ui.Game
-Save_Icon :: ui.Save_Icon
-Icon_Light :: ui.Icon_Light
 launcher_select_row :: ui.select_row
 
 // The launcher's own state, and behind it the library's.

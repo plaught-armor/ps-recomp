@@ -10,6 +10,9 @@ import "ps:core"
 import "ps:core/coldsort"
 import ui "ps:launcher"
 
+Save_Icon :: ui.Save_Icon
+Icon_Light :: ui.Icon_Light
+
 // The most saves of one PS2 card looked at.
 @(private = "file")
 PS2_SAVES :: 64
