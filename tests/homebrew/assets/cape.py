@@ -145,7 +145,7 @@ def tufts(r0, c0, r):
         x, z = X0 + (c0 + r.uniform(0, CHUNK)) * CELL, Z0 + (r0 + r.uniform(0, CHUNK)) * CELL
         y = at(x, z)
         c, k = min(NX - 1, int((x - X0) / CELL)), min(NZ - 1, int((z - Z0) / CELL))
-        if rocky(k, c) or abs(x - path(z)) < 2.2 or y < 3 or z > 300:
+        if rocky(k, c) or abs(x - path(z)) < 2.2 or y < 3 or z > 300 or math.hypot(x - path(284) - 2, z - 288) < 6:
             continue
         col = COL[k, c] * 1.05
         s, a = r.uniform(0.5, 1.0), r.uniform(0, math.pi)

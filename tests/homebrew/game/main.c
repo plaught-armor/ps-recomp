@@ -689,12 +689,13 @@ int main(void) {
 		}
 		if (input.pressed & PAD_SELECT) stats ^= 1;
 		static Save mine;
-		if (demo && ((!DEMO_SAVES && input.pressed) || mode_time > DEMO_LENGTH)) { // back to the title, the player's own walk kept
+		if (demo && ((!DEMO_SAVES && input.pressed) || mode_time > DEMO_LENGTH || (mode == DONE && mode_time > 900))) { // back to the title, the player's own walk kept
 			demo = 0, save = mine, mode = TITLE, mode_time = 0, input.pressed = 0;
 			me_place(place.path[1][0], place.path[1][2]);
 			sound_music(1, 0.5f);
 		}
-		if (demo) demo_step();
+		if (demo && mode == PLAY) demo_step();
+		if (mode == DONE && !input.rx) view_yaw += 0.005f, view_pitch += (0.12f - view_pitch) * 0.01f; // once round the lamp
 		if (mode == TITLE && mode_time > DEMO_WAIT) mine = save, start(1), demo = 1;
 		if (mode == TITLE && mode_time > 30) {
 			if (input.pressed & PAD_START) start(!loaded.magic || save.lit);
