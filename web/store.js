@@ -24,6 +24,8 @@
 // "states/<disc>/<0-2>" are the save states a run keeps to continue from
 // (StateSlots).
 
+import { opfsRoot, own } from "./own.js";
+
 const DATA = "data";
 const JOURNALS = "journal";
 const STATES = "states";
@@ -35,7 +37,6 @@ const NOW = ".now";
 // alone until it has caught up.
 const NOW_MAX = 32 << 20;
 
-export const opfsRoot = () => navigator.storage.getDirectory();
 const dirAt = async (name) => (await opfsRoot()).getDirectoryHandle(name, { create: true });
 
 // For a catch: null when the entry is not there, else rethrown.
@@ -150,7 +151,7 @@ export async function recover() {
 	// One at a time: a second one, of the page's list beside a run's start,
 	// would pass over the journal the first has open and load /data too soon.
 	if (navigator.locks === undefined) return recoverNow();
-	return navigator.locks.request("ps-recomp-recover", recoverNow);
+	return navigator.locks.request(own("ps-recomp-recover"), recoverNow);
 }
 
 // A page just left holds its journal's handle a moment longer; a run in

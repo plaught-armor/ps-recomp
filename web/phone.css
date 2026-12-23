@@ -158,3 +158,10 @@ body.phone > main { display: none; }
 #phone .ph-opt select { min-height: 44px; font-weight: 400; max-width: 60%; }
 #phone #log { font-size: 0.75rem; border-color: var(--line); -webkit-user-select: text; user-select: text; }
 .phone #send-dialog { background: var(--deep); color: var(--bone); border: 1px solid var(--line); border-radius: 1rem; }
+
+/* A test version's own (try.js). */
+#try-free button b, #try-free button span { display: block; }
+.phone #try, .phone #try-free { display: grid; gap: 0.75rem; }
+.phone #try-graphics label { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 48px; }
+.phone #try-graphics input { width: 1.5rem; height: 1.5rem; flex: none; }
+#try-graphics label[hidden] { display: none; }

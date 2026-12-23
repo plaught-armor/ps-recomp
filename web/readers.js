@@ -3,6 +3,7 @@
 // so the image is never read whole; a test page's URL is read by HTTP
 // Range requests; a stored disc (below) through OPFS sync access handles.
 
+import { opfsRoot } from "./own.js";
 import { dataFiles, Journal, notFound, recover } from "./store.js";
 
 export const fileReader = (f) => {
@@ -39,7 +40,7 @@ const STORE_SPARE = 256 << 20;
 const mib = (n) => `${Math.ceil(n / 2 ** 20)} MiB`;
 
 async function discsDir() {
-	return (await navigator.storage.getDirectory()).getDirectoryHandle(DISCS, { create: true });
+	return (await opfsRoot()).getDirectoryHandle(DISCS, { create: true });
 }
 
 // The names of the stored discs. A broken copy is skipped, not removed: it

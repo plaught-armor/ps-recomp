@@ -12,11 +12,13 @@
 //              game". The ones picked go to the run as PS_PORT_SET, one
 //              `key=value` a line (play/port.odin port_settings), and are
 //              kept in localStorage by the port's name.
+import { own } from "./own.js";
+
 export { PORT };
 
 const $ = (id) => document.getElementById(id);
 const REFUSED = 3; // play/port.odin PORT_REFUSED
-const KEY = PORT && `ps-port-options ${PORT.name}`;
+const KEY = PORT && own(`ps-port-options ${PORT.name}`);
 
 function saved() {
 	try {

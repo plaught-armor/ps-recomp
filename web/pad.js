@@ -21,6 +21,8 @@
 // The face buttons carry plain letters: T, C, X and S.
 
 // Buttons of the standard mapping (play.js SDL_BUTTON_OF_STANDARD).
+import { own } from "./own.js";
+
 export const B = {
 	SOUTH: 0, EAST: 1, WEST: 2, NORTH: 3, L1: 4, R1: 5, L2: 6, R2: 7,
 	SELECT: 8, START: 9, L3: 10, R3: 11, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15,
@@ -197,7 +199,7 @@ export function stickTilt(vx, vy, reach, dead) {
 	return [(vx / reach / d) * m, (vy / reach / d) * m];
 }
 
-const KEY = "ps-recomp-pad";
+const KEY = own("ps-recomp-pad");
 
 export function loadSettings() {
 	const s = structuredClone(DEFAULTS);

@@ -22,6 +22,7 @@
 //   - it drops the WebGL context of a hidden page: the picture is set up
 //     again.
 import { CONTROL, EV } from "./layout.js";
+import { own } from "./own.js";
 import { TouchPad } from "./pad.js";
 import { forget, storedNames, storeRoom } from "./readers.js";
 
@@ -56,9 +57,9 @@ function keep(key, value) {
 		// No storage: kept as long as the page.
 	}
 }
-const DISCS = "ps-recomp-discs"; // name -> {size, played: ms}
-const SETTINGS = "ps-recomp-phone";
-const THUMBS = "disc-pictures"; // Cache Storage; web/sw.js removes only ps-recomp-*
+const DISCS = own("ps-recomp-discs"); // name -> {size, played: ms}
+const SETTINGS = own("ps-recomp-phone");
+const THUMBS = own("disc-pictures"); // Cache Storage; web/sw.js removes only its builds'
 
 // ---- plain words ----
 
@@ -451,6 +452,30 @@ export class Phone {
 		$("play").textContent = state ? "Start over" : "Play";
 		$("pick").hidden = true;
 		$("chosen").scrollIntoView({ block: "center" });
+	}
+
+	// A test version's free game (web/try.js). It is fetched the first time
+	// and stored as a picked disc is; then it is one of the stored.
+	async playFree({ name, files: parts }, get) {
+		if (!this.host) return; // not isolated yet, or refused
+		const disc = this.host.image(parts).name;
+		this.tapped();
+		if (this.stores && (await storedNames().catch(() => [])).includes(disc)) return this.playDisc(disc, this.stateOf(disc));
+		const cut = new AbortController();
+		const say = (at, total) => this.working({
+			title: name, step: "Fetching the free game", part: total ? at / total : 0, text: total ? `${gigs(at)} of ${gigs(total)}` : "",
+			note: "Keep this page open.", stop: () => cut.abort(), stopText: "Cancel",
+		});
+		say(0, 0);
+		try {
+			this.files = await get(say, cut.signal);
+		} catch (e) {
+			this.home();
+			this.wake(false);
+			if (!cut.signal.aborted) this.problem("The game was not fetched", "Check the connection, then try again.");
+			return;
+		}
+		this.playPicked(null);
 	}
 
 	unpick() {

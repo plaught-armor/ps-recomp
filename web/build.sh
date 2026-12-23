@@ -48,9 +48,20 @@
 #
 # WEB_OPT is the optimization level (speed), and WEB_FLAGS more odin flags,
 # for a quicker or a test build.
+#
+# WEB_TRY=<name> (lower-case letters, digits and dashes) makes a test
+# version, to be served from a folder of its own beside the normal player,
+# as in /ps-recomp/try/ (docs/browser.md, "A test version"). It keeps its
+# discs, saves, settings and caches under that name, installs as an app of
+# its own, and says on the page that it is a test version. Two test versions
+# on one site need two names. WEB_FREE=<dir> then offers free games:
+# <dir>/free.json is a list of {name, note, files: [names]}, and the files
+# are beside it. sw.js does not cache them; a game is stored once played.
 set -eu
 out=${1:?usage: web/build.sh <out dir> [<port web dir>]}
 port=${2:-}
+try=${WEB_TRY:-}
+case $try in *[!a-z0-9-]*) echo "build.sh: WEB_TRY=$try: lower-case letters, digits and dashes only" >&2; exit 1 ;; esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$out"
 commit=$(git -C "$root" rev-parse HEAD)
@@ -90,7 +101,7 @@ for p in $programs; do
 done
 files="index.html page.css page.js worker.js readers.js wasi.js
 	play.html play.js play-worker.js store-worker.js store.js state.js band.js band-worker.js learn.js native.js sdl.js net.js keys.js layout.js present.js audio.js
-	phone.js phone.css pad.js disc-worker.js manifest.webmanifest icon-180.png icon-192.png icon-512.png icon-maskable.png
+	own.js try.js phone.js phone.css pad.js disc-worker.js manifest.webmanifest icon-180.png icon-192.png icon-512.png icon-maskable.png
 	gs-gpu.js gs-gpu-page.js gs-gpu-worker.js gs-gpu-bench.js gs-gpu-core.wgsl gs-gpu-pixel.wgsl gs-gpu-raster.wgsl
 	gs-gpu-serial.wgsl gs-gpu-mem.wgsl gs-gpu-probe.wgsl gs-gpu-show.wgsl"
 for f in $files; do
@@ -102,6 +113,36 @@ done
 	cat "$root/web/port.js"
 } > "$out/port.js"
 files="$files port.js"
+# own.js gets TRY, the test version's name and free games or null, and sw.js
+# OWN, the name.
+try_json=null
+if [ -n "$try" ]; then
+	free='[]'
+	if [ -n "${WEB_FREE:-}" ]; then
+		mkdir -p "$out/free"
+		free=$(python3 - "$WEB_FREE" "$out/free" <<'P'
+import json, os, shutil, sys
+src, out = sys.argv[1:]
+games = json.load(open(os.path.join(src, "free.json")))
+for g in games:
+    g["files"] = [{"name": n, "size": os.path.getsize(shutil.copy(os.path.join(src, n), out))} for n in g["files"]]
+print(json.dumps(games))
+P
+)
+	fi
+	try_json="{ name: \"$try\", free: $free }"
+	name="ps-recomp test"
+	[ -z "$port" ] || name="$(sed -n 's/^[[:space:]{]*"name": *"\([^"]*\)".*/\1/p' "$port/port.json" | head -n 1) test"
+	# The id is what a browser tells installed apps apart by, and it is
+	# resolved against the site alone, not the folder.
+	sed -e "s/^\(\t\"id\": \).*/\1\"ps-recomp-$try\",/" -e "s/^\(\t\"\(short_\)\{0,1\}name\": \).*/\1\"$name\",/" \
+		"$root/web/manifest.webmanifest" > "$out/manifest.webmanifest"
+	sed "s/\(app[a-z-]*-title\" content=\"\)[^\"]*/\1$name/" "$root/web/play.html" > "$out/play.html"
+fi
+{
+	printf 'const TRY = %s;\n' "$try_json"
+	cat "$root/web/own.js"
+} > "$out/own.js"
 if [ -n "$port" ]; then
 	cp "$out/play.html" "$out/index.html"
 	rm "$out/page.js" "$out/worker.js" # the converter page's
@@ -114,7 +155,7 @@ printf '%s\n' "$commit" > "$out/commit.txt"
 # gets COMMIT and SHELL (every file above, the two .wasm and commit.txt)
 # written at its top, so each build's sw.js differs and is installed anew.
 {
-	printf 'const COMMIT = "%s";\nconst SHELL = [' "$commit"
+	printf 'const COMMIT = "%s";\nconst OWN = "%s";\nconst SHELL = [' "$commit" "$try"
 	for f in $files $wasms commit.txt; do printf '"%s", ' "$f"; done
 	printf '];\n'
 	cat "$root/web/sw.js"

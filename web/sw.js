@@ -28,10 +28,11 @@
 // and paths outside SHELL (test discs, the test server's POSTs and
 // signal queue), go to the network as they always did.
 //
-// A port's build (its COMMIT has a `+`, web/build.sh) may be served beside
-// the player's or another port's, on one origin, whose caches all scopes
-// share: its cache is named for its scope, and only its own are deleted.
-const PREFIX = COMMIT.includes("+") ? `ps-port-${new URL("./", self.location).pathname} ` : "ps-recomp-";
+// A port's build (its COMMIT has a `+`, web/build.sh) and a test version
+// (OWN, its name, else "") may be served beside the player's or another
+// port's, on one origin, whose caches all scopes share: its cache is named
+// for its scope, and only its own are deleted.
+const PREFIX = OWN || COMMIT.includes("+") ? `ps-port-${new URL("./", self.location).pathname} ` : "ps-recomp-";
 const CACHE = PREFIX + COMMIT;
 const CACHING = !COMMIT.includes("-dirty");
 const SCOPE = new URL("./", self.location).pathname;

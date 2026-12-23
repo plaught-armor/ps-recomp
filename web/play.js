@@ -71,6 +71,8 @@ import { gsGpuStart } from "./gs-gpu-page.js";
 import { isPhone, Phone } from "./phone.js";
 import { Present } from "./present.js";
 import { forget, storedNames } from "./readers.js";
+import { own } from "./own.js";
+import { tryCommit, tryGpu, tryShow } from "./try.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -104,11 +106,16 @@ function scrollLog() {
 // SharedArrayBuffer.
 async function isolate() {
 	if (crossOriginIsolated) {
+		// Another build's worker, of a folder above this one, isolates this
+		// page too, but keeps none of it for offline: this folder's own takes
+		// the page over (sw.js claims it).
+		const by = navigator.serviceWorker?.controller;
+		if (by && by.scriptURL !== new URL("sw.js", location.href).href) navigator.serviceWorker.register("sw.js").catch((e) => errors.push(`service worker: ${e.message}`));
 		if (typeof SharedArrayBuffer === "function") return true;
 		// A reload cannot help: the browser withholds it even when isolated.
 		return refuse("The page is cross-origin isolated, but this browser does not provide SharedArrayBuffer");
 	}
-	const KEY = "ps-recomp-sw-reload";
+	const KEY = own("ps-recomp-sw-reload");
 	if (navigator.serviceWorker && !sessionStorage.getItem(KEY)) {
 		try {
 			await navigator.serviceWorker.register("sw.js");
@@ -397,6 +404,31 @@ async function showStored() {
 	showStates();
 }
 
+// No other disc starts while one runs or is converted.
+function lockStored() {
+	for (const b of document.querySelectorAll("#stored button, #try-free button")) b.disabled = true;
+}
+
+// A test version's free game (web/try.js): its files are fetched, unless
+// the disc is stored, and played as a pick, but converted first.
+async function playFree({ name, files: parts }, get) {
+	if (!shared) return; // not isolated yet, or refused
+	const disc = image(parts).name;
+	askPersist();
+	lockStored();
+	try {
+		if (stored.includes(disc)) return playStored(disc);
+		$("picked").textContent = `Fetching ${name}`;
+		const list = await get((at, total) => ($("picked").textContent = `Fetching ${name}: ${Math.floor((at / total) * 100)}%`));
+		pick(list);
+		if (canStore) playStored(disc, null, list);
+		else playPicked();
+	} catch (e) {
+		$("picked").textContent = `${name} could not be fetched (${e.message}).`;
+		for (const b of document.querySelectorAll("#stored button, #try-free button")) b.disabled = worker !== null;
+	}
+}
+
 // The build's commit (commit.txt), null for a dev build (-dirty) or none:
 // play keys stored native code by it and stores none for a dev build.
 let commit = null;
@@ -452,7 +484,7 @@ function playStored(name, resume = null, files = null) {
 	const play = () => start({ wasm: "play.wasm", args: [`/disc/${name}`], ...from, disc: name, keepState: true, resume });
 	if (commit === null) return play();
 	$("start").disabled = true;
-	for (const b of $("stored").querySelectorAll("button")) b.disabled = true;
+	lockStored();
 	const box = $("convert");
 	const skip = $("skip");
 	const t0 = performance.now();
@@ -698,7 +730,8 @@ let worker = null;
 let present = null;
 // ?gpu=1: the WebGPU GS draws PS2 games where the browser has it; gpu=exact:
 // also where that takes a slow serial pass (web/gs-gpu.js, feedback).
-const gpuWanted = params.get("gpu");
+// a test version's own switch says when the address does not.
+const gpuWanted = (resume) => params.get("gpu") ?? (test ? null : tryGpu(resume));
 let gpu = null; // web/gs-gpu-page.js's, for the run
 let done = null;
 let startedAt = 0; // performance.now() at start()
@@ -1030,7 +1063,8 @@ function start(msg) {
 	$("start").disabled = true;
 	$("log").textContent = "";
 	const canvas = $("screen");
-	if (gpuWanted === "1" || gpuWanted === "exact") gpu = gsGpuStart({ screen: canvas, opts: { feedback: gpuWanted === "1" ? "fast" : "exact", ...(test && JSON.parse(params.get("gpuopts") ?? "{}")) }, waitMs: test ? Number(params.get("gpuwait") ?? 30000) : undefined, log });
+	const wanted = gpuWanted(msg.resume);
+	if (wanted === "1" || wanted === "exact") gpu = gsGpuStart({ screen: canvas, opts: { feedback: wanted === "1" ? "fast" : "exact", ...(test && JSON.parse(params.get("gpuopts") ?? "{}")) }, waitMs: test ? Number(params.get("gpuwait") ?? 30000) : undefined, log });
 	present = new Present(canvas, shared.present);
 	canvas.focus();
 	phone?.started(canvas, gpu?.picture);
@@ -1044,7 +1078,7 @@ function start(msg) {
 	say.port1.onmessage = onMessage;
 	worker.postMessage({ ...msg, ...shared, memoryMax, stateMs: KEEP_MS, page: say.port2, gpu: gpu?.port }, [say.port2, ...(gpu ? [gpu.port] : [])]);
 	showStates();
-	for (const b of $("stored").querySelectorAll("button")) b.disabled = true;
+	lockStored();
 }
 
 // The gate's view of the run.
@@ -1260,8 +1294,10 @@ async function sendGamedata() {
 
 async function main() {
 	portShow(phone !== null);
+	tryShow(phone !== null, (game, get) => (phone ? phone.playFree(game, get) : playFree(game, get)));
 	fetch("commit.txt").then((r) => (r.ok ? r.text() : "?")).then((t) => {
 		$("sha").textContent = t.trim();
+		tryCommit(t.trim());
 		// A port's build adds its own version, `+<hash>` (web/build.sh).
 		commit = /^([0-9a-f]{40})(?:\+[0-9a-f]+)?$/.exec(t.trim())?.[1] ?? null;
 	});
