@@ -304,6 +304,47 @@ try {
 	if (await page.locator("#ph-home").isVisible()) await page.tap("#ph-go");
 	await playing(page);
 	check(true, "and a stored game plays");
+
+	// The library by keyboard, then by a controller.
+	const at = (p) => p.evaluate(() => document.querySelector(".ph-item.on")?.dataset.key ?? "disc");
+	const front = (p) => p.evaluate(() => ["opts", "saves", "remove"].find((id) => !document.getElementById(`ph-${id}`).hidden) ?? "");
+	const caps = (p) => p.evaluate(() => [...document.querySelectorAll("#ph-foot kbd")].map((e) => e.textContent || e.querySelector("svg").getAttribute("class")).join(" "));
+	const lib = await context.newPage();
+	await lib.addInitScript(() => {
+		window.pads = [];
+		navigator.getGamepads = () => window.pads;
+	});
+	await lib.goto(`${root}try/`);
+	await ready(lib);
+	const first = await at(lib);
+	check((await caps(lib)) === "cro tri squ", "the foot has a touch screen's shapes", await caps(lib));
+	await lib.keyboard.press("ArrowRight");
+	const next = await at(lib);
+	check(next !== first && (await caps(lib)) === "Enter S A", "an arrow key moves on, and the foot has the keys", [first, next, await caps(lib)]);
+	await lib.keyboard.press("s");
+	const opened = [await front(lib)];
+	await lib.keyboard.press("Escape");
+	opened.push(await front(lib));
+	await lib.keyboard.press("a");
+	opened.push(await front(lib));
+	await lib.keyboard.press("Escape");
+	check(opened.join() === "opts,,saves", "S, A and Escape open and close the panels", opened);
+	const press = async (id, b) => {
+		for (const down of [true, false]) {
+			await lib.evaluate(([id, b, down]) => (window.pads = [{ id, index: 0, connected: true, mapping: "standard", axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: down && i === b, touched: down && i === b, value: down && i === b ? 1 : 0 })) }]), [id, b, down]);
+			await lib.waitForTimeout(120);
+		}
+	};
+	const XBOX = "Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)", SONY = "DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)";
+	await press(XBOX, 14);
+	check((await at(lib)) === first && (await caps(lib)) === "A Y X", "an Xbox pad's d-pad moves back, and the foot has its letters", [await at(lib), await caps(lib)]);
+	await press(SONY, 3);
+	check((await front(lib)) === "opts" && (await caps(lib)) === "cro tri squ", "a PlayStation pad's Triangle is Options, with its shapes", [await front(lib), await caps(lib)]);
+	await press(SONY, 1);
+	check((await front(lib)) === "", "and its Circle is Back");
+	await press(SONY, 0);
+	await playing(lib);
+	check(true, "and its Cross plays");
 	const off = await context.newPage();
 	await off.goto(`${root}play.html?phone=0`);
 	check(await off.waitForFunction(() => window.crossOriginIsolated && document.getElementById("sha").textContent.length > 6).then(() => true, () => false), "the normal player starts with no network too");
