@@ -1,0 +1,110 @@
+# Handoff: the phone and browser work of 23 December 2026
+
+For whoever works on ps-recomp next, a person or a Claude session on another
+machine. It says what was made, why, what has been checked and what has not.
+All of it starts from main at 25954f9. **Nothing here is in main.** The owner
+playtests before anything lands.
+
+Last updated 23 December 2026, 16:25 UTC. It is updated, and the branches are
+pushed, each time a part finishes. Branches marked "in progress" move on; `git log
+origin/main..origin/<branch>` is the truth, and commit messages hold the
+detail. `handoff/` has the notes of single parts as their authors left them;
+"(cloud session)" there is a path that existed only on that machine.
+
+**Start here on another machine:**
+
+```sh
+git fetch origin
+git show origin/claude/handoff:HANDOFF.md
+```
+
+While the cloud session is still working, do not commit to these branches:
+start your own from them. If you change something here, say so in your commit
+message, so the next one to read it knows why.
+
+## Decisions, and the reasons
+
+| Decision | Why |
+|---|---|
+| Goal: run every PS1 and PS2 game, on a phone too | The owner's goal. The faults list comes before any one game |
+| Android gets an app, and it comes first | The app was already begun in `android/`. It may run native code and ask the phone to keep its clock up; a page cannot |
+| iPhone gets the browser player only, no iOS app | The owner's choice. App Store apps may not run code made at run time, and GPL-3.0 sits badly with the store's terms |
+| PS2 drawing in the browser moves to WebGPU compute | Exact GS blending needs reads of the frame being drawn. A compute rasteriser gives that without fragment interlock, which phones often lack. Same shape as the owner's own WEBGPU-GS design |
+| A recorded stream between the engine and that renderer | The renderer can be tested word for word against the software GS on saved scenes, with no game |
+| Saves are journalled by the game's own Worker | Main lost a save made just before the tab was killed (0 of 10 loaded). The page's thread was too late under load (7 of 10). Written by the Worker before the game goes on: 10 of 10 |
+| Free PS2 and PS1 programs in `tests/homebrew` | Tests that anyone can run, with no commercial disc in the repository or in CI |
+| Cards 206 and 216 are not merged | They wait for the owner's playtest. Leave room for them |
+
+## Branches
+
+| Branch | What | State |
+|---|---|---|
+| `claude/phone-join` | The web player with saves, touch, the GS stream, the free discs and faster VU maths together | In progress: merged, final checks still running |
+| `claude/android-app` | The Android app: speed helps, a phone check, a bundled free game | Builds. **Never run on a phone** |
+| `claude/phone-gsgpu` | The WebGPU GS | In progress. `?gpu=1` on the play page. Not run on a real GPU |
+| `claude/phone-ps1exact` | PS1: BIOS calls, plain interpreter, GPU, timers, CD, MDEC, pads | In progress, near its end |
+| `claude/phone-ps2exact` | PS2: PAL timing, EFU, FPU, VIF, IOP and kernel calls | In progress |
+| `claude/phone-portweb` | A port (its hooks, patch and options) as a web page | Done |
+| bof4-recomp `claude/browser` | Breath of Fire IV as such a page | Done, but the real game was **not seen running**: no disc there |
+| `claude/phone-speedpage` | A page that measures what a phone can do | Version 1 done; the last commit is unfinished |
+
+Parts already inside `claude/phone-join`: the owner's card217 commit f68640f,
+then `phone-saves`, `phone-touch`, `phone-gsstream`, `phone-homebrew`,
+`phone-vumath`. They are not pushed separately.
+
+## Merging, in this order
+
+1. Finish `phone-join`.
+2. `phone-portweb`. `web/play.js` conflicts with the saves work; a tried
+   resolution, from before the touch merge, is
+   `handoff/play.js-merged-with-saves.js.txt`. Turn save states off for ports:
+   a state does not hold a port's own variables.
+3. `phone-ps1exact`. `psx/bios/bios.odin` conflicts with portweb: keep both,
+   ending `switch_to(i, true)`.
+4. `phone-ps2exact`, then `phone-gsgpu`.
+5. `android-app`. Its 6ba5c00 and a829d02 are copies of homebrew's 9fa0dcb and
+   4bd2239.
+6. Move bof4-recomp's `ps-recomp` submodule to the merged engine.
+
+## What was measured
+
+- One Android phone in Chrome, with the speed page: code 8.7 ms and drawing
+  4.2 ms a frame at best. Paced at 60 Hz for 31 s both got about twice to four
+  times slower (18.1 and 17.3 ms) and 1.2% of frames were on time. The likely
+  reason is the phone lowering its clock when work comes in bursts. That is a
+  guess; the app's performance hints are there to test it.
+- 49 PS1 and PS2 discs on 25954f9, 3,600 frames each: all start, none crash.
+  14 ended on a picture that no longer changed: waiting for Start, or stuck,
+  not known which.
+- Saves: 120 kills at random moments, nothing lost (Chromium).
+- VU and EE loops as wasm: mostly 1.5 to 2.5 times faster in Node and JSC, one
+  slower in Chromium in a single noisy run. No whole game measured.
+- ps2autotests: 66 of 78 programs, from 39.
+
+The machine was overloaded throughout, so treat its times as rough.
+
+## Not tested by anyone yet
+
+- Any of this on a real phone, except the speed page.
+- Any commercial game on these branches.
+- Safari on an iPhone. WebKitGTK on Linux ran the page; it has no OPFS sync
+  handles, so saves and Continue were not seen in that engine.
+- `phone-join` as a whole, until its checks are done.
+
+## Known and not fixed
+
+- `tests/ps2_iop`, "mc2 flush: the write fails": fails as root on main too.
+- A save state from one build does not load in the next.
+- PS2 states taken while playing stall the game 35 to 350 ms (loaded machine).
+- The Android app does not resume a game Android closed.
+- The APK was built with stand-ins for Google's NDK and SDK
+  (`android/toolchain.sh`). Build it with the real ones before giving it out.
+- Converted functions called the way `Native.warm` in `web/native.js` calls
+  them crashed Chromium 159 once in a small program. Not looked into further.
+
+## Next
+
+1. The owner's result from the Android phone check, then tune the app by it.
+2. The rest of the merges above, one web build, the full `tests/run.py`.
+3. The WebGPU GS on a real GPU, first with a free disc, then with games.
+4. Breath of Fire IV with the disc: `handoff/bof4-browser-test.md`.
