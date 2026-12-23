@@ -127,7 +127,6 @@ gl() { # the functions a Khronos core header declares
 	grep -E 'GL_API' "$1" | grep -oE '\bgl[A-Z][A-Za-z0-9]*' | sort -u
 }
 plain log __android_log_assert __android_log_print __android_log_vprint __android_log_write
-plain GLESv1_CM $(gl "$H/GLES/gl.h")
 plain GLESv2 $(gl "$H/GLES2/gl2.h")
 
 # compiler-rt's builtins: the generic C files and arm64's atomics. Not its

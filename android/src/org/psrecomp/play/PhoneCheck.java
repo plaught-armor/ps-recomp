@@ -1,0 +1,162 @@
+package org.psrecomp.play;
+
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.AlertDialog;
+import android.app.ApplicationExitInfo;
+import android.app.GameManager;
+import android.content.Intent;
+import android.graphics.Typeface;
+import android.os.Build;
+import android.util.Log;
+import android.view.Display;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.List;
+
+/**
+ * Java's part of "Check this phone" (play/check_android.odin): what only the
+ * platform can say, written to files/check before the game's code starts, and
+ * the result shown, to share as plain text. Nothing is sent by the app: the
+ * share sheet hands the text to what the player picks.
+ */
+final class PhoneCheck {
+    private static final String TAG = "ps-recomp";
+    // How many of the app's last ends the result names.
+    private static final int EXITS = 5;
+
+    private PhoneCheck() {}
+
+    // Write device.tsv, NAME<TAB>value rows, and exits.tsv, one line.
+    static void facts(Activity a) {
+        File dir = new File(a.getFilesDir(), "check");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            Log.e(TAG, "cannot make " + dir);
+            return;
+        }
+        StringBuilder b = new StringBuilder();
+        String app = "?";
+        try {
+            app = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            Log.e(TAG, "no package of our own", e);
+        }
+        b.append("app\t").append(app).append('\n');
+        b.append("model\t").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n');
+        b.append("chip\t").append(Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE).append('\n');
+        b.append("android\t").append(Build.VERSION.RELEASE).append(" (").append(Build.VERSION.SDK_INT).append(")\n");
+        Display.Mode mode = a.getWindowManager().getDefaultDisplay().getMode();
+        b.append("screen\t").append(mode.getPhysicalWidth()).append(" x ").append(mode.getPhysicalHeight())
+                .append(" at ").append(Math.round(mode.getRefreshRate())).append(" Hz\n");
+        b.append("gamemode\t").append(gameMode(a)).append('\n');
+        write(new File(dir, "device.tsv"), b.toString());
+        write(new File(dir, "exits.tsv"), exits(a));
+    }
+
+    private static String gameMode(Activity a) {
+        if (Build.VERSION.SDK_INT < 31) {
+            return "none";
+        }
+        switch (a.getSystemService(GameManager.class).getGameMode()) {
+            case GameManager.GAME_MODE_STANDARD:
+                return "standard";
+            case GameManager.GAME_MODE_PERFORMANCE:
+                return "performance";
+            case GameManager.GAME_MODE_BATTERY:
+                return "battery";
+            default:
+                return "none";
+        }
+    }
+
+    // The app's last ends that were not its own doing, newest first: why,
+    // and how long ago. The system's description is left out: it can name
+    // what else ran.
+    private static String exits(Activity a) {
+        if (Build.VERSION.SDK_INT < 30) {
+            return "";
+        }
+        ActivityManager am = a.getSystemService(ActivityManager.class);
+        List<ApplicationExitInfo> infos = am.getHistoricalProcessExitReasons(null, 0, 20);
+        StringBuilder b = new StringBuilder();
+        int n = 0;
+        for (ApplicationExitInfo i : infos) {
+            String why;
+            switch (i.getReason()) {
+                case ApplicationExitInfo.REASON_CRASH:
+                    why = "crash in Java";
+                    break;
+                case ApplicationExitInfo.REASON_CRASH_NATIVE:
+                    why = "crash, signal " + i.getStatus();
+                    break;
+                case ApplicationExitInfo.REASON_ANR:
+                    why = "did not answer";
+                    break;
+                case ApplicationExitInfo.REASON_LOW_MEMORY:
+                    why = "phone out of memory at " + i.getRss() / 1024 + " MB";
+                    break;
+                case ApplicationExitInfo.REASON_SIGNALED:
+                    why = "ended by signal " + i.getStatus();
+                    break;
+                case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE:
+                    why = "too much use";
+                    break;
+                case ApplicationExitInfo.REASON_INITIALIZATION_FAILURE:
+                    why = "did not start";
+                    break;
+                default:
+                    continue;
+            }
+            if (n++ == EXITS) {
+                break;
+            }
+            long min = Math.max(0, System.currentTimeMillis() - i.getTimestamp()) / 60000;
+            b.append(b.length() > 0 ? "; " : "").append(why).append(' ').append(min).append(" min ago");
+        }
+        return b.toString();
+    }
+
+    private static void write(File f, String text) {
+        try (OutputStream out = new FileOutputStream(f)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            Log.e(TAG, "cannot write " + f, e);
+        }
+    }
+
+    // Show result.txt, with a button that shares it.
+    static void show(final Activity a) {
+        final String text;
+        try {
+            text = new String(Files.readAllBytes(new File(a.getFilesDir(), "check/result.txt").toPath()),
+                    StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            Log.e(TAG, "no result to show", e);
+            return;
+        }
+        TextView view = new TextView(a);
+        view.setText(text);
+        view.setTypeface(Typeface.MONOSPACE);
+        view.setTextSize(12);
+        view.setTextIsSelectable(true);
+        int pad = Math.round(16 * a.getResources().getDisplayMetrics().density);
+        view.setPadding(pad, pad, pad, pad);
+        ScrollView scroll = new ScrollView(a);
+        scroll.addView(view);
+        new AlertDialog.Builder(a)
+                .setTitle("This phone")
+                .setView(scroll)
+                .setPositiveButton("Share result", (d, w) -> a.startActivity(Intent.createChooser(
+                        new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text),
+                        "Share result")))
+                .setNegativeButton("Close", null)
+                .show();
+    }
+}

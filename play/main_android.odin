@@ -12,6 +12,7 @@ import "core:os"
 import "core:sync"
 import "core:sys/android"
 import "core:thread"
+import "core:time"
 import "ps:core"
 import sdl "vendor:sdl2"
 
@@ -37,6 +38,7 @@ ANDROID_RELAUNCH :: 0x8002
 @(export)
 SDL_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {
 	context = runtime.default_context()
+	core.perf_launched = time.tick_now()
 	// An app's stdout and stderr are /dev/null; a child's inherit these.
 	// A failure has nowhere to be printed.
 	_ = android.redirect_stdio_to_logcat("ps-recomp")
@@ -76,7 +78,8 @@ SDL_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {
 	// dialog comes from there too.
 	core.exit_hook = game_failed
 	core.back_relaunch_hook = relaunch
-	status := run(args)
+	status := 0
+	if len(args) > 1 || !check_resume() {status = run(args)}
 	if status == 0 && android_disc != "" {
 		status = run({args[0], android_disc})
 	}
@@ -93,6 +96,12 @@ SDL_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {
 // shows the box on its UI thread.
 @(private = "file")
 game_failed :: proc(reason: string) {
+	if check_playing {
+		// The check goes on with its next scene.
+		check_failed(reason if reason != "" else stderr_tail())
+		relaunch()
+		return
+	}
 	text := fmt.ctprintf("The game stopped with an error:\n\n%s", reason if reason != "" else stderr_tail())
 	t := thread.create_and_start_with_poly_data(text, game_failed_box)
 	if t == nil {

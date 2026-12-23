@@ -622,6 +622,8 @@ band_flush :: proc() {
 // A worker: runs every published job, drawing its band's rows.
 @(private)
 band_run :: proc(w: ^Band_Worker) {
+	core.perf_thread()
+	defer core.perf_thread_end()
 	for {
 		p := intrinsics.atomic_load(&band.pub)
 		if w.done == p {

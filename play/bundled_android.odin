@@ -41,20 +41,10 @@ bundled_discs :: proc() {
 		if name == "" || strings.contains_any(name, "/\\\t") {
 			continue
 		}
-		image, read := asset_read(fmt.tprintf("discs/%s", name))
-		if !read {
-			continue
-		}
 		path, _ := filepath.join({dir, name})
-		if have, err := os.read_entire_file(path, context.allocator); err == nil && mem.compare(have, image) == 0 {
-			continue
+		if _, fresh := asset_copy(fmt.tprintf("discs/%s", name), path); fresh {
+			append(&add, path)
 		}
-		if err := core.write_file_atomic(path, image); err != nil {
-			fmt.eprintln("android: cannot write", path, err)
-			continue
-		}
-		fmt.eprintfln("android: free game %s, %d bytes", name, len(image))
-		append(&add, path)
 	}
 	// After every file is there: a sheet names its .bin.
 	for path in add {
@@ -65,6 +55,22 @@ bundled_discs :: proc() {
 			fmt.eprintln("android: the library did not take", path)
 		}
 	}
+}
+
+// The asset name as the file at path, written only when it differs: whether
+// the file is there now, and whether this call wrote it.
+asset_copy :: proc(name, path: string) -> (ok, fresh: bool) #optional_ok {
+	context.allocator = context.temp_allocator
+	image := asset_read(name) or_return
+	if have, err := os.read_entire_file(path, context.allocator); err == nil && mem.compare(have, image) == 0 {
+		return true, false
+	}
+	if err := core.write_file_atomic(path, image); err != nil {
+		fmt.eprintln("android: cannot write", path, err)
+		return
+	}
+	fmt.eprintfln("android: %s, %d bytes", name, len(image))
+	return true, true
 }
 
 // An asset whole, in context.allocator. SDL reads a relative path from the

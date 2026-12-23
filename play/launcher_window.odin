@@ -155,6 +155,14 @@ launcher :: proc(exe: string) -> int {
 					fmt.eprintln("android: cannot ask for the picker:", sdl.GetError())
 				}
 			}
+		case .Check:
+			// The first scene plays as a game picked here does.
+			when ODIN_PLATFORM_SUBTARGET == .Android {
+				if check_begin() {
+					return 0
+				}
+				launcher_toast(&l, "This app has no scenes to check with.")
+			}
 		case .Export:
 			if home, err := os.user_home_dir(context.temp_allocator); err != nil {
 				fmt.eprintln("play: no home directory to export to:", err)
@@ -357,6 +365,9 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		}
 		r := launcher_row_at(l, mx, my) if l.screen == .Settings else launcher_block_at(l, mx, my)
 		if r < 0 {
+			if launcher_check_at(l, mx, my) {
+				return .Check
+			}
 			return .Add if launcher_add_at(l, mx, my) else .None
 		}
 		again := r == (l.row if l.screen == .Settings else l.game)

@@ -22,6 +22,7 @@ Setting :: enum {
 	Irx, // PS2: 0 to HLE the IOP modules instead of running them
 	Native, // 0 runs the game interpreted
 	Covers, // launcher: 0 stops downloading cover art
+	Perf, // Android: what the app asks of the phone (perf_android.odin)
 }
 
 SETTING_NAMES :: [Setting]string {
@@ -31,6 +32,7 @@ SETTING_NAMES :: [Setting]string {
 	.Irx    = "IRX",
 	.Native = "NATIVE",
 	.Covers = "COVERS",
+	.Perf   = "PERF",
 }
 
 // The longest value a row keeps, in bytes; a longer row is skipped.

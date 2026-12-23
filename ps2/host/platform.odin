@@ -39,8 +39,15 @@ vblog_hash: bool
 hw: bool // the Vulkan GS draws and presents
 @(private)
 last: time.Tick
+@(private = "file")
+work_mark: time.Tick // the end of the last vblank's wait, for core.perf_frame
 @(private)
 audio_tick: time.Tick
+// When the sections' clock started, for a recorded run (quit).
+@(private = "file")
+prof_t0: time.Tick
+@(private = "file")
+prof_c0: u64
 @(private)
 audio_speed := core.Audio_Speed{value = 1}
 @(private)
@@ -152,7 +159,7 @@ platform_init :: proc(title: cstring) -> bool {
 	core.learn_cpu(.Ee, &cpu.state.cycles, cpu.CYCLES_PER_INSN, proc(a: u32) -> u32 {return mem.rd32(a)}, mem.RAM_SIZE, false, mem.ram)
 	st := core.env("STATS")
 	stats, stats_each, stats_every = st == "1" || st == "2" || st == "3", st == "2" || st == "3", st == "3"
-	cpu.prof_on = stats
+	cpu.prof_on = stats || core.perf_recording()
 	// PACE=<hz> paces a headless run too (netplay tests; a different
 	// rate on each peer stands in for clock drift).
 	if core.headless {
@@ -295,6 +302,7 @@ platform_init :: proc(title: cstring) -> bool {
 	audio_init(core.headless)
 	last = time.tick_now()
 	audio_tick = last
+	prof_t0, prof_c0 = last, cpu.prof_now()
 	if v, ok := core.env_lookup("SHOT"); ok {
 		for item in strings.split(v, ",", context.temp_allocator) {
 			if f, ok2 := strconv.parse_int(item); ok2 && f > 0 {append(&shots, f)}
@@ -347,6 +355,12 @@ quit :: proc(code: int, reason := "") -> ! {
 	cpu.flat_print()
 	core.learn_report()
 	core.compat_report()
+	if n := f64(vblank); core.perf_recording() && n > 0 {
+		// The whole run's sections, per vblank: the clock both count is read
+		// against the monotonic one since the first paced frame.
+		ms := time.duration_milliseconds(time.tick_diff(prof_t0, time.tick_now())) / f64(max(cpu.prof_now() - prof_c0, 1)) / n
+		for p in cpu.Prof {core.perf_part(fmt.tprint(p), f64(cpu.prof[p]) * ms)}
+	}
 	core.exit(code, reason)
 }
 
@@ -512,11 +526,13 @@ vblank_work :: proc() {
 	// queue drains at the host's speed, not the clocks': hold the sound's
 	// drift learning, as at the resync.
 	last = time.tick_add(last, length + nudge)
+	if work_mark != {} {core.perf_frame(time.tick_diff(work_mark, now), length + nudge, time.tick_diff(last, now) > 0)}
+	defer work_mark = time.tick_now()
 	if late := time.tick_diff(last, now); late > length / 4 {
 		core.audio_settle()
 		if late > length {last = now}
 	}
-	if d := time.tick_diff(now, last); d > 0 {time.sleep(d)}
+	core.perf_wait(last)
 	if stats || core.gamedata.on {stats_pace += time.tick_since(now)}
 }
 

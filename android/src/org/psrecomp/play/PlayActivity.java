@@ -8,11 +8,14 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.os.StatFs;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
 import android.view.KeyEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
 import android.view.WindowInsets;
 import android.widget.ProgressBar;
 
@@ -52,6 +55,11 @@ public class PlayActivity extends SDLActivity {
     // The console's message, once it quit after Back's library, to start
     // the app again when this process ends (ANDROID_RELAUNCH).
     static final int RELAUNCH = COMMAND_USER + 2;
+    // What the game asks of the window (core/perf_android.odin
+    // ANDROID_WINDOW): bit 0 a clock the phone can hold, bit 1 its rate.
+    static final int WINDOW = COMMAND_USER + 3;
+    // Show the phone check's result (play/check_android.odin ANDROID_RESULT).
+    static final int RESULT = COMMAND_USER + 4;
     // Back's codes for the console (core/back.odin Back): hold, then the
     // player's answer.
     private static final int BACK_HOLD = 0;
@@ -104,6 +112,7 @@ public class PlayActivity extends SDLActivity {
                 }
             }
         }
+        PhoneCheck.facts(this);
         super.onCreate(state);
         // targetSdk 35 draws the app edge to edge whatever its theme: the
         // launcher's picture is kept clear of the status and navigation bars
@@ -209,6 +218,14 @@ public class PlayActivity extends SDLActivity {
             nativeRelaunchStarted();
             return true;
         }
+        if (command == WINDOW) {
+            window(param instanceof Integer ? (Integer) param : 0);
+            return true;
+        }
+        if (command == RESULT) {
+            PhoneCheck.show(this);
+            return true;
+        }
         if (command != PICK) {
             return super.onUnhandledMessage(command, param);
         }
@@ -218,6 +235,51 @@ public class PlayActivity extends SDLActivity {
         pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         startActivityForResult(pick, PICK_REQUEST);
         return true;
+    }
+
+    // The helps the game asked for. The rate goes with the surface, which is
+    // a new one each time the app comes back.
+    private void window(int helps) {
+        if ((helps & 1) != 0) {
+            PowerManager power = getSystemService(PowerManager.class);
+            if (power.isSustainedPerformanceModeSupported()) {
+                getWindow().setSustainedPerformanceMode(true);
+            } else {
+                Log.i(TAG, "perf: this phone has no sustained mode");
+            }
+        }
+        if ((helps & 2) == 0 || Build.VERSION.SDK_INT < 30 || mSurface == null || rateAsked) {
+            return;
+        }
+        rateAsked = true;
+        mSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {
+                rate(holder);
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+            }
+        });
+        rate(mSurface.getHolder());
+    }
+
+    private boolean rateAsked;
+
+    private static void rate(SurfaceHolder holder) {
+        if (Build.VERSION.SDK_INT < 30 || !holder.getSurface().isValid()) {
+            return;
+        }
+        try {
+            holder.getSurface().setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+        } catch (IllegalStateException e) {
+            Log.w(TAG, "perf: setFrameRate", e);
+        }
     }
 
     @Override

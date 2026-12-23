@@ -30,6 +30,8 @@
 #   DISCS         a directory of free games' .iso/.bin/.cue files to put in
 #                 the app (play/bundled_android.odin); none by default.
 #                 Only discs whose authors let anyone pass them on.
+#   CHECK_DISCS   a directory with tests/homebrew's discs, the scenes of
+#                 "Check this phone"; without it the check has none
 # The version is 0.1.<commits>-<commit>, its code the number of commits.
 # Stage selection: STAGES="native" stops after the native libraries.
 set -euo pipefail
@@ -66,20 +68,24 @@ export TMPDIR=$OUT/tmp
 # SDL without ndk-build: android/toolchain.sh's stand-in for the NDK has none.
 # The files are those of SDL's Android.mk. Without the OpenSL ES driver, whose
 # header the stand-in lacks: AAudio, which SDL tries first, is on every
-# Android this app runs on (API 27).
+# Android this app runs on (API 27). Without the OpenGL ES 1 renderer, which
+# comes after the ES 2 one. hid.cpp is all of its C++: no exceptions, and
+# new and delete from toolchain/new.cpp, so there is no libc++ to bring.
 sdl_by_hand() {
 	local o=$OUT/sdl/obj/$ABI cc=$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 	mkdir -p "$o" "$OUT/sdl/include" "$OUT/sdl/libs/$ABI"
 	cp "$SDL2_SRC"/include/*.h "$OUT/sdl/include/"
-	sed -i '/SDL_AUDIO_DRIVER_OPENSLES/d' "$OUT/sdl/include/SDL_config_android.h"
+	sed -i '/SDL_AUDIO_DRIVER_OPENSLES/d; /SDL_VIDEO_RENDER_OGL_ES /d; /SDL_VIDEO_RENDER_OGL_ES\t/d' "$OUT/sdl/include/SDL_config_android.h"
 	(
 		cd "$SDL2_SRC/src"
-		ls ./*.c {audio,audio/android,audio/dummy,audio/aaudio,atomic,core/android,cpuinfo,dynapi,events,file,haptic,haptic/android,hidapi,hidapi/android,joystick,joystick/android,joystick/dummy,joystick/hidapi,joystick/virtual,loadso/dlopen,locale,locale/android,misc,misc/android,power,power/android,filesystem/android,sensor,sensor/android,render,render/*,stdlib,thread,thread/pthread,timer,timer/unix,video,video/android,video/yuv2rgb}/*.{c,cpp} 2>/dev/null
-	) | sort -u | sed 's,^\./,,' | while read -r f; do echo "$f" "$(echo "$f" | tr / _).o"; done |
-		xargs -P "${JOBS:-4}" -n 2 sh -c '"$0/clang" --target='$CTARGET$API' -O2 -fPIC -w -DGL_GLEXT_PROTOTYPES \
+		shopt -s nullglob
+		printf '%s\n' *.c {audio,audio/android,audio/dummy,audio/aaudio,atomic,core/android,cpuinfo,dynapi,events,file,haptic,haptic/android,hidapi,hidapi/android,joystick,joystick/android,joystick/dummy,joystick/hidapi,joystick/virtual,loadso/dlopen,locale,locale/android,misc,misc/android,power,power/android,filesystem/android,sensor,sensor/android,render,render/*,stdlib,thread,thread/pthread,timer,timer/unix,video,video/android,video/yuv2rgb}/*.{c,cpp}
+	) | sort -u | while read -r f; do echo "$f" "$(echo "$f" | tr / _).o"; done |
+		xargs -P "${JOBS:-4}" -n 2 sh -c '"$0/clang" --target='$CTARGET$API' -O2 -fPIC -w -fno-exceptions -fno-rtti -DGL_GLEXT_PROTOTYPES \
 			-I"'"$OUT"'/sdl/include" -I"'"$SDL2_SRC"'/src" -c "'"$SDL2_SRC"'/src/$1" -o "'"$o"'/$2"' "$cc"
+	"$cc/clang" --target=$CTARGET$API -O2 -fPIC -fvisibility=hidden -c "$ROOT/android/toolchain/new.cpp" -o "$o/new.o"
 	"$cc/clang" --target=$CTARGET$API -shared -Wl,--no-undefined -Wl,-soname,libSDL2.so $PAGE "$o"/*.o \
-		-ldl -lm -llog -landroid -lGLESv1_CM -lGLESv2 -o "$OUT/sdl/libs/$ABI/libSDL2.so"
+		-ldl -lm -llog -landroid -lGLESv2 -o "$OUT/sdl/libs/$ABI/libSDL2.so"
 }
 
 # 1. libSDL2.so, built once.
@@ -133,6 +139,12 @@ DEBUG=--debug-mode
 if [ "${RELEASE:-0}" = 1 ]; then
 	DEBUG=
 fi
+"$BT/aapt2" compile --dir "$ROOT/android/res" -o "$OUT/res.zip"
+# The phone check's scenes, assets/check (play/check_android.odin).
+if [ -n "${CHECK_DISCS:-}" ]; then
+	mkdir -p "$OUT/assets/check"
+	for f in windward tris fill rtt; do cp "$CHECK_DISCS/$f.iso" "$OUT/assets/check/"; done
+fi
 # The free games: the files under assets/discs, named in its index.txt.
 mkdir -p "$OUT/assets/discs"
 if [ -n "${DISCS:-}" ]; then
@@ -143,7 +155,7 @@ fi
 (cd "$OUT/assets/discs" && { ls ./*.* 2>/dev/null || true; } | sed 's,^\./,,' | grep -v '^index.txt$' >index.txt || true)
 VERSION_CODE=$(git -C "$ROOT" rev-list --count HEAD)
 VERSION_NAME=0.1.$VERSION_CODE-${COMMIT:0:7}
-"$BT/aapt2" link $DEBUG -I "$JAR" -A "$OUT/assets" --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" --manifest "$ROOT/android/AndroidManifest.xml" \
+"$BT/aapt2" link $DEBUG -I "$JAR" -A "$OUT/assets" "$OUT/res.zip" --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" --manifest "$ROOT/android/AndroidManifest.xml" \
 	--min-sdk-version $API --target-sdk-version $PLATFORM -o "$OUT/base.apk"
 cp "$OUT/dex/classes.dex" "$OUT/apk/"
 (cd "$OUT/apk" && zip -q -r "$OUT/base.apk" classes.dex lib)

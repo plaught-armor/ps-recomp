@@ -358,8 +358,50 @@ vk_facts :: proc() {
 			bool(lock.fragmentShaderPixelInterlock), bool(order.rasterizationOrderColorAttachmentAccess),
 			bool(read.dynamicRenderingLocalRead), bool(f2.features.shaderInt64), bool(f2.features.shaderFloat64),
 		)
+		// What a rasterizer in compute shaders would have (docs of the
+		// WebGPU GS): the subgroup, a workgroup, a storage buffer, and a
+		// queue that computes.
+		sub := vk.PhysicalDeviceSubgroupProperties {
+			sType = .PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
+		}
+		p2 := vk.PhysicalDeviceProperties2 {
+			sType = .PHYSICAL_DEVICE_PROPERTIES_2,
+			pNext = &sub,
+		}
+		vk.GetPhysicalDeviceProperties2(d, &p2)
+		nq: u32
+		vk.GetPhysicalDeviceQueueFamilyProperties(d, &nq, nil)
+		qs := make([]vk.QueueFamilyProperties, nq, context.temp_allocator)
+		vk.GetPhysicalDeviceQueueFamilyProperties(d, &nq, raw_data(qs))
+		computes := 0
+		for q in qs {
+			if .COMPUTE in q.queueFlags {computes += int(q.queueCount)}
+		}
+		l := &p2.properties.limits
+		fmt.eprintfln(
+			"vulkan: compute: subgroup %d %v, workgroup %d invocations %d KiB shared, storage buffer %d MiB, %d a stage, %d compute queues, timestamps %.1f ns, driver %x",
+			sub.subgroupSize, sub.supportedOperations, l.maxComputeWorkGroupInvocations, l.maxComputeSharedMemorySize >> 10,
+			l.maxStorageBufferRange >> 20, l.maxPerStageDescriptorStorageBuffers, computes,
+			l.timestampPeriod if bool(l.timestampComputeAndGraphics) else 0, dp.driverVersion,
+		)
+		if vk_facts_text == "" {
+			vk_facts_text = fmt.aprintf(
+				"%s, Vulkan %d.%d.%d, interlock %s, ordered color %s, local read %s, int64 %s, subgroup %d, workgroup %d/%dK",
+				cstring(&dp.deviceName[0]), v >> 22, (v >> 12) & 0x3ff, v & 0xfff,
+				yes_no(bool(lock.fragmentShaderPixelInterlock)), yes_no(bool(order.rasterizationOrderColorAttachmentAccess)),
+				yes_no(bool(read.dynamicRenderingLocalRead)), yes_no(bool(f2.features.shaderInt64)), sub.subgroupSize,
+				l.maxComputeWorkGroupInvocations, l.maxComputeSharedMemorySize >> 10,
+			)
+		}
 	}
 }
+
+// The first device's facts in one line, for "Check this phone"; "" before
+// vk_facts, or with no Vulkan.
+vk_facts_text: string
+
+@(private = "file")
+yes_no :: proc(b: bool) -> string {return "yes" if b else "no"}
 
 // Undo vk_instance and vk_device, or as much of them as was made: the
 // command pool, device, surface and instance destroyed and the loader

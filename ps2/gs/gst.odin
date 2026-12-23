@@ -266,6 +266,8 @@ gst_run :: proc() {
 	// The back end's maps and buffers grow on this thread: give it a heap
 	// allocator of its own, never the EE thread's emu allocator.
 	context.allocator = runtime.heap_allocator()
+	core.perf_thread()
+	defer core.perf_thread_end()
 	t := u64(0)
 	for {
 		h := intrinsics.atomic_load_explicit(&gst.head, .Acquire)

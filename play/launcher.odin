@@ -49,6 +49,7 @@ Action :: enum {
 	Ok, // list: run the disc; settings: the next choice
 	Launch, // run the disc from either screen
 	Add, // Android: add a disc through the system picker
+	Check, // Android: check this phone (check_android.odin)
 	Back,
 	Menu, // list: the disc's settings; settings: the other scope
 	Remove, // list: take a missing disc out of the library; settings: clear
@@ -105,6 +106,7 @@ Command :: enum {
 	None,
 	Launch, // run the selected disc
 	Add, // Android: open the system picker (launcher_window.odin)
+	Check, // Android: check this phone (check_android.odin)
 	Export, // export the selected disc (launcher_export)
 	Quit,
 }
@@ -143,6 +145,13 @@ GLOBAL_CHOICES := [?]Setting_Choice {
 	{.Native, "Code", {"", "0"}, {"default (native)", "interpreted"}},
 	{.Covers, "Download covers", {"", "0"}, {"default (on)", "off"}},
 }
+
+// The settings of every disc on Android, which has one of its own.
+@(private = "file", rodata)
+PERF_CHOICE := Setting_Choice{.Perf, "Phone speed", {"", "hints,cores,rate,spin", "hints,cores,rate,sustained", "off"}, {"default", "stay awake", "steady clock", "no help"}}
+
+@(private = "file")
+global_choices: [len(GLOBAL_CHOICES) + 1]Setting_Choice
 
 // Where things go on a w x h picture: every size a multiple of the integer
 // scale chosen from the picture size.
@@ -382,7 +391,13 @@ launcher_choices :: proc(l: ^Launcher) -> []Setting_Choice {
 		return nil
 	}
 	if l.scope == .Global {
-		return GLOBAL_CHOICES[:]
+		when ODIN_PLATFORM_SUBTARGET == .Android {
+			copy(global_choices[:], GLOBAL_CHOICES[:])
+			global_choices[len(GLOBAL_CHOICES)] = PERF_CHOICE
+			return global_choices[:]
+		} else {
+			return GLOBAL_CHOICES[:]
+		}
 	}
 	return PS2_CHOICES[:] if l.discs[l.sel].info[.System] == "ps2" else PS1_CHOICES[:]
 }
@@ -402,6 +417,9 @@ launcher_step :: proc(l: ^Launcher, a: Action) -> Command {
 	}
 	if a == .Add {
 		return .Add
+	}
+	if a == .Check {
+		return .Check
 	}
 	if len(l.discs) == 0 {
 		return .None
@@ -1153,12 +1171,40 @@ launcher_add_at :: proc(l: ^Launcher, x, y: int) -> bool {
 	return len(l.discs) == 0 || (x >= bx && x < bx + bw && y >= by && y < by + bh)
 }
 
+// Android's button that measures the phone, right of the add button; its
+// short name where the whole one does not fit.
+@(private = "file")
+check_rect :: proc(lo: Layout) -> (text: string, x, y, w, h: int) {
+	ax, ay, aw, ah := add_rect(lo)
+	pad := 2 * lo.scale
+	text, x, y, h = "Check this phone", ax + aw + pad, ay, ah
+	w = len(text) * core.FONT_GLYPH * lo.scale + 2 * pad
+	if x + w > lo.w - lo.margin {
+		text = "Check"
+		w = len(text) * core.FONT_GLYPH * lo.scale + 2 * pad
+	}
+	return
+}
+
+// Whether a tap at (x, y) checks the phone: on Android's list screen.
+launcher_check_at :: proc(l: ^Launcher, x, y: int) -> bool {
+	when ODIN_PLATFORM_SUBTARGET != .Android {
+		return false
+	}
+	_, bx, by, bw, bh := check_rect(l.layout)
+	return l.screen == .List && x >= bx && x < bx + bw && y >= by && y < by + bh
+}
+
 @(private = "file")
 draw_add :: proc(px: []u32, lo: Layout) {
 	x, y, w, h := add_rect(lo)
 	pad := 2 * lo.scale
 	fill(px, lo.w, x, y, w, h, .Select)
 	label(px, lo, x + pad, y + pad / 2, ADD_TEXT, .White, len(ADD_TEXT), lo.scale)
+	text: string
+	text, x, y, w, h = check_rect(lo)
+	fill(px, lo.w, x, y, w, h, .Select)
+	label(px, lo, x + pad, y + pad / 2, text, .White, len(text), lo.scale)
 }
 
 // Draw the launcher into px, an XRGB picture l.layout.w by l.layout.h.
@@ -1171,6 +1217,9 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 	if len(l.discs) == 0 {
 		gradient(px, lo.w, lo.h)
 		label(px, lo, m, lo.list_y, EMPTY_TEXT, .White, lo.wide_w / (core.FONT_GLYPH * s), s)
+		when ODIN_PLATFORM_SUBTARGET == .Android {
+			draw_add(px, lo)
+		}
 	} else {
 		d := l.discs[l.sel]
 		switch l.screen {

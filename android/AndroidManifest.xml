@@ -18,8 +18,13 @@
     <application android:label="ps-recomp"
         android:extractNativeLibs="true"
         android:allowBackup="false"
+        android:appCategory="game"
         android:hardwareAccelerated="true"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+        <!-- The game modes a phone offers (Android 12) are the player's:
+             both are taken, and the system changes neither the size nor the
+             rate of the picture by itself. -->
+        <meta-data android:name="android.game_mode_config" android:resource="@xml/game_mode_config" />
         <activity android:name="org.psrecomp.play.PlayActivity"
             android:label="ps-recomp"
             android:alwaysRetainTaskState="true"
