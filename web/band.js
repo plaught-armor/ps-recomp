@@ -25,8 +25,10 @@ const TLS_SIZE = 4;
 const DONE = 5;
 
 // For a module run without a pool: no spawn starts a Worker, so the
-// software GS draws on the play thread.
-export const NO_BAND = { spawn: () => 0 };
+// software GS draws on the play thread. gs_attach(ctl) offers the GS stream
+// (docs/gs-stream.md, PS_GSGPU=1): 0 says there is no consumer, and the
+// software GS draws. A page with a WebGPU GS gives its own in its place.
+export const NO_BAND = { spawn: () => 0, gs_attach: () => 0 };
 
 // The pool's half on the play thread. start(i, data) makes Worker i with
 // data ({module, memory, ctl, id}) and resolves once it has instantiated
@@ -43,6 +45,7 @@ export class Bands {
 		this.n = n;
 		this.imports = {
 			spawn: (w, top, tls, tlsSize, done) => this.spawn(w, top, tls, tlsSize, done),
+			gs_attach: NO_BAND.gs_attach,
 		};
 	}
 

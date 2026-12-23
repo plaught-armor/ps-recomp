@@ -97,10 +97,17 @@ async function discFor({ files, urls, store: name, stored }) {
 // no store and no window; /data holds only seed (path -> bytes), and done
 // carries what the module wrote there as files.
 //
+// gpu: a MessagePort to the page's WebGPU GS (web/gs-gpu-page.js), which says
+// {ready} on it, true or false; when true the module streams its GS there
+// (PS_GSGPU, docs/gs-stream.md).
+//
 // useStore: a test run (test mode's convert=1) that loads and stores /data
 // as a normal run does, not one from an empty /data.
 onmessage = async ({ data }) => {
-	const { wasm, args, env = {}, test = false, useStore = false, failSaves = true, control, audio, present, net: netBuffer, out = false, seed } = data;
+	const { wasm, args, env = {}, test = false, useStore = false, failSaves = true, control, audio, present, net: netBuffer, out = false, seed, gpu = null } = data;
+	const gpuReady = gpu && new Promise((resolve) => {
+		gpu.onmessage = ({ data: m }) => resolve(m.ready === true);
+	});
 	let wasi = null;
 	let disc = null;
 	const ring = [];
@@ -192,6 +199,14 @@ onmessage = async ({ data }) => {
 			gsWarm?.(deadline);
 			native.warm(deadline);
 		};
+		let band = bands?.imports ?? NO_BAND;
+		if (gpu && memory && (await gpuReady)) {
+			env.PS_GSGPU ??= "1";
+			band = { ...band, gs_attach: (control) => {
+				gpu.postMessage({ memory, control });
+				return 1;
+			} };
+		}
 		wasi = new Wasi({ args: [wasm.replace(/\.wasm$/, ""), ...args], env, disc: disc.disc, log, renamed, idle });
 		// /data from the store (readers.js), but in test mode, whose runs start
 		// from an empty /data so they compare with native ones (unless useStore).
@@ -215,7 +230,7 @@ onmessage = async ({ data }) => {
 			"system:ps_net": net?.imports ?? NO_NET,
 			"system:ps_learn": learn?.imports ?? NO_LEARN,
 			"system:ps_vu": vu?.imports ?? NO_VU,
-			"system:ps_band": bands?.imports ?? NO_BAND,
+			"system:ps_band": band,
 		});
 		sdl?.attach(instance);
 		native.attach(instance);

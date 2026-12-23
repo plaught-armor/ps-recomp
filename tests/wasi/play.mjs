@@ -162,6 +162,23 @@ const learn = new LearnImports((records, interp, buffer, gen, cpu) => {
 	new Worker(new URL("learnlink.mjs", import.meta.url), { workerData: { buffer, gen, module, limits, records, interp, cpu } }).unref();
 	return true;
 });
+// PS_GSGPU=1: the GS stream's reference consumer, on a thread of its own,
+// draws in place of the software GS (docs/gs-stream.md). Slow.
+let gsAttach = NO_BAND.gs_attach;
+if (settings.PS_GSGPU === "1") {
+	const link = new Int32Array(new SharedArrayBuffer(4));
+	const w = new Worker(new URL("../gs_stream/consumer.mjs", import.meta.url), { workerData: { memory, link: link.buffer } });
+	w.unref();
+	await new Promise((resolve, reject) => {
+		w.once("message", resolve);
+		w.once("error", reject);
+	});
+	gsAttach = (ctl) => {
+		Atomics.store(link, 0, ctl);
+		Atomics.notify(link, 0);
+		return 1;
+	};
+}
 const instance = await WebAssembly.instantiate(module, {
 	...wasi.imports,
 	...(memory && { env: { memory } }),
@@ -171,7 +188,7 @@ const instance = await WebAssembly.instantiate(module, {
 	"system:ps_learn": learn.imports,
 	// No mid-run VU conversion here: Node runs interpret the programs.
 	"system:ps_vu": NO_VU,
-	"system:ps_band": bands?.imports ?? NO_BAND,
+	"system:ps_band": { ...(bands?.imports ?? NO_BAND), gs_attach: gsAttach },
 });
 sdl.attach(instance);
 native.attach(instance);

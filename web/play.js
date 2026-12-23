@@ -65,6 +65,7 @@ import { SCANCODE_OF_CODE } from "./keys.js";
 import { LEARN_OUT, learnArgs, learnDeliver, learnSeed, VU_OUT, vuArgs, vuSeed } from "./learn.js";
 import { AUDIO, CONTROL, EV, NET, PAD, PRESENT } from "./layout.js";
 import { serveLink } from "./net.js";
+import { gsGpuStart } from "./gs-gpu-page.js";
 import { Present } from "./present.js";
 import { forget, storedNames } from "./readers.js";
 
@@ -527,6 +528,10 @@ async function startAudio(rate) {
 
 let worker = null;
 let present = null;
+// ?gpu=1: the WebGPU GS draws PS2 games where the browser has it; gpu=exact:
+// also where that takes a slow serial pass (web/gs-gpu.js, feedback).
+const gpuWanted = params.get("gpu");
+let gpu = null; // web/gs-gpu-page.js's, for the run
 let done = null;
 let startedAt = 0; // performance.now() at start()
 let firstPresentMs = null; // from start() to the first frame seen
@@ -551,7 +556,7 @@ function onMessage({ data }) {
 	if (data.learn !== undefined) return learnCompile(data.learn);
 	if (data.vu !== undefined) return vuConvert(data.vu);
 	if (data.fullscreen !== undefined) {
-		if (data.fullscreen && !document.fullscreenElement) $("screen").requestFullscreen?.().catch(() => {});
+		if (data.fullscreen && !document.fullscreenElement) (gpu?.picture ?? $("screen")).requestFullscreen?.().catch(() => {});
 		else if (!data.fullscreen && document.fullscreenElement) document.exitFullscreen().catch(() => {});
 		return;
 	}
@@ -569,6 +574,7 @@ function onMessage({ data }) {
 	} else {
 		return;
 	}
+	gpu?.stop();
 	log("Reload the page to play again.\n");
 	audioContext?.close();
 	audioContext = null;
@@ -805,6 +811,7 @@ function start(msg) {
 	$("start").disabled = true;
 	$("log").textContent = "";
 	const canvas = $("screen");
+	if (gpuWanted === "1" || gpuWanted === "exact") gpu = gsGpuStart({ screen: canvas, opts: { feedback: gpuWanted === "1" ? "fast" : "exact", ...(test && JSON.parse(params.get("gpuopts") ?? "{}")) }, waitMs: test ? Number(params.get("gpuwait") ?? 30000) : undefined, log });
 	present = new Present(canvas, shared.present);
 	canvas.focus();
 	worker = new Worker("play-worker.js", { type: "module" });
@@ -813,7 +820,7 @@ function start(msg) {
 	startedAt = performance.now();
 	Object.assign(sample, { at: startedAt, frames: 0, ticks: 0, silent: audioStats.silent });
 	$("report").disabled = false;
-	worker.postMessage({ ...msg, ...shared });
+	worker.postMessage({ ...msg, ...shared, gpu: gpu?.port }, gpu ? [gpu.port] : []);
 	for (const b of $("stored").querySelectorAll("button")) b.disabled = true;
 }
 
@@ -834,6 +841,7 @@ async function testState() {
 		sabUpload: present?.sabUpload ?? null,
 		done,
 		store: storeInfo,
+		gpu: gpu && { ready: gpu.ready, stats: gpu.stats },
 		firstPresentMs,
 		convertMs,
 		files: written.map(([name, bytes]) => ({ name, size: bytes.length })),
@@ -1059,6 +1067,7 @@ async function main() {
 	showStored();
 	if (!test) return;
 	window.testState = testState;
+	window.loseGpu = () => gpu?.lose();
 	const wasm = params.get("wasm") ?? "play.wasm";
 	const urls = [];
 	for (const disc of params.getAll("disc")) {

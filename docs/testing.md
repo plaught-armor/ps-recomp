@@ -29,6 +29,9 @@ odin run tests/gs_clut -collection:ps=.
 odin run tests/gs_decode -collection:ps=.
 odin run tests/gs_scanout -collection:ps=.
 odin run tests/gs_upload -collection:ps=.
+odin run tests/gs_stream -collection:ps=.
+odin build tests/gs_stream -collection:ps=. -target:wasi_wasm32 -target-features:atomics,bulk-memory -extra-linker-flags:"--export-table --growable-table --shared-memory --import-memory --export-memory --max-memory=4294967296" -out:gs_stream.wasm
+node tests/gs_stream/run.mjs gs_stream.wasm
 odin run tests/gs_hw -collection:ps=.
 odin run tests/gs_texpack -collection:ps=.
 odin run tests/vu_macro -collection:ps=.
@@ -186,6 +189,8 @@ from the jobs beside it.
 | `names` | `recomp --names`' pieces: the difflib port's ratio, matching blocks and opcodes equal Python difflib's, a body's relocated fields masked and its calls kept, canonical names, SDK versions from PsIIlib strings |
 | `gs_hw` | The Vulkan GS against the software GS, bit for bit, at scales 1 to 3, run twice each: sprites that sample the buffers they draw: the frame as CT32 (decoded, and too big to decode at scale 3), as PSMT8 through a CLUT, in region repeat, on the top pages wrapping to page 0, sampled past its buffer's width, and the depth buffer as a texture; and a decoded texture sampled again after PSMT8 rows uploaded over it at an odd width, and after one page of it uploaded again; and two sprites on one state, the second sampling what the first drew. Without a Vulkan device it prints `gs_hw: skip, no Vulkan device` and exits 0, which is a skip, not a pass |
 | `gs_band` | Banded software drawing on 1, 2, 4 and 8 workers against drawing in order, bit for bit, on random streams that reach each hazard that makes a join |
+| `gsgpu` | The WebGPU GS (`web/gs-gpu.js`) against recorded GS streams (`.gss`), every word of local memory and every picture, in Chromium with Playwright on SwiftShader; not in the block above, since it needs a browser and takes seconds a file. `node tests/gsgpu/run.mjs <.gss or folder>...`; `--specialize off`, `sync` (the default) or `async` picks the pipelines, `--soft` the integer f32 arithmetic, `--feedback fast` the mode the Worker plays with, which is not exact, `--worker` goes through `web/gs-gpu-worker.js` and its ring, `--bench <frames>` times `web/gs-gpu-bench.js`. `edge.mjs <folder>` writes streams of the cases it draws in ways of their own, their results from `tests/gs_stream/gs.mjs`; `cpu.mjs` times the recording alone. `play.mjs <page dir> <disc.iso> <out dir>` plays a disc on the play page with the software GS and with the WebGPU GS and compares `PS_SHOT`'s pictures word for word; it fails when the pictures are black or the GPU did not draw them. SwiftShader needs up to half a minute a frame, so its `play.wasm` is built with `-define:PS_GSS_PATIENCE=600` |
+| `gs_stream` | The GS stream (docs/gs-stream.md) on random scenes of every primitive, format and test: a player that sees only the records leaves the software GS's memory and pictures, played from a recording and live, with every readback's bytes the same. Built for wasm32, `run.mjs` drains the ring on another thread with a consumer in JavaScript (`gs.mjs`), then loses it, and the software GS must draw on; then it runs once more on a host with no consumer |
 | `gs_texpack` | The texture pack's checks: every PS2 alpha from 0 to 0x80 survives a dump and a pack load; only file names in the pack's form (a texture format, a power-of-2 size up to 1024, a patch inside its texture) are read, any other is refused |
 | `vu` | VU0 microprograms from the EE, macro flags |
 | `vu_macro` | The EE recompiler's VU0 macro code against the interpreter |
@@ -198,6 +203,7 @@ from the jobs beside it.
 | `capture` | Not a test: a child process's output through temp files, for the tests that run themselves or a tool; `os.process_exec` can drop a child's last output under load |
 | `vu_rz` | x86-64 only: SSE addps, mulps and the MADD/MSUB guard under MXCSR round toward zero, as recomp/vu's round_zero spans emit them, against ps2_add and ps2_mul |
 | `vu_text` | `.vutext`'s programs as the conversion finds them: a bundle of MPGs that cannot be placed from micro address 0 is left out and the scan goes on; a conversion whose VU half fails (a bad capture, a bad `.vutext`) still writes the EE blob, and the VU programs alone fail |
+| `speed` | The speed page (`web/speed`, below) in Chromium with Playwright on SwiftShader, served without headers in a sandboxed frame; not in the block above, since it needs a browser and minutes. `node tests/speed/page.mjs <page dir> <shots dir> [--frames n] [--scenes a,b]`: each scene's picture is the software GS's, the copied text is the text shown, a fault put into a shader is said first with its wrong pixels, and without WebGPU the page says so. `webkit.py` looks at the last in WebKitGTK |
 | `spu` | SPU2 voices through the port API, sound RAM in snapshots |
 | `ps2_kernel` | EE kernel threads, ExecPS2, SetVSyncFlag, EnableCache and DisableCache, FlushCache's text check |
 | `ee_flush` | The call table as RAM has it (wasm32's FlushCache check), on a synthetic table: a changed first word of any of a function's entries clears all of that function's entries and no other's, the word back brings them back, the result depends on RAM alone, and the held table is written while dispatch is off |
@@ -639,6 +645,41 @@ Save states made by the wasm build (FLAT) do not load on a desktop build,
 nor the other way round: a snapshot records which model saved it, and a
 mismatched load is fatal.
 
+## The speed page
+
+`web/speed` is a page that answers one question: how long does this device's
+graphics chip take to draw a PS2 frame? One button, under two minutes on a
+device that keeps up, no game in it. It plays packed GS streams
+(docs/gs-stream.md, `web/speed/streams.js`) on the play page's WebGPU GS,
+compares the last picture and local memory with the software GS's by hash,
+and times each scene with the generic shaders and with its own, back to back
+and paced at 60 Hz, with `feedback` "exact" and, where that changes the work,
+"fast". A wrong picture is said before any time, with the first wrong frame
+and its pixels as `tests/gs_stream/gs.mjs` draws them. It needs no
+cross-origin isolation, no service worker and nothing from other hosts:
+
+```sh
+web/speed/build.sh <out dir>
+python3 -m http.server -d <out dir>
+```
+
+Nothing leaves the browser but by Copy result, which holds the browser's and
+the graphics chip's names and the times.
+
+The streams are 16 frames each of free test discs of our own, and
+`web/gs-gpu-bench.js`'s made-up frame ("heavy"). To record one, run a disc
+with the GS stream's reference consumer, which also has to draw the software
+GS's pictures, and pack it. PS_SHOT with every frame in it keeps a headless
+run from skipping draws:
+
+```sh
+PS_GSGPU=1 PS_SHOT=17,18,...,46 GSS_RECORD=ct16.gss.gz GSS_FROM=20 GSS_FRAMES=24 \
+	node tests/wasi/play.mjs play.wasm out ct16.iso 47
+node tests/speed/pack.mjs ct16.gss.gz web/speed/streams/ct16.gsp 16
+node tests/speed/pack.mjs rtt.gss.gz web/speed/streams/rtt.gsp 16 web/speed/streams/ct16.gsp
+node tests/speed/pack.mjs heavy web/speed/streams/heavy.gsp
+```
+
 ## The wasm player under Node
 
 `tests/wasi/play.mjs` runs play.wasm headless under Node 24 or newer, on
@@ -665,7 +706,9 @@ wasi_wasm32 that a run.mjs runs takes the same flags, as a wasm32 native
 blob imports a shared memory (recomp/native/wasm.odin). With `PS_BANDS=n`
 above 1 the software GS's band workers run on a pool of n worker_threads
 (`tests/wasi/bandlink.mjs`), as the page's run on Workers (web/band.js);
-the hashes are the same at every n.
+the hashes are the same at every n. With `PS_GSGPU=1` the consumer of
+`tests/gs_stream` draws from the GS stream instead, slowly
+(docs/gs-stream.md).
 
 A wasm run that records its code and runs learned code, for a PS1 game
 or a PS2 game's EE, compiles its new records mid-run
