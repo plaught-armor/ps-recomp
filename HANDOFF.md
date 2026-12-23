@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 22:59 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 23:00 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -23,8 +23,9 @@ start your own from them. If you change something here, say so in your commit
 message, so the next one to read it knows why.
 
 The owner may carry on from their own computer from here. Two parts were still
-being worked on in the cloud session at the time above: faster VU1 code for
-arm64 on `android-app`, and the web page that hosts the launcher. Leave those until their rows below say done.
+being worked on in the cloud session at the time above: VU1 on a core of
+its own (after a test app with the faster arm64 VU code), and the web page that
+hosts the launcher. Leave those until their rows below say done.
 
 ## Decisions, and the reasons
 
@@ -50,7 +51,7 @@ arm64 on `android-app`, and the web page that hosts the launcher. Leave those un
 | Branch | What | State |
 |---|---|---|
 | `claude/phone-join` | **Start from this one.** The engine and the web player with every finished part in it: saves, touch, the free discs, faster VU maths, ports as pages, the PS1 and PS2 fixes and the WebGPU GS | Done at 311398c and checked (`handoff/join.md`). Waits for the owner's playtest before main |
-| `claude/android-app` | The Android app, now drawing PS2 games on the graphics chip (the WebGPU GS's shaders on Vulkan 1.1) once a self-check on the phone passes, else in software | Done at edcf53b, a test APK given to the owner. 767 recorded scenes and 9 discs exact on software Vulkan. Since then, at 5608fac: a loop that polls GS_CSR is skipped (`tris` 10.3 to 5.7 ms a frame on Linux with the software GS, same pictures on three discs) and the phone check goes on after a scene however it ended; not run on Android yet. Edcf53b run on one phone: the free game and two of three stress scenes run at full speed (below). `tests/gs_hw` timed out after 300 s, no result |
+| `claude/android-app` | The Android app, now drawing PS2 games on the graphics chip (the WebGPU GS's shaders on Vulkan 1.1) once a self-check on the phone passes, else in software | Done at edcf53b, a test APK given to the owner. 767 recorded scenes and 9 discs exact on software Vulkan. Since then, at 5608fac: a loop that polls GS_CSR is skipped (`tris` 10.3 to 5.7 ms a frame on Linux with the software GS, same pictures on three discs) and the phone check goes on after a scene however it ended; not run on Android yet. At 65c8691 arm64 runs VU and FPU code with the constants and registers x86-64 already kept: instructions a frame, whole player under qemu with the software GS, `tris` 108 to 48 million, `windward` 45 to 23. Counts, not times. `tests/vu_exact`: every VU op, mask and broadcast and the EE FPU give the same hash on arm64 as on x86-64, which equals the interpreter; seven PS2 discs have the same state and pictures. PS1 on arm64 was not checked. Edcf53b run on one phone: the free game and two of three stress scenes run at full speed (below). `tests/gs_hw` timed out after 300 s, no result |
 | `claude/phone-gsgpu` | The WebGPU GS | Done at 38d51db, off by default: `play.html?gpu=1` or `?gpu=exact`. Word-exact on a CPU stand-in for a GPU. Right on a real phone too, and fast enough for most scenes there (below) |
 | `claude/phone-ps1exact` | PS1: BIOS calls, plain interpreter, GPU, timers, CD, MDEC, pads, and a small free PS1 game | Done at fbc630b. No commercial game tried |
 | `claude/phone-ps2exact` | PS2: PAL timing, EFU, FPU, VIF, IOP and kernel calls | Done at a25da7a. No commercial game tried |
