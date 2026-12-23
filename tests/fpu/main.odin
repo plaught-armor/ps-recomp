@@ -3,8 +3,9 @@
 // Each row is a result printed by a real PS2, from ps2autotests
 // (tests/cpu/ee_fpu/*.expected, https://github.com/unknownbrackets/ps2autotests),
 // as collected in PS2Recomp's ps2xTest/src/ps2_float_hw_vectors.inc (GPLv3).
-// Rows marked 1 are the hardware's own rounding, which is not emulated: they
-// may differ in the last mantissa bit. Rows marked 2 read an operand with
+// Rows marked 1 are the hardware's own rounding, which is emulated only
+// under fpu_exact (RSQRT.S never): else they may differ in the last
+// mantissa bit. Rows marked 2 read an operand with
 // exponent 0 and a nonzero mantissa as zero, which the model does too, so
 // they are checked exactly. Then fkey orders exponent-255 values above every
 // host float and treats every exponent-0 value as zero. With
@@ -18,7 +19,7 @@ import "core:math/rand"
 import "core:os"
 import cpu "ps:ps2/cpu"
 
-Op :: enum u8 {Add, Sub, Mul, Div, Sqrt, Rsqrt}
+Op :: enum u8 {Add, Sub, Mul, Div, Sqrt, Rsqrt, Max, Min}
 
 Vector :: struct {
 	op:          Op,
@@ -28,6 +29,13 @@ Vector :: struct {
 
 @(rodata)
 VECTORS := [?]Vector{
+	{.Max, 0x80000000, 0x00000000, 0x00000000, 0},
+	{.Max, 0x00000000, 0x80000000, 0x00000000, 0},
+	{.Max, 0xbf800000, 0xc0000000, 0xbf800000, 0},
+	{.Max, 0x7fffffff, 0xffffffff, 0x7fffffff, 0},
+	{.Min, 0x00000000, 0x80000000, 0x80000000, 0},
+	{.Min, 0xbf800000, 0xc0000000, 0xc0000000, 0},
+	{.Min, 0x3f800000, 0x7f800000, 0x3f800000, 0},
 	{.Add, 0x00000000, 0x00000000, 0x00000000, 0},
 	{.Add, 0x00000000, 0x80000000, 0x00000000, 0},
 	{.Add, 0x80000000, 0x00000000, 0x00000000, 0},
@@ -228,7 +236,7 @@ slow_ops :: proc(v: Vector, want: ^[cpu.Fpu_Op]u64) {
 		if v.ft & 0x7f800000 == 0 {return}
 		if v.op == .Rsqrt {b = cpu.fpu_sqrt(b)}
 		r, op = a / b, .Div
-	case .Sqrt:
+	case .Sqrt, .Max, .Min:
 		return
 	}
 	if op == .Mul {return}
@@ -327,7 +335,7 @@ grid :: proc() -> int {
 		case .Sub:  got, host = cpu.fpu_sub(a, b), a - b
 		case .Mul:  got, host = cpu.fpu_mul(a, b), a * b
 		case .Sqrt: got = cpu.fpu_sqrt(a)
-		case .Div:  return
+		case .Div, .Madd, .Msub, .Exact_Add, .Exact_Sub, .Exact_Mul, .Exact_Madd, .Exact_Msub:  return
 		}
 		if op != .Sqrt && !special(x) && !special(y) && !special(transmute(u32)host) {return}
 		want := cpu.fpu_slow(op, a, b)
@@ -382,7 +390,7 @@ grid :: proc() -> int {
 		case .Sub:  got = cpu.fpu_sub(f(h.x), f(h.y))
 		case .Mul:  got = cpu.fpu_mul(f(h.x), f(h.y))
 		case .Sqrt: got = cpu.fpu_sqrt(f(h.x))
-		case .Div:
+		case .Div, .Madd, .Msub, .Exact_Add, .Exact_Sub, .Exact_Mul, .Exact_Madd, .Exact_Msub:
 		}
 		if transmute(u32)got == h.want {continue}
 		fails += 1
@@ -391,13 +399,70 @@ grid :: proc() -> int {
 	return fails
 }
 
+// FPU_EXACT: the rows of VECTORS to the bit, then products and sums the
+// console rounds in its own way, and multiply-adds whose product goes past
+// the largest value, which come out so without it too (ps2autotests
+// cpu/ee_fpu arithmetic and muldiv). Returns the failures.
+exact :: proc() -> (fails: int) {
+	Row :: struct {fs, ft, res: u32}
+	Macc :: struct {sub: bool, acc, fs, ft, res: u32, always: bool} // always: without FPU_EXACT too
+	MUL :: [?]Row {
+		{0x3f800000, 0x3fffffff, 0x3ffffffe}, {0x3fffffff, 0x3f800000, 0x3fffffff}, {0x3f800000, 0x7fffffff, 0x7ffffffe},
+		{0x3f800000, 0xffffffff, 0xfffffffe}, {0x7fffffff, 0x3f800000, 0x7fffffff}, {0x00001337, 0xdeadbeef, 0x80000000},
+	}
+	MACC :: [?]Macc {
+		{false, 0, 0x3f800000, 0x3fffffff, 0x3ffffffe, false},
+		{true, 0, 0x3f800000, 0x3fffffff, 0xbffffffe, false},
+		{false, 0xffffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff, true},
+		{false, 0x7fffffff, 0x7fffffff, 0xffffffff, 0xffffffff, true},
+		{true, 0x7fffffff, 0x7fffffff, 0x7fffffff, 0xffffffff, true},
+		{true, 0x7f800000, 0x7f800000, 0x7f800000, 0xffffffff, true},
+		{true, 0x7f800001, 0x7f800001, 0x7f800001, 0xffffffff, true},
+		{false, 0x3f800000, 0x40000000, 0x40400000, 0x40e00000, true},
+	}
+	macc :: proc(m: Macc) -> u32 {
+		p := cpu.ee_mul(f(m.fs), f(m.ft))
+		return transmute(u32)(m.sub ? cpu.ee_msub(f(m.acc), p) : cpu.ee_madd(f(m.acc), p))
+	}
+	for m in MACC {
+		if got := macc(m); m.always && got != m.res {
+			fails += 1
+			fmt.eprintfln("FAIL macc %v: got %08x", m, got)
+		}
+	}
+	cpu.fpu_exact = true
+	defer cpu.fpu_exact = false
+	for v in VECTORS {
+		// RSQRT.S keeps the host's rounding
+		if got := run(v); got != v.res && !(v.op == .Rsqrt && v.known == 1) {
+			fails += 1
+			fmt.eprintfln("FAIL exact %v %08x, %08x: PS2 gives %08x, got %08x", v.op, v.fs, v.ft, v.res, got)
+		}
+	}
+	for m in MUL {
+		if got := transmute(u32)cpu.ee_mul(f(m.fs), f(m.ft)); got != m.res {
+			fails += 1
+			fmt.eprintfln("FAIL exact mul %v: got %08x", m, got)
+		}
+	}
+	for m in MACC {
+		if got := macc(m); got != m.res {
+			fails += 1
+			fmt.eprintfln("FAIL exact macc %v: got %08x", m, got)
+		}
+	}
+	return
+}
+
 run :: proc(v: Vector) -> u32 {
 	a, b := f(v.fs), f(v.ft)
 	r: f32
 	switch v.op {
-	case .Add:   r = cpu.fpu_add(a, b)
-	case .Sub:   r = cpu.fpu_sub(a, b)
-	case .Mul:   r = cpu.fpu_mul(a, b)
+	case .Add:   r = cpu.ee_add(a, b)
+	case .Sub:   r = cpu.ee_sub(a, b)
+	case .Mul:   r = cpu.ee_mul(a, b)
+	case .Max:   return cpu.ee_max(v.fs, v.ft)
+	case .Min:   return cpu.ee_min(v.fs, v.ft)
 	case .Div:   r = cpu.fpu_div(a, b)
 	case .Sqrt:  r = cpu.fpu_sqrt(a)
 	case .Rsqrt: r = cpu.fpu_rsqrt(a, b)
@@ -415,6 +480,7 @@ main :: proc() {
 		fails += 1
 	}
 	fails += grid()
+	fails += exact()
 	fails += cvt_s_check()
 	// Ascending EE floats: each key must be above the one before.
 	order := [?]u32{0xffffffff, 0xff800000, 0xff7fffff, 0xbf800000, 0x80800000, 0x00000000,
@@ -441,8 +507,8 @@ main :: proc() {
 		// Rows reach fpu_slow's Add, Sub and Div; fpu_mul and fpu_sqrt
 		// have every case inline.
 		for n, op in want {
-			if (n == 0) != (op == .Mul || op == .Sqrt) || cpu.fallback_fpu_slow[op] != n {
-				fmt.eprintfln("FAIL fallback_fpu_slow[%v] = %d, want %d (nonzero but for Mul and Sqrt)", op, cpu.fallback_fpu_slow[op], n)
+			if (n == 0) != (op != .Add && op != .Sub && op != .Div) || cpu.fallback_fpu_slow[op] != n {
+				fmt.eprintfln("FAIL fallback_fpu_slow[%v] = %d, want %d (nonzero for Add, Sub and Div alone)", op, cpu.fallback_fpu_slow[op], n)
 				fails += 1
 			}
 		}

@@ -227,6 +227,11 @@ spin :: proc(a: ^native.Asm, pc: u32) {
 // (play's ee_key).
 trace_entries: bool
 
+// Whether the EE FPU's adds and multiplies are the console's to the
+// last bit, each a call of cpu.fpu_slow (cpu.fpu_exact): set by the caller
+// from FPU_EXACT, and in the blob's key as trace_entries is.
+fpu_exact: bool
+
 @(private = "file")
 trace :: proc(a: ^native.Asm, entry: u32) {
 	if !trace_entries {return}
@@ -932,19 +937,23 @@ inline_op :: proc(a: ^native.Asm, i: Insn) -> bool {
 			native.mov(a, .B, .A)
 			native.state_load(a, .A, ACC)
 			if i.op == .MADD_S || i.op == .MADDA_S {
-				fpu_calc(a, .Fadd, .Add)
+				fpu_calc(a, .Fadd, .Madd)
 			} else {
-				fpu_calc(a, .Fsub, .Sub)
+				fpu_calc(a, .Fsub, .Msub)
 			}
 			native.state_store(a, fd if i.op == .MADD_S || i.op == .MSUB_S else ACC, .A)
 		case .MAX_S, .MIN_S:
-			// fd = fs when fkey(fs) >= fkey(ft) (MAX) or <= (MIN), else ft
+			// cpu.ee_max, cpu.ee_min: fd = fs when fs >= ft (MAX) or <=
+			// (MIN) as signed words, the other way round when both are
+			// negative, else ft
 			pick_ft, done := native.new_label(a), native.new_label(a)
 			native.state_load(a, .A, fs)
-			fkey(a, .A)
 			native.state_load(a, .B, ft)
-			fkey(a, .B)
+			native.mov(a, .C, .A)
+			native.alu(a, .And, .C, .B)
+			native.alu_imm(a, .Shr, .C, 31)
 			native.set_cond(a, .Ge if i.op == .MAX_S else .Le, .A, .B)
+			native.alu(a, .Xor, .A, .C)
 			native.br_zero(a, .A, pick_ft)
 			native.state_load(a, .A, fs)
 			native.jmp(a, done)
@@ -1362,7 +1371,7 @@ inline_op :: proc(a: ^native.Asm, i: Insn) -> bool {
 
 // The operations of import cpu.fpu_slow, as cpu.Fpu_Op numbers them
 // (tests/ee_native checks).
-Fpu_Op :: enum u32 {Add, Sub, Mul, Div, Sqrt}
+Fpu_Op :: enum u32 {Add, Sub, Mul, Div, Sqrt, Madd, Msub, Exact_Add, Exact_Sub, Exact_Mul, Exact_Madd, Exact_Msub}
 
 // A = cpu.fpu_sqrt of the f32 bits in A: exponent 0 gives +0, and 255,
 // which the EE reads as a number, the root of |A| / 4 with the exponent
@@ -1423,8 +1432,20 @@ br_fspecial :: proc(a: ^native.Asm, r: native.Reg, l: native.Label) {
 // (fpu_mul_special) and an Add or Sub too when an operand or the result
 // has exponent 255 (fpu_wide). Uses B, C and LD. On x86-64 SysV that
 // special path is one routine per op that every site calls (call_shared).
+// A Madd or Msub is the Add or Sub of a product in B, which it gives alone
+// where that went past the largest value. With fpu_exact all but a Div is
+// a call.
 @(private = "file")
 fpu_calc :: proc(a: ^native.Asm, v: native.Vop, op: Fpu_Op) {
+	if fpu_exact {
+		#partial switch op {
+		case .Add: fpu_exact_call(a, .Exact_Add); return
+		case .Sub: fpu_exact_call(a, .Exact_Sub); return
+		case .Mul: fpu_exact_call(a, .Exact_Mul); return
+		case .Madd: fpu_exact_call(a, .Exact_Madd); return
+		case .Msub: fpu_exact_call(a, .Exact_Msub); return
+		}
+	}
 	slow, done := native.new_label(a), native.new_label(a)
 	native.mov(a, .LD, .A)
 	native.float_op(a, v, .LD, .B)
@@ -1436,12 +1457,14 @@ fpu_calc :: proc(a: ^native.Asm, v: native.Vop, op: Fpu_Op) {
 	native.bind(a, slow)
 	if a.arch == .X64_SysV {
 		body: proc(a: ^native.Asm, done: native.Label)
-		switch op {
+		#partial switch op {
+		case .Madd: body = fpu_rare_madd
+		case .Msub: body = fpu_rare_msub
 		case .Add: body = fpu_rare_add
 		case .Sub: body = fpu_rare_sub
 		case .Mul: body = fpu_rare_mul
 		case .Div: body = fpu_rare_div
-		case .Sqrt: panic("r5900: fpu_calc of a root")
+		case: panic("r5900: fpu_calc of a root or an exact operation")
 		}
 		native.call_shared(a, body, host = op != .Mul)
 	} else {
@@ -1450,6 +1473,17 @@ fpu_calc :: proc(a: ^native.Asm, v: native.Vop, op: Fpu_Op) {
 	native.bind(a, done)
 }
 
+// A = cpu.fpu_slow of the exact op of A and B. Uses C.
+@(private = "file")
+fpu_exact_call :: proc(a: ^native.Asm, op: Fpu_Op) {
+	native.mov_imm(a, .C, u32(op))
+	native.call(a, "cpu.fpu_slow", .A, .B, .C)
+}
+
+@(private = "file")
+fpu_rare_madd :: proc(a: ^native.Asm, done: native.Label) {fpu_rare(a, .Madd, done)}
+@(private = "file")
+fpu_rare_msub :: proc(a: ^native.Asm, done: native.Label) {fpu_rare(a, .Msub, done)}
 @(private = "file")
 fpu_rare_add :: proc(a: ^native.Asm, done: native.Label) {fpu_rare(a, .Add, done)}
 @(private = "file")
@@ -1464,11 +1498,24 @@ fpu_rare_div :: proc(a: ^native.Asm, done: native.Label) {fpu_rare(a, .Div, done
 // falling through to it.
 @(private = "file")
 fpu_rare :: proc(a: ^native.Asm, op: Fpu_Op, done: native.Label) {
-	switch op {
+	sub := op == .Sub || op == .Msub
+	#partial switch op {
 	case .Mul:
 		fpu_mul_special(a, done)
 		return
-	case .Add, .Sub:
+	case .Add, .Sub, .Madd, .Msub:
+		if op == .Madd || op == .Msub {
+			// A product of +-FMAX went past the largest value: it is the
+			// result, whatever the accumulator holds.
+			sum := native.new_label(a)
+			native.mov(a, .C, .B)
+			native.alu_imm(a, .And, .C, 0x7fffffff)
+			native.br_cmp_imm(a, .Ne, .C, 0x7fffffff, sum)
+			native.mov(a, .A, .B)
+			if sub {native.alu_imm(a, .Xor, .A, 0x80000000)}
+			native.jmp(a, done)
+			native.bind(a, sum)
+		}
 		wide, call := native.new_label(a), native.new_label(a)
 		for r in ([?]native.Reg{.A, .B, .LD}) {
 			native.mov(a, .C, r)
@@ -1477,10 +1524,9 @@ fpu_rare :: proc(a: ^native.Asm, op: Fpu_Op, done: native.Label) {
 		}
 		native.jmp(a, call)
 		native.bind(a, wide)
-		fpu_wide(a, op == .Sub)
+		fpu_wide(a, sub)
 		native.jmp(a, done)
 		native.bind(a, call)
-	case .Div, .Sqrt:
 	}
 	native.mov_imm(a, .C, u32(op))
 	native.call(a, "cpu.fpu_slow", .A, .B, .C)
@@ -1934,6 +1980,8 @@ cache_syncs :: proc(s: Step) -> int {
 			return 1
 		case .ADD_S, .SUB_S, .DIV_S, .ADDA_S, .SUBA_S, .RSQRT_S:
 			return 1 // fpu_calc's cpu.fpu_slow
+		case .MUL_S, .MULA_S:
+			return 1 if fpu_exact else 0
 		case .MADD_S, .MSUB_S, .MADDA_S, .MSUBA_S:
 			return 1
 		case .CFC2:

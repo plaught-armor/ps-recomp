@@ -8,6 +8,7 @@ odin run tests/coldsort -collection:ps=.
 odin run tests/native -collection:ps=.
 odin run tests/blob_arch -collection:ps=.
 odin run tests/ee_native -collection:ps=.
+odin run tests/ee_native -collection:ps=. -- exact
 odin run tests/wasm_sigs -collection:ps=.
 odin run tests/wasm_ctx_only -collection:ps=.
 odin run tests/vu_capture_delta -collection:ps=.

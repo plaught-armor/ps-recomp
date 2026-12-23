@@ -420,19 +420,19 @@ exec_base :: proc(i: r5900.Insn) #no_bounds_check {
 	case .MOV_S: f[fd] = f[fs]
 	case .NEG_S: f[fd].u = f[fs].u ~ 0x80000000
 	case .ABS_S: f[fd].u = f[fs].u & 0x7fffffff
-	case .ADD_S: f[fd].f = cpu.fpu_add(f[fs].f, f[ft].f)
-	case .SUB_S: f[fd].f = cpu.fpu_sub(f[fs].f, f[ft].f)
-	case .MUL_S: f[fd].f = cpu.fpu_mul(f[fs].f, f[ft].f)
+	case .ADD_S: f[fd].f = cpu.ee_add(f[fs].f, f[ft].f)
+	case .SUB_S: f[fd].f = cpu.ee_sub(f[fs].f, f[ft].f)
+	case .MUL_S: f[fd].f = cpu.ee_mul(f[fs].f, f[ft].f)
 	case .DIV_S: f[fd].f = cpu.fpu_div(f[fs].f, f[ft].f)
-	case .MADD_S:  f[fd].f = cpu.fpu_add(c.acc.f, cpu.fpu_mul(f[fs].f, f[ft].f))
-	case .MSUB_S:  f[fd].f = cpu.fpu_sub(c.acc.f, cpu.fpu_mul(f[fs].f, f[ft].f))
-	case .MULA_S:  c.acc.f = cpu.fpu_mul(f[fs].f, f[ft].f)
-	case .ADDA_S:  c.acc.f = cpu.fpu_add(f[fs].f, f[ft].f)
-	case .SUBA_S:  c.acc.f = cpu.fpu_sub(f[fs].f, f[ft].f)
-	case .MADDA_S: c.acc.f = cpu.fpu_add(c.acc.f, cpu.fpu_mul(f[fs].f, f[ft].f))
-	case .MSUBA_S: c.acc.f = cpu.fpu_sub(c.acc.f, cpu.fpu_mul(f[fs].f, f[ft].f))
-	case .MAX_S: f[fd] = cpu.fkey(f[fs].f) >= cpu.fkey(f[ft].f) ? f[fs] : f[ft]
-	case .MIN_S: f[fd] = cpu.fkey(f[fs].f) <= cpu.fkey(f[ft].f) ? f[fs] : f[ft]
+	case .MADD_S:  f[fd].f = cpu.ee_madd(c.acc.f, cpu.ee_mul(f[fs].f, f[ft].f))
+	case .MSUB_S:  f[fd].f = cpu.ee_msub(c.acc.f, cpu.ee_mul(f[fs].f, f[ft].f))
+	case .MULA_S:  c.acc.f = cpu.ee_mul(f[fs].f, f[ft].f)
+	case .ADDA_S:  c.acc.f = cpu.ee_add(f[fs].f, f[ft].f)
+	case .SUBA_S:  c.acc.f = cpu.ee_sub(f[fs].f, f[ft].f)
+	case .MADDA_S: c.acc.f = cpu.ee_madd(c.acc.f, cpu.ee_mul(f[fs].f, f[ft].f))
+	case .MSUBA_S: c.acc.f = cpu.ee_msub(c.acc.f, cpu.ee_mul(f[fs].f, f[ft].f))
+	case .MAX_S: f[fd].u = cpu.ee_max(f[fs].u, f[ft].u)
+	case .MIN_S: f[fd].u = cpu.ee_min(f[fs].u, f[ft].u)
 	case .C_F_S:  c.fcr31 &= ~u32(cpu.FCR31_C)
 	case .C_EQ_S: cpu.fcond(cpu.fkey(f[fs].f) == cpu.fkey(f[ft].f))
 	case .C_LT_S: cpu.fcond(cpu.fkey(f[fs].f) < cpu.fkey(f[ft].f))

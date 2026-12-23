@@ -143,6 +143,13 @@ trap_taken :: proc(w: u32, x, y: u64) -> bool {
 #assert(int(r5900.Fpu_Op.Mul) == int(cpu.Fpu_Op.Mul))
 #assert(int(r5900.Fpu_Op.Div) == int(cpu.Fpu_Op.Div))
 #assert(int(r5900.Fpu_Op.Sqrt) == int(cpu.Fpu_Op.Sqrt))
+#assert(int(r5900.Fpu_Op.Madd) == int(cpu.Fpu_Op.Madd))
+#assert(int(r5900.Fpu_Op.Msub) == int(cpu.Fpu_Op.Msub))
+#assert(int(r5900.Fpu_Op.Exact_Add) == int(cpu.Fpu_Op.Exact_Add))
+#assert(int(r5900.Fpu_Op.Exact_Sub) == int(cpu.Fpu_Op.Exact_Sub))
+#assert(int(r5900.Fpu_Op.Exact_Mul) == int(cpu.Fpu_Op.Exact_Mul))
+#assert(int(r5900.Fpu_Op.Exact_Madd) == int(cpu.Fpu_Op.Exact_Madd))
+#assert(int(r5900.Fpu_Op.Exact_Msub) == int(cpu.Fpu_Op.Exact_Msub))
 
 // Shift counts, signs and carries across the word boundary.
 @(rodata)
@@ -247,6 +254,10 @@ UNALIGNED_OFF :: 5
 ENTRY :: 0x00100000
 
 main :: proc() {
+	// With the argument exact, the same checks of code compiled for
+	// PS_FPU_EXACT=1, whose adds and multiplies are the console's.
+	r5900.fpu_exact = len(os.args) > 1 && os.args[1] == "exact"
+	cpu.fpu_exact = r5900.fpu_exact
 	cases := [?]Case {
 		{special(0x14), .DSLLV},
 		{special(0x16), .DSRLV},
@@ -1210,7 +1221,7 @@ main :: proc() {
 	failed += check_branch(arch)
 	failed += check_slow_cache(arch)
 	failed += check_slow_cache(arch, full = true)
-	failed += check_fpu_rare(arch)
+	if !cpu.fpu_exact {failed += check_fpu_rare(arch)} // exact code has no fast path to share one of
 	failed += check_load_ext(arch)
 	failed += check_fastmem(arch)
 	checks += 10 + JALR_CHECKS + BRANCH_CHECKS * len(VALS) * len(VALS)

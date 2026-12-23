@@ -680,6 +680,18 @@ fsub :: #force_inline proc "contextless" (a, b: f32) -> f32 {
 	return cpu.fpu_slow(.Sub, a, b)
 }
 
+// cpu.ee_madd and cpu.ee_msub, not exact: a product past the largest value
+// is the result alone.
+fmadd :: #force_inline proc "contextless" (acc, p: f32) -> f32 {
+	if transmute(u32)p & 0x7fffffff == cpu.FMAX {return p}
+	return fadd(acc, p)
+}
+
+fmsub :: #force_inline proc "contextless" (acc, p: f32) -> f32 {
+	if transmute(u32)p & 0x7fffffff == cpu.FMAX {return transmute(f32)(transmute(u32)p ~ 0x80000000)}
+	return fsub(acc, p)
+}
+
 fmul :: #force_inline proc "contextless" (a, b: f32) -> f32 {
 	r := a * b
 	if !(fspecial(a) | fspecial(b) | fspecial(r)) {return r}
