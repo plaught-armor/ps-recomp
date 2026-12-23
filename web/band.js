@@ -11,6 +11,7 @@
 // gave, sets IDLE, then stores 1 at done (in the module's memory) and
 // notifies it, which is what the module waits on to free the stack.
 
+import { errorText } from "./layout.js";
 import { monotonicNs } from "./wasi.js";
 
 const CTL_WORDS = 8;
@@ -116,7 +117,7 @@ export async function bandWorker({ module, memory, ctl, id }, ready, log) {
 		} catch (e) {
 			// The module waits on the worker's jobs forever: the run hangs
 			// here, as a native one would stop on a thread's trap.
-			log(`band worker ${id}: ${e?.stack ?? e}\n`);
+			log(`band worker ${id}: ${errorText(e)}\n`);
 			return;
 		}
 		Atomics.store(ctl, at, IDLE);

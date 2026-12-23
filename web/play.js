@@ -63,7 +63,7 @@
 // check it (tools/gamedata) and open a pull request adding it under games/.
 import { SCANCODE_OF_CODE } from "./keys.js";
 import { LEARN_OUT, learnArgs, learnDeliver, learnSeed, VU_OUT, vuArgs, vuSeed } from "./learn.js";
-import { AUDIO, CONTROL, EV, NET, PAD, PRESENT } from "./layout.js";
+import { AUDIO, CONTROL, EV, NET, PAD, PRESENT, errorText } from "./layout.js";
 import { serveLink } from "./net.js";
 import { Present } from "./present.js";
 import { forget, storedNames } from "./readers.js";
@@ -1291,7 +1291,7 @@ async function postReport(report) {
 }
 
 main().catch((e) => {
-	errors.push(String(e?.stack ?? e));
+	errors.push(errorText(e));
 	log(`${e.message}\n`);
 	if (test) postReport({ isolated: crossOriginIsolated, errors, userAgent: navigator.userAgent });
 });

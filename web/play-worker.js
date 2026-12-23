@@ -5,7 +5,7 @@ import { Bands, NO_BAND } from "./band.js";
 import { buildId, NetImports, NO_NET } from "./net.js";
 import { LearnImports, NO_LEARN, NO_SDL, NO_VU, VuImports } from "./learn.js";
 import { dataLoad, dataSave, discOf, openStored, store } from "./readers.js";
-import { CONTROL } from "./layout.js";
+import { CONTROL, errorText } from "./layout.js";
 import { HostState, NO_STATE } from "./state.js";
 import { CARDS_VER, stateOpen } from "./store.js";
 import { Native } from "./native.js";
@@ -410,7 +410,7 @@ onmessage = async ({ data }) => {
 		if (t1 !== null) times.runMs = Math.round(performance.now() - t1);
 		await save(false);
 		const files = written();
-		postMessage({ error: String(e?.stack ?? e), times, files }, buffers(files));
+		postMessage({ error: errorText(e), times, files }, buffers(files));
 	} finally {
 		disc?.close();
 	}

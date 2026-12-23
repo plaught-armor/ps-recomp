@@ -1,4 +1,5 @@
 // The converter Worker: runs recomp.wasm on the disc files (web/readers.js).
+import { errorText } from "./layout.js";
 import { discOf } from "./readers.js";
 import { Wasi } from "./wasi.js";
 
@@ -22,6 +23,6 @@ onmessage = async ({ data: { files, urls, image, arch } }) => {
 		const out = [...wasi.files()].map(([name, b]) => ({ name, buffer: b.buffer, size: b.length }));
 		postMessage({ done: { code, ms, stats: wasi.stats, out } }, out.map((o) => o.buffer));
 	} catch (e) {
-		postMessage({ error: String(e?.stack ?? e) });
+		postMessage({ error: errorText(e) });
 	}
 };

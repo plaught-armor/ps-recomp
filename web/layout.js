@@ -156,3 +156,11 @@ export const KIND = { BGRX: 0, BGRA: 1, RGBA: 2 };
 
 // SDL_BlendMode.
 export const BLEND = { NONE: 0, BLEND: 1, ADD: 2, MOD: 4, MUL: 8 };
+
+// An error for a log: its stack, which in Safari's engine (JavaScriptCore)
+// does not say what the error was.
+export function errorText(e) {
+	const stack = e?.stack;
+	if (!stack) return String(e);
+	return String(stack).includes(e.message) ? stack : `${e.name}: ${e.message}\n${stack}`;
+}
