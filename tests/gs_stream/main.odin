@@ -21,6 +21,7 @@ import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:slice"
+import "core:hash/xxhash"
 import "ps:core"
 import "ps:ps2/gs"
 import mem "ps:ps2/mem"
@@ -574,6 +575,79 @@ main :: proc() {
 	gs.state.transfer = gs.transfer
 	gs.gs_snap()
 	core.host_allocator = context.allocator
+	when ODIN_ARCH == .wasm32 {ring_test()} else {native_test()}
+}
+
+// Scenes to the ring, in a wasm build: run.mjs holds the consumer, which
+// draws them with its own GS and answers READBACKs. Each scene's memory and
+// local-to-host bytes, brought back, against the software GS's. Then the
+// consumer goes silent as lost, and the software GS draws again.
+when ODIN_ARCH == .wasm32 {
+	@(private = "file")
+	ring_test :: proc() {
+		RING_SCENES :: 3 // a kind
+		if len(os.args) == 2 && os.args[1] == "none" {
+			if gs.gss_live_start(1) || gs.gss_on {
+				fmt.eprintln("FAIL streaming with no consumer")
+				os.exit(1)
+			}
+			fmt.println("gs_stream ring: ok, no consumer, the software GS draws")
+			return
+		}
+		mem_hash, host_hash: [len(Kind) * RING_SCENES]u64
+		draw :: proc(n: int) -> (u64, u64) {
+			k, s := Kind(n / RING_SCENES), u64(7000 + n)
+			begin(s)
+			scene(k, s)
+			gs.gss_sync()
+			return xxhash.XXH3_64_default(slice.to_bytes(gs.vram[:])), len(host) == 0 ? 0 : xxhash.XXH3_64_default(host[:])
+		}
+		for i in 0 ..< len(mem_hash) {mem_hash[i], host_hash[i] = draw(i)}
+		if !gs.gss_live_start(1) {
+			fmt.eprintln("FAIL the consumer did not attach")
+			os.exit(1)
+		}
+		failed := 0
+		for i in 0 ..< len(mem_hash) {
+			m, h := draw(i)
+			if m != mem_hash[i] || h != host_hash[i] {
+				fmt.eprintfln("FAIL ring scene %d (%v): memory %v, host bytes %v", i, Kind(i / RING_SCENES), m == mem_hash[i], h == host_hash[i])
+				failed += 1
+			}
+			if !gs.gss_live {
+				fmt.eprintln("FAIL the consumer was lost at scene", i)
+				os.exit(1)
+			}
+		}
+		st := gs.gss_stats
+		fmt.println("records", st.records)
+		fmt.println("words", st.words, "waits", st.waits, "readbacks: host", st.rb_host, "clut", st.rb_clut, "copy", st.rb_copy)
+		// The register write that tells run.mjs's consumer to go: a SCANOUT
+		// with a background no scene shows.
+		(^u64)(&mem.gsregs[0x00])^ = 0
+		(^u64)(&mem.gsregs[0xe0])^ = 0xdead_0bad
+		gs.scanout()
+		for i := 0; i < 8 && gs.gss_live; i += 1 {gs.scanout()}
+		if gs.gss_live || gs.gss_on {
+			fmt.eprintln("FAIL the consumer is gone and the stream goes on")
+			failed += 1
+		}
+		for i in 0 ..< 6 {
+			m, h := draw(i)
+			if m != mem_hash[i] || h != host_hash[i] {
+				fmt.eprintfln("FAIL scene %d after the consumer was lost", i)
+				failed += 1
+			}
+		}
+		if failed > 0 {os.exit(1)}
+		fmt.println("gs_stream ring: ok,", len(mem_hash), "scenes")
+	}
+}
+
+when ODIN_ARCH != .wasm32 {
+
+@(private = "file")
+native_test :: proc() {
 	if len(os.args) >= 3 && os.args[1] == "write" {
 		bad := 0
 		out := proc(kind: Kind, s: u64, dir: string) -> bool {
@@ -726,6 +800,16 @@ main :: proc() {
 	fmt.println("gs_stream: ok")
 }
 
+@(private = "file")
+reset :: proc(p: ^gs.Gss_Player) {
+	for q in p.pics {delete(q.px)}
+	clear(&p.pics)
+	p.vram = {}
+	p.bad, p.readbacks = 0, 0
+}
+
+}
+
 // The GS's saved state, as snapshots see it.
 @(private = "file")
 regions: [dynamic][]u8
@@ -739,14 +823,6 @@ regions_get :: proc() {
 
 @(private = "file")
 core_bytes :: proc(p: ^$T) -> []u8 {return ([^]u8)(p)[:size_of(T)]}
-
-@(private = "file")
-reset :: proc(p: ^gs.Gss_Player) {
-	for q in p.pics {delete(q.px)}
-	clear(&p.pics)
-	p.vram = {}
-	p.bad, p.readbacks = 0, 0
-}
 
 @(private = "file")
 same_pics :: proc(a, b: []gs.Gss_Pic) -> bool {
