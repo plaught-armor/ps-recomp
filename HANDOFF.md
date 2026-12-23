@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 20:26 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 20:29 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -46,7 +46,7 @@ message, so the next one to read it knows why.
 | Branch | What | State |
 |---|---|---|
 | `claude/phone-join` | **Start from this one.** The engine and the web player with every finished part in it: saves, touch, the free discs, faster VU maths, ports as pages, the PS1 and PS2 fixes and the WebGPU GS | Done at 311398c and checked (`handoff/join.md`). Waits for the owner's playtest before main |
-| `claude/android-app` | The Android app, now drawing PS2 games on the graphics chip (the WebGPU GS's shaders on Vulkan 1.1) once a self-check on the phone passes, else in software | Done at edcf53b, a test APK given to the owner. 767 recorded scenes and 9 discs exact on software Vulkan. Run on one phone: the free game went from 31% to 99.8% of frames on time (below). `tests/gs_hw` timed out after 300 s, no result |
+| `claude/android-app` | The Android app, now drawing PS2 games on the graphics chip (the WebGPU GS's shaders on Vulkan 1.1) once a self-check on the phone passes, else in software | Done at edcf53b, a test APK given to the owner. 767 recorded scenes and 9 discs exact on software Vulkan. Run on one phone: the free game and two of three stress scenes run at full speed (below). `tests/gs_hw` timed out after 300 s, no result |
 | `claude/phone-gsgpu` | The WebGPU GS | Done at 38d51db, off by default: `play.html?gpu=1` or `?gpu=exact`. Word-exact on a CPU stand-in for a GPU. Right on a real phone too, and fast enough for most scenes there (below) |
 | `claude/phone-ps1exact` | PS1: BIOS calls, plain interpreter, GPU, timers, CD, MDEC, pads, and a small free PS1 game | Done at fbc630b. No commercial game tried |
 | `claude/phone-ps2exact` | PS2: PAL timing, EFU, FPU, VIF, IOP and kernel calls | Done at a25da7a. No commercial game tried |
@@ -74,13 +74,22 @@ and two hidden discs, every picture exact. Not timed on a phone yet.
 
 ## What was measured
 
-- **The app on a real phone** (`handoff/appcheck1-android.txt`; Android 17, Arm
-  GPU, build edcf53b). Our free PS2 game: 31.3% of frames on time drawn in
-  software, 99.8% (59.95 a second) drawn on the graphics chip. The triangle
-  stress scene: 35.7 and 50.8 frames a second. What is left is VU1 (13.4 ms of
-  19.7 there), on one core while the others idle. The performance hints did not
-  help: that scene ran faster without them (24.6 against 28.0 ms), one run each.
-  The check stopped at its seventh of ten runs, cause not known yet.
+- **The app on a real phone** (`handoff/appcheck1-android.txt` and
+  `appcheck2-android.txt`; Android 17, Arm GPU, build edcf53b). Frames a second,
+  drawn in software and on the graphics chip:
+
+  | Scene | Software | Chip | On time, chip |
+  |---|---|---|---|
+  | windward, the free game | 58.7, 58.6 | 60.0, 60.0 | 99.8%, 99.0% |
+  | fill, many see-through layers | 12.2 | 59.9 | 100% |
+  | rtt, shadows, haze and glow | 26.0 | 59.9 | 100% |
+  | tris, a triangle stress test | 35.7, 35.6 | 50.8, 32.0 | 0% |
+
+  tris differs that much between the two checks because the phone ran its core
+  slower the second time (2,049 against 2,850 MHz seen), with no heat reported.
+  What is left there is VU1, on one core while the others idle: 13.4 and 18.0 ms
+  of a frame. The performance hints helped in check 2 and hurt in check 1, so
+  that is open. Check 1 stopped at its seventh run, check 2 did not.
 - One Android phone in Chrome, with the speed page: code 8.7 ms and drawing
   4.2 ms a frame at best. Paced at 60 Hz for 31 s both got about twice to four
   times slower (18.1 and 17.3 ms) and 1.2% of frames were on time. The likely

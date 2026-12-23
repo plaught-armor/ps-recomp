@@ -1,0 +1,13 @@
+ps-recomp phone check 2, same app (0.1.1247-edcf53b) and phone as check 1, all ten runs, 2026-12-23
+run                       on time   fps    work ms  95%    worst  VU1    GIF    GPU    GS_RECORD  PRESENT  clock seen
+Free game, software        40.0%   58.64   16.62   20.54  26.99  12.84   6.87   -      -         1.65     2735
+Free game, chip            99.0%   60.00   12.93   15.31  24.16   7.06   0.31   7.78   1.12      3.15     1795
+Triangles, software         0.0%   35.58   28.07   34.07  45.15  22.60   8.52   -      -         1.09     2177
+Triangles, chip             0.0%   31.95   31.23   33.64  47.88  17.97   0.92  13.70   3.30      5.21     2049
+Triangles, sw, no help      0.0%   28.85   34.64   40.86  48.08  28.67  11.04   -      -         1.41     1997
+Triangles, sw, stay awake   0.0%   29.19   34.22   37.97  49.19  28.47  10.90   -      -         1.41     1845
+Fill, software              0.0%   12.23   81.70   87.60  92.91  17.42   8.78   -      -        60.87     1715
+Fill, chip                100.0%   59.89   12.15   14.70  15.98   5.99   0.27  13.45   1.06      3.43     1899
+Render to texture, sw       0.0%   26.03   38.37   45.75  51.40  19.32  23.89   -      -         4.75     2363
+Render to texture, chip   100.0%   59.93   12.04   14.28  15.43   6.31   0.24   9.75   1.13      3.21     1557
+Last stops: none. Heat 0 throughout, headroom 0.69 to 0.73 (check 1: 0.58 to 0.74).
