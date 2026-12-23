@@ -4,6 +4,7 @@
 package play
 
 import "core:fmt"
+import "core:os"
 
 launcher :: proc(exe: string) -> int {
 	fmt.eprintln("play: no launcher on wasm; give a disc image")
@@ -14,3 +15,9 @@ export :: proc(image, dir: string) -> int {
 	fmt.eprintln("play: no export on wasm")
 	return 2
 }
+
+// No loading screen either: a page has its own (loading.odin).
+loading_begin :: proc() {}
+loading_end :: proc() -> bool {return false}
+loading_stopped :: proc() -> bool {return false}
+loading_relay :: proc(r: ^os.File, p: os.Process, step: string) -> string {return relay(r)}
