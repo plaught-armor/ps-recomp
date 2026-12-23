@@ -1666,6 +1666,58 @@ mfifo_hold :: proc() {
 	}
 }
 
+// The VIF registers that show what the codes set, as the EE reads them, and
+// STMOD 3 and a WL of 0, which ps2autotests dma/vif shows.
+@(private = "file")
+vif_regs :: proc() {
+	want :: proc(id: int, o, w: u32) {
+		if got, ok := vu.vif_reg_read(id, o); !ok || got != w {fail("vif%d register %03x: %08x (%v), want %08x", id, o, got, ok, w)}
+	}
+	v := &vu.vifs[1]
+	was := v^
+	defer {
+		delete(v.hold)
+		v^ = was
+		mem.hw_reg(0x3c00)^ = 0
+		mem.hw_reg(0x3c30)^ = 0
+	}
+	v^ = {id = 1, vu = was.vu}
+	mem.hw_reg(0x3c00)^ = 0
+	feed(v, 0x01000404, 0x02000021, 0x03000100, 0x05000002, 0x04000033, 0x07001234)
+	feed(v, 0x20000000, 0x55aa55aa, 0x30000000, 1, 2, 3, 4, 0x31000000, 5, 6, 7, 8)
+	want(1, 0x40, 0x0404) // CYCLE
+	want(1, 0x50, 2) // MODE
+	want(1, 0x70, 0x55aa55aa) // MASK
+	want(1, 0x90, 0x33) // ITOPS
+	want(1, 0xa0, 0x100) // BASE
+	want(1, 0xb0, 0x21) // OFST
+	want(1, 0x30 + 0xd0, 1) // R0
+	want(1, 0x130, 4) // R3
+	want(1, 0x170, 8) // C3
+	want(1, 0x00, vu.VIF_STAT_MRK) // STAT
+	if m := mem.hw_reg(0x3c30)^; m != 0x1234 {fail("vif1 MARK: %x, want 1234", m)}
+
+	// A code that waits for its data: NUM, CODE and VPS say so.
+	feed(v, 0x6c020010, 1, 2, 3, 4)
+	want(1, 0x60, 2)
+	want(1, 0x80, 0x6c020010)
+	want(1, 0x00, vu.VIF_STAT_MRK | vu.VIF_STAT_VPS_DATA)
+	feed(v, 5, 6, 7, 8)
+	want(1, 0x60, 0)
+	want(1, 0x00, vu.VIF_STAT_MRK)
+
+	// STMOD 3: the data goes to the row as it is, and to VU memory.
+	feed(v, 0x20000000, 0, 0x05000003, 0x6c010020, 11, 12, 13, 14)
+	want(1, 0x100, 11)
+	want(1, 0x130, 14)
+	if w := vu.vu1_mem[0x200]; w != 11 {fail("vif1 STMOD 3: %d in VU memory, want 11", w)}
+	// WL 0 is 256.
+	feed(v, 0x01000004)
+	if v.wl != 256 {fail("vif1 STCYCL with WL 0: %d, want 256", v.wl)}
+	want(1, 0x40, 4)
+	if _, ok := vu.vif_reg_read(0, 0xa0); ok {fail("vif0 has no BASE")}
+}
+
 // The EFU against the console's results in ps2autotests vu/lower/efu: to the
 // bit but for EEXP, whose last bits are not known.
 @(private = "file")
@@ -2827,6 +2879,7 @@ main :: proc() {
 	spr_high()
 	mfifo()
 	mfifo_hold()
+	vif_regs()
 	window()
 	efu_series()
 	clip_bits()
