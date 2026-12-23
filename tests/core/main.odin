@@ -271,6 +271,7 @@ main :: proc() {
 	test_hello()
 	test_peer_hash()
 	test_heap_full()
+	test_pad_device()
 	core.snap_init(1 << 20)
 	core.snap_add(&frame)
 	core.snap_add(&coded)

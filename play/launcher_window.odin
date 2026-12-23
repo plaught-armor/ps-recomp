@@ -17,6 +17,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "ps:core"
+import ui "ps:launcher"
 import sdl "vendor:sdl2"
 
 // A held direction repeats after REPEAT_FIRST ms, then every REPEAT_NEXT.
@@ -24,12 +25,6 @@ import sdl "vendor:sdl2"
 REPEAT_FIRST :: 400
 @(private = "file")
 REPEAT_NEXT :: 80
-
-// A press on a game or a setting held this long, in ms, and moved less than
-// a text line, opens its action list (Action.Actions): a touch screen's
-// route to what keys do.
-@(private = "file")
-LONG_PRESS :: 500
 
 // A stick past this (of 32767) is a direction.
 @(private = "file")
@@ -41,7 +36,6 @@ WINDOW_W :: 960
 @(private = "file")
 WINDOW_H :: 720
 
-@(private = "file")
 Window :: struct {
 	win:      ^sdl.Window,
 	renderer: ^sdl.Renderer,
@@ -52,10 +46,7 @@ Window :: struct {
 	next:     u32, // when it next repeats, SDL ticks (ms, wrapping)
 	stick:    Action, // the direction the left stick points
 	trigger:  [2]bool, // the left and right triggers pressed past STICK_DEADZONE
-	pressing: bool, // a press on a game or a setting, not yet long (LONG_PRESS)
-	press_at: u32, // its start, SDL ticks
-	press_x:  int, // its point in the picture
-	press_y:  int,
+	clean:    bool, // the texture holds the last picture
 	back:     bool, // Android's Back closes what is open (core.back_launcher)
 }
 
@@ -72,6 +63,9 @@ launcher :: proc(exe: string) -> int {
 		return 1
 	}
 	defer sdl.Quit()
+	// The controller database's mappings, and DEVICE= pinning the footer's
+	// prompts, as in a game.
+	core.input_init(false)
 	w: Window
 	w.win = sdl.CreateWindow("ps-recomp", sdl.WINDOWPOS_CENTERED, sdl.WINDOWPOS_CENTERED, WINDOW_W, WINDOW_H, {.RESIZABLE})
 	if w.win == nil {
@@ -79,7 +73,7 @@ launcher :: proc(exe: string) -> int {
 		return 1
 	}
 	defer sdl.DestroyWindow(w.win)
-	sdl.SetWindowMinimumSize(w.win, LAYOUT_W, LAYOUT_H)
+	sdl.SetWindowMinimumSize(w.win, ui.LAYOUT_W, ui.LAYOUT_H)
 	w.renderer = sdl.CreateRenderer(w.win, -1, {})
 	if w.renderer == nil {
 		fmt.eprintln("SDL_CreateRenderer:", sdl.GetError())
@@ -98,9 +92,19 @@ launcher :: proc(exe: string) -> int {
 		if !window_fit(&w, &l) {
 			return 1
 		}
-		l.vblank = u64(sdl.GetTicks()) / PAL_VBLANK_MS
+		ui.clock(&l, u64(sdl.GetTicks()))
 		launcher_draw(&l, w.px)
-		sdl.UpdateTexture(w.tex, nil, raw_data(w.px), i32(w.w * 4))
+		if l.view.everything || !w.clean {
+			sdl.UpdateTexture(w.tex, nil, raw_data(w.px), i32(w.w * 4))
+			w.clean = true
+		} else {
+			for r in l.view.damage[:l.view.damages] {
+				if r.w > 0 && r.h > 0 {
+					to := sdl.Rect{i32(r.x), i32(r.y), i32(r.w), i32(r.h)}
+					sdl.UpdateTexture(w.tex, &to, raw_data(w.px[r.y * w.w + r.x:]), i32(w.w * 4))
+				}
+			}
+		}
 		sdl.RenderClear(w.renderer)
 		sdl.RenderCopy(w.renderer, w.tex, nil, nil)
 		sdl.RenderPresent(w.renderer)
@@ -119,8 +123,7 @@ launcher :: proc(exe: string) -> int {
 			}
 		}
 		l.forget = .None
-		switch cmd {
-		case .None:
+		#partial switch cmd {
 		case .Quit:
 			return 0
 		case .Launch:
@@ -145,7 +148,7 @@ launcher :: proc(exe: string) -> int {
 				return 1
 			}
 			if !ok {
-				launcher_toast(&l, fmt.tprintf("The run failed: %s", last if last != "" else "(it printed nothing)"))
+				ui.say(&l, fmt.tprintf("The game stopped: %s", last if last != "" else "(it printed nothing)"), true)
 			}
 		case .Add:
 			// The activity opens the picker and drops each disc picked
@@ -158,7 +161,7 @@ launcher :: proc(exe: string) -> int {
 		case .Export:
 			if home, err := os.user_home_dir(context.temp_allocator); err != nil {
 				fmt.eprintln("play: no home directory to export to:", err)
-				launcher_toast(&l, "The export failed (see the terminal).")
+				ui.say(&l, "The export failed (see the terminal).", true)
 			} else {
 				root, _ := filepath.join({home, "ps-recomp-ports"}, context.temp_allocator)
 				launcher_export(&l, root)
@@ -187,10 +190,10 @@ window_fit :: proc(w: ^Window, l: ^Launcher) -> bool {
 		return false
 	}
 	delete(w.px)
-	w.w, w.h = int(ow), int(oh)
+	w.w, w.h, w.clean = int(ow), int(oh), false
+	l.view.onto = nil // a new picture, even where the old one was
 	w.px = make([]u32, w.w * w.h)
-	// A phone scales by its density: the picture size rule draws letters
-	// a millimetre high there.
+	// A phone's points are its density's.
 	dpi: f32
 	when ODIN_PLATFORM_SUBTARGET == .Android {
 		if sdl.GetDisplayDPI(sdl.GetWindowDisplayIndex(w.win), &dpi, nil, nil) != 0 {
@@ -215,24 +218,32 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		}
 		timeout = i32(w.next - now)
 	}
-	if w.pressing {
-		held := i32(sdl.GetTicks() - w.press_at)
-		if held >= LONG_PRESS {
-			w.pressing = false
-			return long_press(w, l)
+	if left := i32(ui.press_wait(l, u64(sdl.GetTicks()))); left >= 0 {
+		if left == 0 {
+			return ui.press_long(l)
 		}
-		timeout = LONG_PRESS - held if timeout < 0 else min(timeout, LONG_PRESS - held)
+		timeout = left if timeout < 0 else min(timeout, left)
 	}
 	// A PS1 icon's next frame: a redraw then.
 	if n := launcher_next_frame(l); n >= 0 {
-		ms := i32(max(int(l.vblank + u64(n)) * PAL_VBLANK_MS - int(sdl.GetTicks()), 1))
+		ms := i32(max(int(l.vblank + u64(n)) * ui.PAL_VBLANK_MS - int(sdl.GetTicks()), 1))
 		timeout = ms if timeout < 0 else min(timeout, ms)
 	}
 	e: sdl.Event
 	if !sdl.WaitEventTimeout(&e, timeout) {
 		return .None
 	}
+	return window_event(w, l, e)
+}
+
+// What event e does. With no window (w.win nil, a test) a point of the mouse
+// is the picture's.
+window_event :: proc(w: ^Window, l: ^Launcher, e: sdl.Event) -> Action {
 	core.input_event(e) // controller hotplug
+	#partial switch e.type {
+	case .KEYDOWN, .CONTROLLERBUTTONDOWN, .CONTROLLERAXISMOTION, .MOUSEBUTTONDOWN, .MOUSEMOTION, .MOUSEWHEEL, .DROPFILE, .WINDOWEVENT:
+		l.input_at = u64(sdl.GetTicks())
+	}
 	if e.type == core.BACK_EVENT {
 		// Android's Back, while core.back_launcher has it close.
 		return .Back if e.user.code == i32(core.Back.Close) else .None
@@ -260,6 +271,10 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 			return .Next_Disc
 		case .RETURN, .KP_ENTER:
 			return .Ok
+		case .S:
+			return .Actions
+		case .A:
+			return .Saves
 		case .ESCAPE, .BACKSPACE:
 			return .Back
 		case .TAB:
@@ -292,9 +307,9 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		case .B:
 			return .Back
 		case .X:
-			return .Menu
+			return ui.pad_x(l)
 		case .Y:
-			return launcher_y(l)
+			return ui.pad_y(l)
 		case .START:
 			return .Launch
 		}
@@ -344,37 +359,14 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		if e.button.button != sdl.BUTTON_LEFT {
 			return .None
 		}
-		mx, my := mouse_x(w, e.button.x), mouse_y(w, e.button.y)
-		w.pressing = false
-		if l.popup != .None {
-			// A tap picks a row; off the rows it closes the popup.
-			i := launcher_popup_at(l, mx, my)
-			if i < 0 {
-				return .Back
-			}
-			l.popup_row = i
-			return .Ok
-		}
-		r := launcher_row_at(l, mx, my) if l.screen == .Settings else launcher_block_at(l, mx, my)
-		if r < 0 {
-			return .Add if launcher_add_at(l, mx, my) else .None
-		}
-		again := r == (l.row if l.screen == .Settings else l.game)
-		if l.screen == .Settings {
-			l.row = r
-		} else {
-			launcher_select_row(l, r)
-		}
-		if again && e.button.clicks >= 2 {
-			return .Ok
-		}
-		w.pressing, w.press_at, w.press_x, w.press_y = true, sdl.GetTicks(), mx, my
-		return .None
+		a, cmd := ui.pointer_down(l, mouse_x(w, e.button.x), mouse_y(w, e.button.y), int(e.button.clicks), u64(sdl.GetTicks()))
+		launcher_do(l, cmd)
+		return a
 	case .MOUSEBUTTONUP:
-		w.pressing = false
+		return ui.pointer_up(l)
 	case .MOUSEMOTION:
-		if w.pressing && max(abs(mouse_x(w, e.motion.x) - w.press_x), abs(mouse_y(w, e.motion.y) - w.press_y)) >= l.layout.line {
-			w.pressing = false
+		if e.motion.state & sdl.BUTTON_LMASK != 0 {
+			return ui.pointer_move(l, mouse_x(w, e.motion.x), mouse_y(w, e.motion.y))
 		}
 	case .DROPBEGIN:
 		// Every file of one drop, to DROPCOMPLETE, gets one toast.
@@ -404,17 +396,6 @@ press :: proc(w: ^Window, a: Action) -> Action {
 	return a
 }
 
-// A press held LONG_PRESS: the action list of the game or setting it is
-// still on, which the press selected; None when the screen has changed.
-@(private = "file")
-long_press :: proc(w: ^Window, l: ^Launcher) -> Action {
-	r := launcher_row_at(l, w.press_x, w.press_y) if l.screen == .Settings else launcher_block_at(l, w.press_x, w.press_y)
-	if l.popup != .None || r < 0 || r != (l.row if l.screen == .Settings else l.game) {
-		return .None
-	}
-	return .Actions
-}
-
 @(private = "file")
 release :: proc(w: ^Window, a: Action) {
 	if a != .None && w.held == a {
@@ -425,6 +406,9 @@ release :: proc(w: ^Window, a: Action) {
 // A window point as a picture point (they differ on a high-density display).
 @(private = "file")
 mouse_x :: proc(w: ^Window, x: i32) -> int {
+	if w.win == nil {
+		return int(x)
+	}
 	ww, wh: i32
 	sdl.GetWindowSize(w.win, &ww, &wh)
 	return int(x) * w.w / max(int(ww), 1)
@@ -432,6 +416,9 @@ mouse_x :: proc(w: ^Window, x: i32) -> int {
 
 @(private = "file")
 mouse_y :: proc(w: ^Window, y: i32) -> int {
+	if w.win == nil {
+		return int(y)
+	}
 	ww, wh: i32
 	sdl.GetWindowSize(w.win, &ww, &wh)
 	return int(y) * w.h / max(int(wh), 1)

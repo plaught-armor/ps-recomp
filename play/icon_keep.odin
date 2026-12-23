@@ -9,26 +9,27 @@ import "core:path/filepath"
 import "core:strings"
 
 import "ps:core"
+import ui "ps:launcher"
 
 // The name a kept icon's .ico has in its icon_dir.
 ICON_KEPT :: "list.ico"
 
 // An icon.sys naming ICON_KEPT as its icons, with light's lights. Only what
 // the launcher reads is written: no title, no background.
-icon_sys_make :: proc(light: Icon_Light) -> (sys: [ICON_SYS_BYTES]u8) {
+icon_sys_make :: proc(light: Icon_Light) -> (sys: [ui.ICON_SYS_BYTES]u8) {
 	copy(sys[:], "PS2D")
 	for i in 0 ..< 3 {
 		for k in 0 ..< 3 {
-			put32(sys[:], SYS_LIGHT_DIR + i * 16 + 4 * k, transmute(u32)light.dir[i][k])
-			put32(sys[:], SYS_LIGHT_COL + i * 16 + 4 * k, transmute(u32)light.col[i][k])
+			put32(sys[:], ui.SYS_LIGHT_DIR + i * 16 + 4 * k, transmute(u32)light.dir[i][k])
+			put32(sys[:], ui.SYS_LIGHT_COL + i * 16 + 4 * k, transmute(u32)light.col[i][k])
 		}
 	}
 	for k in 0 ..< 3 {
-		put32(sys[:], SYS_AMBIENT + 4 * k, transmute(u32)light.ambient[k])
+		put32(sys[:], ui.SYS_AMBIENT + 4 * k, transmute(u32)light.ambient[k])
 	}
 	// The list, copy and delete icons, one after another.
 	for k in 0 ..< 3 {
-		copy(sys[ICON_SYS_LIST + k * ICON_NAME:], ICON_KEPT)
+		copy(sys[ui.ICON_SYS_LIST + k * ui.ICON_NAME:], ICON_KEPT)
 	}
 	return sys
 }

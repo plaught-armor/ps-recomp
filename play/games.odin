@@ -12,17 +12,6 @@ import "core:slice"
 import "ps:core/coldsort"
 import "core:strings"
 
-// One list row: the title shown, its system (ps1 or ps2), the first disc's
-// serial, the discs of the set as library indices in disc order, and the one
-// chosen to start (disc 1 until the player picks another).
-Game :: struct {
-	title:  string,
-	system: string,
-	serial: string,
-	discs:  []int,
-	disc:   int,
-}
-
 // The title and disc number an image's file name gives: the name without
 // its extension, cut at its first tag ("(" or "[") and trimmed, and the N of
 // a "(Disc N" tag, 0 without one. "Final Fantasy VII (Disc 2).cue" gives
