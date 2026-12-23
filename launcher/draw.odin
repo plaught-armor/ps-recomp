@@ -1,27 +1,17 @@
-#+build !wasi
 // The launcher's picture (docs/look.md): the grey of a memory card's browser
 // with the games' cases and save icons on it, and panels over it.
 //
 // The processor draws it. What stands still is drawn once, and then only the
 // items that move, each over a copy of what is behind it (View.behind), so a
 // frame costs one small case, whatever the window's size; View.damage says which parts of the picture changed. With nothing
-// moving, launcher_next_frame asks for no frame at all.
-package play
+// moving, next_frame asks for no frame at all.
+package launcher
 
-import "core:fmt"
-import "core:hash"
+import "base:runtime"
 import "core:math"
-import "core:mem/virtual"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
-import "core:sync"
-import "ps:core"
-
-// Characters Inter lacks: a Japanese title's.
-@(private = "file", rodata)
-JAPANESE := #load("../core/fonts/MPLUS1p-Regular.ttf")
-@(private = "file")
-japanese: sync.Once
 
 // The colours of docs/look.md.
 Color :: enum u32 {
@@ -105,17 +95,12 @@ pt :: proc(lo: Layout, v: f32) -> int {
 
 // Draw the launcher into px, an XRGB picture l.layout.w by l.layout.h that holds
 // the last frame when it is the same as the last time.
-launcher_draw :: proc(l: ^Launcher, px: []u32) {
+draw :: proc(l: ^State, px: []u32) {
 	lo := l.layout
 	v := &l.view
 	if lo.w <= 0 || lo.h <= 0 || len(px) < lo.w * lo.h {
 		return
 	}
-	sync.once_do(&japanese, proc() {
-		if !core.letters_add(JAPANESE) {
-			fmt.eprintln("launcher: the Japanese font does not read")
-		}
-	})
 	if v.w != lo.w || v.h != lo.h {
 		view_size(v, lo.w, lo.h)
 	}
@@ -138,7 +123,7 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 	over := toast_rect(l) if l.toast != "" else Rect{}
 	first, at := l.top * lo.cols, 0
 	for i in first ..< min(first + lo.cols * lo.grid_rows, len(l.games)) {
-		if !launcher_moves(l, i) {
+		if !moves(l, i) {
 			continue
 		}
 		x, y := grid_cell(l, i)
@@ -160,6 +145,18 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 		}
 		draw_item(l, cv, i, over)
 	}
+}
+
+// The parts as one string, in temp memory.
+@(private)
+text :: proc(parts: ..string) -> string {
+	return strings.concatenate(parts, context.temp_allocator)
+}
+
+@(private)
+number :: proc(n: int) -> string {
+	buf := make([]u8, 24, context.temp_allocator)
+	return strconv.write_int(buf, i64(n), 10)
 }
 
 // Set the picture's size, and draw the grey for it.
@@ -198,41 +195,68 @@ view_size :: proc(v: ^View, w, h: int) {
 	paint_light(cv, 0.34 * fw, 0.52 * fh, 0.75 * fw, 0.32 * fh, .White, 0.05)
 }
 
-// Everything but the moving items' place in their motion, as one number.
+// What a picture was drawn from, as one number (FNV-1a).
 @(private = "file")
-still_key :: proc(l: ^Launcher) -> u64 {
-	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprint(&b, l.view.age, l.game, l.insert, l.sel, l.top, l.rest, int(foot_device()), l.toast, l.toast_bad, len(l.games), "")
+Key :: struct {
+	h: u64,
+}
+
+@(private = "file")
+key_add :: proc(k: ^Key, values: ..int) {
+	for v in values {
+		k.h = (k.h ~ u64(v)) * 0x100000001b3
+		k.h ~= k.h >> 32
+	}
+}
+
+@(private = "file")
+key_text :: proc(k: ^Key, texts: ..string) {
+	for t in texts {
+		for c in transmute([]u8)t {
+			k.h = (k.h ~ u64(c)) * 0x100000001b3
+		}
+		key_add(k, len(t))
+	}
+}
+
+// Everything but the moving items' place in their motion.
+@(private = "file")
+still_key :: proc(l: ^State) -> u64 {
+	k := Key{0xcbf29ce484222325}
 	lo := l.layout
-	fmt.sbprint(&b, lo.w, lo.h, lo.u, lo.block, lo.cols, lo.grid_rows, "")
+	key_add(&k, int(l.view.age), l.game, int(l.insert), l.sel, l.top, int(l.rest), int(l.device), int(l.toast_bad), len(l.games))
+	key_add(&k, lo.w, lo.h, int(lo.u * 4096), lo.block, lo.cols, lo.grid_rows)
+	key_text(&k, l.toast)
 	if len(l.games) > 0 {
-		fmt.sbprint(&b, l.games[l.game].title, l.discs[l.sel].missing, l.discs[l.sel].compat, "")
+		key_add(&k, int(l.about[l.sel].missing))
+		key_text(&k, l.games[l.game].title, l.about[l.sel].serial, l.about[l.sel].check)
 	}
 	first := l.top * lo.cols
 	for i in first ..< min(first + lo.cols * lo.grid_rows, len(l.games)) {
 		g := l.games[i]
-		fmt.sbprint(&b, g.title, l.discs[g.discs[g.disc]].missing, len(g.discs), "")
+		key_add(&k, int(l.about[g.discs[g.disc]].missing), len(g.discs))
+		key_text(&k, g.title)
 		if i < len(l.icons) {
-			fmt.sbprint(&b, l.icons[i].kind, l.icons[i].cover, l.icons[i].frames, uintptr(l.icons[i].model), "")
+			key_add(&k, int(l.icons[i].kind), int(l.icons[i].cover), l.icons[i].frames, int(uintptr(l.icons[i].model)))
 		}
 	}
-	return hash.fnv64a(b.buf[:]) | 1
+	return k.h | 1
 }
 
 // The whole picture, the items that move left out when `still`.
 @(private = "file")
-draw_all :: proc(l: ^Launcher, cv: Canvas, still: bool) {
+draw_all :: proc(l: ^State, cv: Canvas, still: bool) {
 	lo := l.layout
 	if l.screen == .List {
-		b := strings.builder_make(context.temp_allocator)
 		discs := len(l.games[l.game].discs) if len(l.games) > 0 else 0
-		fmt.sbprint(&b, l.view.age, int(foot_device()), int(core.input_device()), launcher_inserting(l), len(l.discs) > 0 && l.discs[l.sel].missing, min(discs, 2), grid_lines(l) > lo.grid_rows, lo.u)
-		if key := hash.fnv64a(b.buf[:]) | 1; key != l.view.base_key {
+		k := Key{0xcbf29ce484222325}
+		key_add(&k, int(l.view.age), int(l.device), int(inserting(l)), int(len(l.about) > 0 && l.about[l.sel].missing), min(discs, 2), int(grid_lines(l) > lo.grid_rows), int(lo.u * 4096))
+		if k.h |= 1; k.h != l.view.base_key {
 			base := Canvas{l.view.base, lo.w, lo.h}
 			copy(base.px, l.view.back)
 			draw_count(l, base)
 			draw_foot(l, base)
-			l.view.base_key = key
+			l.view.base_key = k.h
 		}
 		copy(cv.px, l.view.base)
 		draw_header(l, cv)
@@ -263,26 +287,25 @@ Header :: struct {
 }
 
 @(private = "file")
-header_words :: proc(l: ^Launcher) -> (h: Header) {
+header_words :: proc(l: ^State) -> (h: Header) {
 	lo := l.layout
-	h.room = f32(lo.wide_w) - max(core.letters_width("Your games", lo.body), core.letters_width(count_text(l), lo.small)) - 16 * lo.u
+	h.room = f32(lo.wide_w) - max(letters_width("Your games", lo.body), letters_width(count_text(l), lo.small)) - 16 * lo.u
 	h.color = .Soft
 	title: string
 	parts: [4]string // the most: the disc, its place in the set, compat, missing
 	n := 1
-	if launcher_inserting(l) {
+	if inserting(l) {
 		title, parts[0] = "Insert a disc", "a .cue, .iso or .bin file"
 	} else {
-		g, d := l.games[l.game], l.discs[l.sel]
+		g, d := l.games[l.game], l.about[l.sel]
 		title = strings.trim_space(g.title)
-		parts[0] = fmt.tprintf("%s disc", strings.to_upper(g.system, context.temp_allocator))
-		if serial := d.info[.Serial]; serial != "" {
-			parts[0] = fmt.tprintf("%s  %s", parts[0], serial)
-		}
+		parts[0] = text("PS2" if g.system == "ps2" else "PS1", " disc", "  " if d.serial != "" else "", d.serial)
 		if len(g.discs) > 1 {
-			parts[n], n = fmt.tprintf("disc %d of %d", g.disc + 1, len(g.discs)), n + 1
+			parts[n], n = text("disc ", number(g.disc + 1), " of ", number(len(g.discs))), n + 1
 		}
-		parts[n], n = compat_text(d.compat), n + 1
+		if d.check != "" {
+			parts[n], n = text("compat: ", d.check), n + 1
+		}
 		if d.missing {
 			parts[n], n, h.color = "missing", n + 1, .Bad
 		}
@@ -290,13 +313,13 @@ header_words :: proc(l: ^Launcher) -> (h: Header) {
 	// A title too long for 2 lines is written smaller, and then cut.
 	h.size = lo.title
 	line, rest := title_line(title, h.size, h.room)
-	if core.letters_width(rest, h.size) > h.room {
+	if letters_width(rest, h.size) > h.room {
 		h.size *= 0.78
 		line, rest = title_line(title, h.size, h.room)
 	}
 	h.title[0], h.titles = line, 1
 	if rest != "" {
-		h.title[1], h.titles = core.letters_fit(rest, h.size, h.room), 2
+		h.title[1], h.titles = letters_fit(rest, h.size, h.room), 2
 	}
 	// As many details on a line as fit, on a narrow picture 2 lines.
 	at := 0
@@ -305,12 +328,12 @@ header_words :: proc(l: ^Launcher) -> (h: Header) {
 		row := parts[at]
 		for at + took < n {
 			more := strings.join(parts[at:at + took + 1], "  ", context.temp_allocator)
-			if core.letters_width(more, lo.small) > h.room {
+			if letters_width(more, lo.small) > h.room {
 				break
 			}
 			row, took = more, took + 1
 		}
-		h.details[h.rows] = core.letters_fit(row, lo.small, h.room)
+		h.details[h.rows] = letters_fit(row, lo.small, h.room)
 		h.rows, at = h.rows + 1, at + took
 	}
 	return
@@ -318,7 +341,7 @@ header_words :: proc(l: ^Launcher) -> (h: Header) {
 
 // The header's left: how many discs.
 @(private = "file")
-draw_count :: proc(l: ^Launcher, cv: Canvas) {
+draw_count :: proc(l: ^State, cv: Canvas) {
 	lo := l.layout
 	x, y := f32(lo.margin), lo.top + int(lo.body)
 	paint_text(cv, "Your games", x, y, lo.body, .Text, .Drop)
@@ -328,25 +351,25 @@ draw_count :: proc(l: ^Launcher, cv: Canvas) {
 // The header's right: the selected game's title in yellow, its disc and what is
 // known of it.
 @(private = "file")
-draw_header :: proc(l: ^Launcher, cv: Canvas) {
+draw_header :: proc(l: ^State, cv: Canvas) {
 	lo := l.layout
 	h := header_words(l)
 	right := f32(lo.w - lo.margin)
 	ty := f32(lo.top) + h.size * 0.95
 	for line in h.title[:h.titles] {
-		paint_text(cv, line, right - core.letters_width(line, h.size), int(ty), h.size, .Title, .Drop)
+		paint_text(cv, line, right - letters_width(line, h.size), int(ty), h.size, .Title, .Drop)
 		ty += h.size * 1.15
 	}
 	ty += lo.small * 1.45 - h.size * 1.15
 	for line, i in h.details[:h.rows] {
-		paint_text(cv, line, right - core.letters_width(line, lo.small), int(ty) + i * lo.line, lo.small, h.color, .Drop)
+		paint_text(cv, line, right - letters_width(line, lo.small), int(ty) + i * lo.line, lo.small, h.color, .Drop)
 	}
 }
 
 // How many discs there are: "7 PS2 discs", or by system when there are both,
 // "4 PS2, 3 PS1". A set is one.
 @(private = "file")
-count_text :: proc(l: ^Launcher) -> string {
+count_text :: proc(l: ^State) -> string {
 	ps2 := 0
 	for g in l.games {
 		ps2 += 1 if g.system == "ps2" else 0
@@ -354,24 +377,24 @@ count_text :: proc(l: ^Launcher) -> string {
 	n := len(l.games)
 	many := "" if n == 1 else "s"
 	if n > 0 && (ps2 == n || ps2 == 0) {
-		return fmt.tprintf("%d %s disc%s", n, "PS2" if ps2 == n else "PS1", many)
+		return text(number(n), " PS2" if ps2 == n else " PS1", " disc", many)
 	}
 	if n == 0 {
 		return "0 discs"
 	}
-	return fmt.tprintf("%d PS2, %d PS1", ps2, n - ps2)
+	return text(number(ps2), " PS2, ", number(n - ps2), " PS1")
 }
 
 // The start of title that fits in width at size, cut at its last space that
 // does (at a character without one), and what is left.
 title_line :: proc(title: string, size, width: f32, bold := false) -> (line, rest: string) {
 	t := strings.trim_space(title)
-	if core.letters_width(t, size, bold) <= width {
+	if letters_width(t, size, bold) <= width {
 		return t, ""
 	}
 	space, last := 0, 0
 	for r, at in t {
-		if at > 0 && core.letters_width(t[:at], size, bold) > width {
+		if at > 0 && letters_width(t[:at], size, bold) > width {
 			break
 		}
 		if r == ' ' {
@@ -383,25 +406,13 @@ title_line :: proc(title: string, size, width: f32, bold := false) -> (line, res
 	return t[:cut], strings.trim_left(t[cut:], " ")
 }
 
-// How far a check of the game got (docs/compat.md).
 @(private = "file")
-compat_text :: proc(r: Row) -> string {
-	if r[.Result] == "" {
-		return "compat: not run"
-	}
-	if r[.Frames] == "" {
-		return fmt.tprintf("compat: %s", r[.Result])
-	}
-	return fmt.tprintf("compat: %s at frame %s", r[.Result], r[.Frames])
-}
-
-@(private = "file")
-draw_grid :: proc(l: ^Launcher, cv: Canvas, still: bool) {
+draw_grid :: proc(l: ^State, cv: Canvas, still: bool) {
 	lo := l.layout
 	first := l.top * lo.cols
 	last := min(first + lo.cols * lo.grid_rows, len(l.games) + 1)
 	// The glow first: the items over it, a neighbour's too.
-	if at := len(l.games) if launcher_inserting(l) else l.game; at >= first && at < last {
+	if at := len(l.games) if inserting(l) else l.game; at >= first && at < last {
 		x, y := grid_cell(l, at)
 		b := f32(lo.block)
 		paint_light(cv, f32(x) + b / 2, f32(y) + b / 2, f32(lo.pitch) / 2 + f32(pt(lo, 14)), b * 0.7, .White, 0.74, 0.32, 0.5)
@@ -412,7 +423,7 @@ draw_grid :: proc(l: ^Launcher, cv: Canvas, still: bool) {
 			continue
 		}
 		draw_shadow(l, cv, i)
-		if !still || !launcher_moves(l, i) {
+		if !still || !moves(l, i) {
 			draw_item(l, cv, i, {})
 		}
 		draw_item_words(l, cv, i)
@@ -430,7 +441,7 @@ draw_grid :: proc(l: ^Launcher, cv: Canvas, still: bool) {
 }
 
 @(private = "file")
-draw_shadow :: proc(l: ^Launcher, cv: Canvas, i: int) {
+draw_shadow :: proc(l: ^State, cv: Canvas, i: int) {
 	lo := l.layout
 	x, y := grid_cell(l, i)
 	k := f32(lo.block) / CASE_BLOCK
@@ -441,7 +452,7 @@ draw_shadow :: proc(l: ^Launcher, cv: Canvas, i: int) {
 // l.vblank, else its case; the selected one turning and the others front on. A
 // missing disc's is dark. With no model (no data directory) nothing.
 @(private = "file")
-draw_item :: proc(l: ^Launcher, cv: Canvas, i: int, over: Rect) {
+draw_item :: proc(l: ^State, cv: Canvas, i: int, over: Rect) {
 	lo := l.layout
 	if i >= len(l.icons) {
 		return
@@ -457,30 +468,30 @@ draw_item :: proc(l: ^Launcher, cv: Canvas, i: int, over: Rect) {
 	if i == l.game && !l.insert && !l.rest {
 		step = icon_spin(l.vblank - min(l.turn_from, l.vblank))
 	}
-	icon_draw(icon, lo.block, step, icon_frame(icon^, l.vblank), virtual.arena_allocator(&l.icon_arena), smooth = true)
+	icon_draw(icon, lo.block, step, icon_frame(icon^, l.vblank), runtime.arena_allocator(&l.icon_arena), smooth = true)
 	x, y := grid_cell(l, i)
 	g := l.games[i]
-	paint_picture(cv, icon.px, lo.block, x, y, 0.4 if l.discs[g.discs[g.disc]].missing else 1, over)
+	paint_picture(cv, icon.px, lo.block, x, y, 0.4 if l.about[g.discs[g.disc]].missing else 1, over)
 }
 
 // What is written by an item: that its disc is missing, or how many discs its
 // set has.
 @(private = "file")
-draw_item_words :: proc(l: ^Launcher, cv: Canvas, i: int) {
+draw_item_words :: proc(l: ^State, cv: Canvas, i: int) {
 	lo := l.layout
 	x, y := grid_cell(l, i)
 	g := l.games[i]
-	missing := l.discs[g.discs[g.disc]].missing
+	missing := l.about[g.discs[g.disc]].missing
 	if missing || len(g.discs) > 1 {
 		// Under the item, where a turning case does not reach.
-		draw_pill(lo, cv, "Missing" if missing else fmt.tprintf("%d discs", len(g.discs)), x + lo.block / 2, y + lo.block + pt(lo, 1), lo.small * 0.93, .Bad if missing else .Text)
+		draw_pill(lo, cv, "Missing" if missing else text(number(len(g.discs)), " discs"), x + lo.block / 2, y + lo.block + pt(lo, 1), lo.small * 0.93, .Bad if missing else .Text)
 	}
 }
 
 // A caption on its dark pill, its middle at cx and its top at y.
 @(private = "file")
 draw_pill :: proc(lo: Layout, cv: Canvas, str: string, cx, y: int, size: f32, c: Color) {
-	w := core.letters_width(str, size)
+	w := letters_width(str, size)
 	pad := size * 0.55
 	r := Rect{cx - int(w / 2 + pad), y, int(w + 2 * pad), int(size * 1.45)}
 	paint_box(cv, r, 3 * lo.u, .Pill, .Pill, 0.88)
@@ -489,7 +500,7 @@ draw_pill :: proc(lo: Layout, cv: Canvas, str: string, cx, y: int, size: f32, c:
 
 // The blank disc, Insert a disc under it.
 @(private = "file")
-draw_blank_disc :: proc(l: ^Launcher, cv: Canvas) {
+draw_blank_disc :: proc(l: ^State, cv: Canvas) {
 	lo := l.layout
 	x, y := grid_cell(l, len(l.games))
 	k := f32(lo.block) / CASE_BLOCK
@@ -555,13 +566,13 @@ draw_card :: proc(cv: Canvas, title: string, ps2_disc: bool, k: f32) {
 		line: string
 		line, rest = title_line(rest, size, w, true)
 		if len(lines) == most - 1 && rest != "" {
-			line, rest = core.letters_fit(strings.concatenate({line, " ", rest}, context.temp_allocator), size, w, true), ""
+			line, rest = letters_fit(strings.concatenate({line, " ", rest}, context.temp_allocator), size, w, true), ""
 		}
 		append(&lines, line)
 	}
 	y := f32(top) + (f32(cv.h - top) - f32(len(lines)) * size * 1.2) / 2 + size * 0.95
 	for line in lines {
-		paint_text(cv, line, f32(left) + pad + (w - core.letters_width(line, size, true)) / 2, int(y), size, .White, .Drop, bold = true)
+		paint_text(cv, line, f32(left) + pad + (w - letters_width(line, size, true)) / 2, int(y), size, .White, .Drop, bold = true)
 		y += size * 1.2
 	}
 }
@@ -605,7 +616,7 @@ draw_chosen :: proc(lo: Layout, cv: Canvas, r: Rect) {
 }
 
 @(private = "file")
-draw_settings :: proc(l: ^Launcher, cv: Canvas) {
+draw_settings :: proc(l: ^State, cv: Canvas) {
 	lo := l.layout
 	r := lo.set
 	pad := f32(pt(lo, 18))
@@ -618,55 +629,54 @@ draw_settings :: proc(l: ^Launcher, cv: Canvas) {
 	if l.scope == .Global {
 		of = "All discs"
 	} else if len(g.discs) > 1 {
-		of = fmt.tprintf("%s, disc %d", g.title, g.disc + 1)
+		of = text(g.title, ", disc ", number(g.disc + 1))
 	}
-	paint_text(cv, core.letters_fit(of, lo.small, w), x, y + int(lo.small * 1.5), lo.small, .Soft)
-	choices := launcher_choices(l)
-	for i in l.row_top ..< min(l.row_top + lo.rows, len(choices)) {
+	paint_text(cv, letters_fit(of, lo.small, w), x, y + int(lo.small * 1.5), lo.small, .Soft)
+	for i in l.row_top ..< min(l.row_top + lo.rows, len(l.rows)) {
 		row := Rect{r.x + pt(lo, 1), lo.set_y + (i - l.row_top) * lo.row_h, r.w - 2 * pt(lo, 1), lo.row_h}
 		if i == l.row {
 			draw_chosen(lo, cv, row)
 		} else if i > l.row_top && i != l.row + 1 {
 			paint_fill(cv, {r.x + int(pad), row.y, r.w - 2 * int(pad), max(int(lo.u), 1)}, .White, 0.1)
 		}
-		value, from, locked := launcher_setting_value(l, choices[i])
+		of := l.rows[i]
+		value, from, label := of.value, of.from, of.label
 		mid := f32(row.y) + f32(row.h) / 2 + lo.body * 0.36
-		label := choices[i].label
-		lw := core.letters_width(label, lo.body)
+		lw := letters_width(label, lo.body)
 		paint_text(cv, label, x, int(mid), lo.body, .Text)
 		// Where the value comes from: left of it, or under it with no room.
 		size := lo.small * 0.93
 		vy := mid
 		if from != "" {
-			vw, fw := core.letters_width(value, lo.body), core.letters_width(from, size)
+			vw, fw := letters_width(value, lo.body), letters_width(from, size)
 			if lw + fw + vw + 40 * lo.u <= w {
 				paint_text(cv, from, x + w - vw - 14 * lo.u - fw, int(mid), size, .Soft)
 			} else {
 				vy -= lo.body * 0.5
-				from = core.letters_fit(from, size, w - lw - 14 * lo.u)
-				paint_text(cv, from, x + w - core.letters_width(from, size), int(mid + size * 0.72), size, .Soft)
+				from = letters_fit(from, size, w - lw - 14 * lo.u)
+				paint_text(cv, from, x + w - letters_width(from, size), int(mid + size * 0.72), size, .Soft)
 			}
 		}
-		value = core.letters_fit(value, lo.body, w - lw - 14 * lo.u)
-		paint_text(cv, value, x + w - core.letters_width(value, lo.body), int(vy), lo.body, .Soft if locked else .Text)
+		value = letters_fit(value, lo.body, w - lw - 14 * lo.u)
+		paint_text(cv, value, x + w - letters_width(value, lo.body), int(vy), lo.body, .Soft if of.locked else .Text)
 	}
 }
 
 // Where a notice goes, just above the foot.
 @(private = "file")
-toast_lines :: proc(l: ^Launcher) -> (lines: [2]string, w: f32) {
+toast_lines :: proc(l: ^State) -> (lines: [2]string, w: f32) {
 	lo := l.layout
 	most := min(f32(lo.wide_w), 620 * lo.u) - 2 * 14 * lo.u
 	rest: string
 	lines[0], rest = title_line(l.toast, lo.small, most)
 	if rest != "" {
-		lines[1] = core.letters_fit(rest, lo.small, most)
+		lines[1] = letters_fit(rest, lo.small, most)
 	}
-	return lines, max(core.letters_width(lines[0], lo.small), core.letters_width(lines[1], lo.small))
+	return lines, max(letters_width(lines[0], lo.small), letters_width(lines[1], lo.small))
 }
 
 @(private = "file")
-toast_rect :: proc(l: ^Launcher) -> Rect {
+toast_rect :: proc(l: ^State) -> Rect {
 	lo := l.layout
 	lines, w := toast_lines(l)
 	h := pt(lo, 18) + lo.line * (2 if lines[1] != "" else 1)
@@ -675,7 +685,7 @@ toast_rect :: proc(l: ^Launcher) -> Rect {
 }
 
 @(private = "file")
-draw_toast :: proc(l: ^Launcher, cv: Canvas) {
+draw_toast :: proc(l: ^State, cv: Canvas) {
 	lo := l.layout
 	lines, _ := toast_lines(l)
 	r := toast_rect(l)
@@ -693,15 +703,15 @@ Popup_Box :: struct {
 	lines:          int, // lines the text over the rows takes
 }
 
-popup_box :: proc(l: ^Launcher) -> (b: Popup_Box) {
+popup_box :: proc(l: ^State) -> (b: Popup_Box) {
 	lo := l.layout
-	items := launcher_popup_items(l)
+	items := popup_items(l)
 	_, _, lines := popup_words(l)
 	pad := pt(lo, 18)
 	b.r.w = min(pt(lo, 480), lo.w - 2 * pt(lo, 22))
 	for line in lines {
 		// A line too long for the panel takes 2.
-		b.lines += 1 if core.letters_width(line, lo.body) <= f32(b.r.w - 2 * pad) else 2
+		b.lines += 1 if letters_width(line, lo.body) <= f32(b.r.w - 2 * pad) else 2
 	}
 	head := pad + int(lo.heading * 1.25 + lo.small * 1.6) + b.lines * int(lo.body * 1.45)
 	if b.lines > 0 {
@@ -716,8 +726,8 @@ popup_box :: proc(l: ^Launcher) -> (b: Popup_Box) {
 
 // The open popup's row at picture point (x, y), or -1: no popup, or a
 // point off its rows.
-launcher_popup_at :: proc(l: ^Launcher, x, y: int) -> int {
-	items := launcher_popup_items(l)
+popup_at :: proc(l: ^State, x, y: int) -> int {
+	items := popup_items(l)
 	b := popup_box(l)
 	if len(items) == 0 || x < b.r.x || x >= b.r.x + b.r.w || y < b.item_y {
 		return -1
@@ -728,7 +738,7 @@ launcher_popup_at :: proc(l: ^Launcher, x, y: int) -> int {
 
 // The key a popup's row has of its own.
 @(private = "file")
-popup_key :: proc(l: ^Launcher, item: Popup_Item) -> Prompt {
+popup_key :: proc(l: ^State, item: Popup_Item) -> Prompt {
 	#partial switch item {
 	case .Settings, .Scope:
 		return .Tab
@@ -743,7 +753,7 @@ popup_key :: proc(l: ^Launcher, item: Popup_Item) -> Prompt {
 }
 
 @(private = "file")
-draw_popup :: proc(l: ^Launcher, cv: Canvas) {
+draw_popup :: proc(l: ^State, cv: Canvas) {
 	lo := l.layout
 	b := popup_box(l)
 	heading, of, lines := popup_words(l)
@@ -752,16 +762,16 @@ draw_popup :: proc(l: ^Launcher, cv: Canvas) {
 	pad := f32(pt(lo, 18))
 	x, w := f32(b.r.x) + pad, f32(b.r.w) - 2 * pad
 	y := f32(b.r.y) + pad + lo.heading * 0.85
-	paint_text(cv, core.letters_fit(heading, lo.heading, w), x, int(y), lo.heading, .Title)
+	paint_text(cv, letters_fit(heading, lo.heading, w), x, int(y), lo.heading, .Title)
 	y += lo.small * 1.5
-	paint_text(cv, core.letters_fit(of, lo.small, w), x, int(y), lo.small, .Soft)
+	paint_text(cv, letters_fit(of, lo.small, w), x, int(y), lo.small, .Soft)
 	y += lo.body * 1.7
 	for line in lines {
 		// A tab: what follows it is at the right.
 		if tab := strings.index_byte(line, '\t'); tab >= 0 {
 			right := line[tab + 1:]
 			paint_text(cv, line[:tab], x, int(y), lo.body, .Text)
-			paint_text(cv, right, x + w - core.letters_width(right, lo.body), int(y), lo.body, .Soft)
+			paint_text(cv, right, x + w - letters_width(right, lo.body), int(y), lo.body, .Soft)
 			y += lo.body * 1.45
 			continue
 		}
@@ -769,11 +779,11 @@ draw_popup :: proc(l: ^Launcher, cv: Canvas) {
 		paint_text(cv, first, x, int(y), lo.body, .Text)
 		if rest != "" {
 			y += lo.body * 1.45
-			paint_text(cv, core.letters_fit(rest, lo.body, w), x, int(y), lo.body, .Text)
+			paint_text(cv, letters_fit(rest, lo.body, w), x, int(y), lo.body, .Text)
 		}
 		y += lo.body * 1.45
 	}
-	for item, i in launcher_popup_items(l) {
+	for item, i in popup_items(l) {
 		row := Rect{b.r.x + pt(lo, 1), b.item_y + i * b.item_h, b.r.w - 2 * pt(lo, 1), b.item_h}
 		if i == l.popup_row {
 			draw_chosen(lo, cv, row)
@@ -781,11 +791,11 @@ draw_popup :: proc(l: ^Launcher, cv: Canvas) {
 			paint_fill(cv, {b.r.x + int(pad), row.y, b.r.w - 2 * int(pad), max(int(lo.u), 1)}, .White, 0.1)
 		}
 		// The key that does the same without the list, for a keyboard.
-		if key := popup_key(l, item); key != .None && foot_device() == .Keyboard {
+		if key := popup_key(l, item); key != .None && foot_device(l) == .Keyboard {
 			kw := prompt_width(key, .Keyboard, lo.u, lo.small)
 			draw_prompt(cv, lo, key, .Keyboard, x + w - kw / 2, f32(row.y) + f32(row.h) / 2, kw)
 		}
 		c := Color.Bad if item == .Remove_Yes || item == .Remove else .Text
-		paint_text(cv, core.letters_fit(popup_label(l, item), lo.body, w), x, row.y + int(f32(row.h) / 2 + lo.body * 0.36), lo.body, c)
+		paint_text(cv, letters_fit(popup_label(l, item), lo.body, w), x, row.y + int(f32(row.h) / 2 + lo.body * 0.36), lo.body, c)
 	}
 }

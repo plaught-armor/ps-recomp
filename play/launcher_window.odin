@@ -17,6 +17,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "ps:core"
+import ui "ps:launcher"
 import sdl "vendor:sdl2"
 
 // A held direction repeats after REPEAT_FIRST ms, then every REPEAT_NEXT.
@@ -24,18 +25,6 @@ import sdl "vendor:sdl2"
 REPEAT_FIRST :: 400
 @(private = "file")
 REPEAT_NEXT :: 80
-
-// A press on a game or a setting held this long, in ms, and moved less than
-// a text line, opens its action list (Action.Actions): a touch screen's
-// route to what keys do.
-@(private = "file")
-LONG_PRESS :: 500
-
-// Nothing pressed for this long, in ms, and the selected item stops turning,
-// the next time it faces front, and the icons with it: an open launcher then
-// draws nothing.
-@(private = "file")
-REST_AFTER :: 60_000
 
 // A stick past this (of 32767) is a direction.
 @(private = "file")
@@ -57,13 +46,6 @@ Window :: struct {
 	next:     u32, // when it next repeats, SDL ticks (ms, wrapping)
 	stick:    Action, // the direction the left stick points
 	trigger:  [2]bool, // the left and right triggers pressed past STICK_DEADZONE
-	pressing: bool, // a press on a game or a setting, not yet long (LONG_PRESS)
-	press_at: u32, // its start, SDL ticks
-	press_x:  int, // its point in the picture
-	press_y:  int,
-	drag_y:   int, // where the last row a finger dragged the grid by began
-	dragging: bool, // the press moves the grid now
-	input_at: u32, // the last press or move, SDL ticks
 	clean:    bool, // the texture holds the last picture
 	back:     bool, // Android's Back closes what is open (core.back_launcher)
 }
@@ -91,7 +73,7 @@ launcher :: proc(exe: string) -> int {
 		return 1
 	}
 	defer sdl.DestroyWindow(w.win)
-	sdl.SetWindowMinimumSize(w.win, LAYOUT_W, LAYOUT_H)
+	sdl.SetWindowMinimumSize(w.win, ui.LAYOUT_W, ui.LAYOUT_H)
 	w.renderer = sdl.CreateRenderer(w.win, -1, {})
 	if w.renderer == nil {
 		fmt.eprintln("SDL_CreateRenderer:", sdl.GetError())
@@ -110,14 +92,7 @@ launcher :: proc(exe: string) -> int {
 		if !window_fit(&w, &l) {
 			return 1
 		}
-		l.vblank = u64(sdl.GetTicks()) / PAL_VBLANK_MS
-		if sdl.GetTicks() - w.input_at > REST_AFTER {
-			if !l.rest && icon_spin(l.vblank - min(l.turn_from, l.vblank)) % (SPIN_STEPS / 2) == 0 {
-				l.rest = true
-			}
-		} else if l.rest {
-			l.rest, l.turn_from = false, l.vblank
-		}
+		ui.clock(&l, u64(sdl.GetTicks()))
 		launcher_draw(&l, w.px)
 		if l.view.everything || !w.clean {
 			sdl.UpdateTexture(w.tex, nil, raw_data(w.px), i32(w.w * 4))
@@ -148,8 +123,7 @@ launcher :: proc(exe: string) -> int {
 			}
 		}
 		l.forget = .None
-		switch cmd {
-		case .None:
+		#partial switch cmd {
 		case .Quit:
 			return 0
 		case .Launch:
@@ -174,7 +148,7 @@ launcher :: proc(exe: string) -> int {
 				return 1
 			}
 			if !ok {
-				launcher_toast(&l, fmt.tprintf("The game stopped: %s", last if last != "" else "(it printed nothing)"), true)
+				ui.say(&l, fmt.tprintf("The game stopped: %s", last if last != "" else "(it printed nothing)"), true)
 			}
 		case .Add:
 			// The activity opens the picker and drops each disc picked
@@ -187,7 +161,7 @@ launcher :: proc(exe: string) -> int {
 		case .Export:
 			if home, err := os.user_home_dir(context.temp_allocator); err != nil {
 				fmt.eprintln("play: no home directory to export to:", err)
-				launcher_toast(&l, "The export failed (see the terminal).", true)
+				ui.say(&l, "The export failed (see the terminal).", true)
 			} else {
 				root, _ := filepath.join({home, "ps-recomp-ports"}, context.temp_allocator)
 				launcher_export(&l, root)
@@ -244,17 +218,15 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		}
 		timeout = i32(w.next - now)
 	}
-	if w.pressing {
-		held := i32(sdl.GetTicks() - w.press_at)
-		if held >= LONG_PRESS {
-			w.pressing = false
-			return long_press(w, l)
+	if left := i32(ui.press_wait(l, u64(sdl.GetTicks()))); left >= 0 {
+		if left == 0 {
+			return ui.press_long(l)
 		}
-		timeout = LONG_PRESS - held if timeout < 0 else min(timeout, LONG_PRESS - held)
+		timeout = left if timeout < 0 else min(timeout, left)
 	}
 	// A PS1 icon's next frame: a redraw then.
 	if n := launcher_next_frame(l); n >= 0 {
-		ms := i32(max(int(l.vblank + u64(n)) * PAL_VBLANK_MS - int(sdl.GetTicks()), 1))
+		ms := i32(max(int(l.vblank + u64(n)) * ui.PAL_VBLANK_MS - int(sdl.GetTicks()), 1))
 		timeout = ms if timeout < 0 else min(timeout, ms)
 	}
 	e: sdl.Event
@@ -270,7 +242,7 @@ window_event :: proc(w: ^Window, l: ^Launcher, e: sdl.Event) -> Action {
 	core.input_event(e) // controller hotplug
 	#partial switch e.type {
 	case .KEYDOWN, .CONTROLLERBUTTONDOWN, .CONTROLLERAXISMOTION, .MOUSEBUTTONDOWN, .MOUSEMOTION, .MOUSEWHEEL, .DROPFILE, .WINDOWEVENT:
-		w.input_at = sdl.GetTicks()
+		l.input_at = u64(sdl.GetTicks())
 	}
 	if e.type == core.BACK_EVENT {
 		// Android's Back, while core.back_launcher has it close.
@@ -335,9 +307,9 @@ window_event :: proc(w: ^Window, l: ^Launcher, e: sdl.Event) -> Action {
 		case .B:
 			return .Back
 		case .X:
-			return launcher_x(l)
+			return ui.pad_x(l)
 		case .Y:
-			return launcher_y(l)
+			return ui.pad_y(l)
 		case .START:
 			return .Launch
 		}
@@ -387,66 +359,14 @@ window_event :: proc(w: ^Window, l: ^Launcher, e: sdl.Event) -> Action {
 		if e.button.button != sdl.BUTTON_LEFT {
 			return .None
 		}
-		mx, my := mouse_x(w, e.button.x), mouse_y(w, e.button.y)
-		w.pressing, w.dragging = false, false
-		if l.popup != .None {
-			// A tap picks a row; off the rows it closes the popup.
-			i := launcher_popup_at(l, mx, my)
-			if i < 0 {
-				return .Back
-			}
-			l.popup_row = i
-			return .Ok
-		}
-		r := launcher_row_at(l, mx, my) if l.screen == .Settings else launcher_block_at(l, mx, my)
-		if r < 0 {
-			if a := launcher_foot_at(l, mx, my); a != .None {
-				return a
-			}
-			// The blank disc answers when the finger is lifted, and anywhere
-			// else a drag moves the grid all the same.
-			w.pressing, w.press_at, w.press_x, w.press_y = l.screen == .List, sdl.GetTicks(), mx, my
-			w.drag_y = my
-			return .None
-		}
-		again := r == (l.row if l.screen == .Settings else l.game)
-		if l.screen == .Settings {
-			l.row = r
-		} else {
-			launcher_select_row(l, r)
-		}
-		if again && e.button.clicks >= 2 {
-			return .Ok
-		}
-		w.pressing, w.press_at, w.press_x, w.press_y = true, sdl.GetTicks(), mx, my
-		w.drag_y = my
-		return .None
+		a, cmd := ui.pointer_down(l, mouse_x(w, e.button.x), mouse_y(w, e.button.y), int(e.button.clicks), u64(sdl.GetTicks()))
+		launcher_do(l, cmd)
+		return a
 	case .MOUSEBUTTONUP:
-		tapped := w.pressing && !w.dragging
-		w.pressing, w.dragging = false, false
-		if tapped && l.popup == .None && launcher_insert_at(l, w.press_x, w.press_y) {
-			l.insert = true
-			return .Ok
-		}
+		return ui.pointer_up(l)
 	case .MOUSEMOTION:
-		if e.motion.state & sdl.BUTTON_LMASK == 0 {
-			return .None
-		}
-		mx, my := mouse_x(w, e.motion.x), mouse_y(w, e.motion.y)
-		if w.pressing && max(abs(mx - w.press_x), abs(my - w.press_y)) >= l.layout.line {
-			w.pressing, w.dragging = false, l.screen == .List && l.popup == .None
-		}
-		if w.dragging {
-			// A row for each half a row dragged: the grid follows the finger.
-			step := max(l.layout.row_pitch / 2, 1)
-			if my - w.drag_y >= step {
-				w.drag_y += step
-				return .Scroll_Up
-			}
-			if w.drag_y - my >= step {
-				w.drag_y -= step
-				return .Scroll_Down
-			}
+		if e.motion.state & sdl.BUTTON_LMASK != 0 {
+			return ui.pointer_move(l, mouse_x(w, e.motion.x), mouse_y(w, e.motion.y))
 		}
 	case .DROPBEGIN:
 		// Every file of one drop, to DROPCOMPLETE, gets one toast.
@@ -474,17 +394,6 @@ window_event :: proc(w: ^Window, l: ^Launcher, e: sdl.Event) -> Action {
 press :: proc(w: ^Window, a: Action) -> Action {
 	w.held, w.next = a, sdl.GetTicks() + REPEAT_FIRST
 	return a
-}
-
-// A press held LONG_PRESS: the action list of the game or setting it is
-// still on, which the press selected; None when the screen has changed.
-@(private = "file")
-long_press :: proc(w: ^Window, l: ^Launcher) -> Action {
-	r := launcher_row_at(l, w.press_x, w.press_y) if l.screen == .Settings else launcher_block_at(l, w.press_x, w.press_y)
-	if l.popup != .None || w.dragging || r < 0 || r != (l.row if l.screen == .Settings else l.game) {
-		return .None
-	}
-	return .Actions
 }
 
 @(private = "file")

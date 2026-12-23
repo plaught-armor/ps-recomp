@@ -7,6 +7,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "ps:core"
+import ui "ps:launcher"
 import "ps:play"
 import "ps:tests/discimg"
 
@@ -179,7 +180,7 @@ test_disc_icon :: proc(ico: []u8) {
 	games := [?]struct {
 		id, system, file, body: string,
 		got:                    play.Cover_Got,
-		kind:                   play.Icon_Kind,
+		kind:                   ui.Icon_Kind,
 	} {
 		{"SLUS-90001", "ps2", "SAVEGAME.ICO;1", string(ico), .Got, .PS2},
 		{"SLUS-90002", "ps2", "SYS_NET.ICO;1", string(ico), .Missing, .None},
@@ -470,7 +471,7 @@ test_covers :: proc() {
 	cw, ch, crgb, cok := play.cover_read(data, "SLUS-1")
 	check(name, cok && cw == W_ && ch == H_, fmt.tprint("cover read:", cok, cw, ch))
 	if cok {
-		px := play.cover_fit(crgb, cw, ch, 20, 10, context.temp_allocator)
+		px := ui.cover_fit(crgb, cw, ch, 20, 10, context.temp_allocator)
 		check(name, len(px) == 200 && px[5 * 20 + 1] == 0xffff0000 && px[5 * 20 + 19] == 0xff0000ff, fmt.tprintf("cover front: %8x %8x", px[5 * 20 + 1], px[5 * 20 + 19]))
 	}
 	_, _, _, cok = play.cover_read(data, "SLUS-3")

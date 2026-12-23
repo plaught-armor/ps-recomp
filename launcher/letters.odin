@@ -6,16 +6,16 @@
 // A font here has quadratic outlines, a format 4 character map and nothing to
 // hint or shape with (core/fonts/make.sh). A character no font has is drawn as
 // Inter's empty box.
-package core
+package launcher
 
 import "core:math"
 import "core:math/linalg"
 import "core:unicode/utf8"
 
 @(private = "file", rodata)
-INTER := #load("fonts/Inter-Regular.ttf")
+INTER := #load("../core/fonts/Inter-Regular.ttf")
 @(private = "file", rodata)
-INTER_BOLD := #load("fonts/Inter-Bold.ttf")
+INTER_BOLD := #load("../core/fonts/Inter-Bold.ttf")
 
 // A font file and where its tables are.
 Letter_Face :: struct {
@@ -59,6 +59,7 @@ Letter :: struct {
 letters: struct {
 	face:  [3]Letter_Face,
 	ready: bool,
+	lacks: bool, // a character no font here has was asked for
 	made:  map[Letter_Key]Letter,
 	bytes: int,
 }
@@ -405,6 +406,12 @@ letters_add :: proc(data: []u8) -> bool {
 	return true
 }
 
+// Whether a character was wanted that no font has, so a host can fetch one
+// (letters_add) only then.
+letters_lacking :: proc() -> bool {
+	return letters.lacks && letters.face[2].data == nil
+}
+
 // The font and glyph for r: Inter's, the added font's, else Inter's empty box.
 @(private = "file")
 letter_find :: proc(r: rune, bold: bool) -> (face, glyph: int) {
@@ -418,6 +425,7 @@ letter_find :: proc(r: rune, bold: bool) -> (face, glyph: int) {
 			return 2, glyph
 		}
 	}
+	letters.lacks ||= r > ' '
 	return
 }
 

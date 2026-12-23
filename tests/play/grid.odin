@@ -7,6 +7,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "ps:core"
+import ui "ps:launcher"
 import "ps:play"
 
 // Whether colour c is anywhere in the w x h rectangle at (x, y) of a picture
@@ -119,7 +120,7 @@ rle :: proc(codes: ..u16) -> []u8 {
 test_save_icon :: proc() {
 	name :: "save_icon"
 	card := ps1_card()
-	icon, found, bad := play.ps1_icon(card, context.temp_allocator)
+	icon, found, bad := ui.ps1_icon(card, context.temp_allocator)
 	check(name, found && !bad && icon.kind == .PS1 && icon.frames == 3 && icon.model != nil && len(icon.model.tex) == 3 * 256, fmt.tprint("ps1 card:", found, bad, icon.kind, icon.frames))
 	if found && icon.model != nil && len(icon.model.tex) == 3 * 256 {
 		t := icon.model.tex
@@ -127,22 +128,22 @@ test_save_icon :: proc() {
 		// A flat card: front on, each frame's texel at full light.
 		n :: 64
 		for f in 0 ..< 3 {
-			play.icon_draw(&icon, n, 0, f, context.temp_allocator)
+			ui.icon_draw(&icon, n, 0, f, context.temp_allocator)
 			want := [?]u32{RED, GREEN, BLUE}
 			check(name, slice.contains(icon.px, want[f]) && icon.px[0] == 0, fmt.tprint("ps1 frame drawn:", f))
 		}
 	}
-	_, found, bad = play.ps1_icon(card[:1000], context.temp_allocator)
+	_, found, bad = ui.ps1_icon(card[:1000], context.temp_allocator)
 	check(name, !found && bad, "a cut card is bad")
 	broken := slice.clone(card, context.temp_allocator)
 	broken[8192] = 'X'
-	_, found, bad = play.ps1_icon(broken, context.temp_allocator)
+	_, found, bad = ui.ps1_icon(broken, context.temp_allocator)
 	check(name, !found && bad, "a save block without its title frame is bad")
 	broken[8192], broken[8194] = 'S', 0x14
-	_, found, bad = play.ps1_icon(broken, context.temp_allocator)
+	_, found, bad = ui.ps1_icon(broken, context.temp_allocator)
 	check(name, !found && bad, "4 icon frames are bad")
 	empty := make([]u8, 128 * 1024, context.temp_allocator)
-	_, found, bad = play.ps1_icon(empty, context.temp_allocator)
+	_, found, bad = ui.ps1_icon(empty, context.temp_allocator)
 	check(name, !found && !bad, "an empty card has no icon")
 
 	sys := make([]u8, 964, context.temp_allocator)
@@ -153,10 +154,10 @@ test_save_icon :: proc() {
 		}{{"icon0.ico", true}, {"../icon0.ico", false}, {"..", false}, {"", false}, {"a\x01b", false}}) {
 		slice.zero(sys[0x104:][:64])
 		copy(sys[0x104:], c.field)
-		got, ok := play.icon_sys_list(sys)
+		got, ok := ui.icon_sys_list(sys)
 		check(name, ok == c.ok && (!ok || got == c.field), fmt.tprintf("icon.sys %q: %q %v", c.field, got, ok))
 	}
-	_, sys_ok := play.icon_sys_list(sys[:963])
+	_, sys_ok := ui.icon_sys_list(sys[:963])
 	check(name, !sys_ok, "a cut icon.sys")
 
 	raw := make([]u8, 128 * 128 * 2, context.temp_allocator)
@@ -171,10 +172,10 @@ test_save_icon :: proc() {
 		{"literals and a run", ps2_ico(0x0f, rle(0xfffe, GREEN_555, BLUE_555, 0x3ffe, RED_555)), GREEN},
 	}
 	for c in icos {
-		got, ok := play.ps2_icon(c.ico, play.ICON_LIGHT_FLAT, context.temp_allocator)
+		got, ok := ui.ps2_icon(c.ico, ui.ICON_LIGHT_FLAT, context.temp_allocator)
 		n :: 96
 		if ok {
-			play.icon_draw(&got, n, 0, 0, context.temp_allocator)
+			ui.icon_draw(&got, n, 0, 0, context.temp_allocator)
 		}
 		check(name, ok && got.kind == .PS2 && len(got.px) == n * n && got.px[5 * n + 5] == c.want && got.px[(n - 5) * n + n - 5] == 0, fmt.tprintf("ps2 icon, %s: %v %v %8x", c.what, ok, got.kind, got.px[5 * n + 5] if len(got.px) == n * n else 0))
 	}
@@ -185,7 +186,7 @@ test_save_icon :: proc() {
 			what: string,
 			ico:  []u8,
 		}{{"cut", good[:len(good) - 1]}, {"4 vertices", four}, {"a texture short a texel", ps2_ico(0x0f, rle(0x3fff, RED_555))}, {"not an icon", raw[:64]}}) {
-		_, ok := play.ps2_icon(c.ico, play.ICON_LIGHT_FLAT, context.temp_allocator)
+		_, ok := ui.ps2_icon(c.ico, ui.ICON_LIGHT_FLAT, context.temp_allocator)
 		check(name, !ok, fmt.tprintf("ps2 icon, %s, draws", c.what))
 	}
 
@@ -206,9 +207,9 @@ test_save_icon :: proc() {
 	for k in 0 ..< 3 {
 		put_f(lsys, 0xb0 + 4 * k, 0.1)
 	}
-	light := play.icon_sys_light(lsys)
+	light := ui.icon_sys_light(lsys)
 	check(name, light.dir[0] == {0, 0, -1} && light.dir[1] == {} && light.col[0] == {0.5, 0.25, 0} && light.ambient == {0.1, 0.1, 0.1}, fmt.tprint("icon.sys light:", light))
-	check(name, play.icon_sys_light(lsys[:963]) == play.ICON_LIGHT_FLAT, "a cut icon.sys lights flat")
+	check(name, ui.icon_sys_light(lsys[:963]) == ui.ICON_LIGHT_FLAT, "a cut icon.sys lights flat")
 	near :: proc(a, b: [3]f32) -> bool {return abs(a.x - b.x) < 1e-5 && abs(a.y - b.y) < 1e-5 && abs(a.z - b.z) < 1e-5}
 	bright := light
 	bright.ambient = {0.9, 0.9, 0.9}
@@ -216,7 +217,7 @@ test_save_icon :: proc() {
 			light:   play.Icon_Light,
 			n, want: [3]f32,
 		}{{light, {0, 0, 1}, {0.6, 0.35, 0.1}}, {light, {0, 0, -1}, {0.1, 0.1, 0.1}}, {light, {0, -0.6, 0.8}, {0.5, 0.3, 0.1}}, {bright, {0, 0, 1}, {1, 1, 0.9}}}) {
-		got := play.icon_shade(c.light, c.n)
+		got := ui.icon_shade(c.light, c.n)
 		check(name, near(got, c.want), fmt.tprint("shade of", c.n, got))
 	}
 
@@ -225,35 +226,35 @@ test_save_icon :: proc() {
 	// left to right, and a turn back to the front draws the same picture.
 	half := play.Icon_Light{ambient = {0.5, 0.5, 0.5}}
 	n :: 96
-	shaded, sok := play.ps2_icon(ps2_ico(0x07, raw), half, context.temp_allocator)
+	shaded, sok := ui.ps2_icon(ps2_ico(0x07, raw), half, context.temp_allocator)
 	check(name, sok && shaded.px == nil, "a lit icon, not drawn until asked")
 	if sok {
-		play.icon_draw(&shaded, n, 0, 0, context.temp_allocator)
+		ui.icon_draw(&shaded, n, 0, 0, context.temp_allocator)
 		check(name, shaded.px[0] == 0 && shaded.px[n - 1] == 0 && shaded.px[n * n - 1] == 0 && shaded.px[5 * n + 5] == 0xff800000, fmt.tprintf("lit: %8x %8x %8x %8x", shaded.px[0], shaded.px[n - 1], shaded.px[n * n - 1], shaded.px[5 * n + 5]))
 		front := slice.clone(shaded.px, context.temp_allocator)
 		check(name, shaded.px[(n - 20) * n + 8] == 0xff800000 && shaded.px[(n - 20) * n + n - 9] != 0xff800000, "the front: the lower left half")
-		play.icon_draw(&shaded, n, play.SPIN_STEPS / 2, 0, context.temp_allocator)
-		check(name, shaded.step == play.SPIN_STEPS / 2 && shaded.px[(n - 20) * n + 8] != 0xff800000 && shaded.px[(n - 20) * n + n - 9] == 0xff800000, fmt.tprintf("a half turn: %8x %8x", shaded.px[(n - 20) * n + 8], shaded.px[(n - 20) * n + n - 9]))
-		play.icon_draw(&shaded, n, 0, 0, context.temp_allocator)
+		ui.icon_draw(&shaded, n, ui.SPIN_STEPS / 2, 0, context.temp_allocator)
+		check(name, shaded.step == ui.SPIN_STEPS / 2 && shaded.px[(n - 20) * n + 8] != 0xff800000 && shaded.px[(n - 20) * n + n - 9] == 0xff800000, fmt.tprintf("a half turn: %8x %8x", shaded.px[(n - 20) * n + 8], shaded.px[(n - 20) * n + n - 9]))
+		ui.icon_draw(&shaded, n, 0, 0, context.temp_allocator)
 		check(name, slice.equal(front, shaded.px), "back to the front")
 		// Another size draws again at that size; the same one is kept.
-		play.icon_draw(&shaded, 48, 0, 0, context.temp_allocator)
+		ui.icon_draw(&shaded, 48, 0, 0, context.temp_allocator)
 		kept := raw_data(shaded.px)
-		play.icon_draw(&shaded, 48, 0, 0, context.temp_allocator)
+		ui.icon_draw(&shaded, 48, 0, 0, context.temp_allocator)
 		check(name, len(shaded.px) == 48 * 48 && raw_data(shaded.px) == kept, "redrawn at another size, kept at the same")
 	}
 	for c in ([?][2]int{{0, 0}, {1, 1}, {2, 2}, {299, 299}, {300, 0}, {301, 1}}) {
-		check(name, play.icon_spin(u64(c[0])) == c[1], fmt.tprint("spin at vblank", c[0], play.icon_spin(u64(c[0]))))
+		check(name, ui.icon_spin(u64(c[0])) == c[1], fmt.tprint("spin at vblank", c[0], ui.icon_spin(u64(c[0]))))
 	}
 	// A case swings to CASE_ROCK degrees each way and back, never further.
-	for c in ([?][2]int{{0, 0}, {75, play.CASE_ROCK}, {150, 0}, {225, -play.CASE_ROCK}, {300, 0}}) {
-		check(name, abs(play.case_rock(c[0]) - f32(c[1])) < 0.01, fmt.tprint("case swing at step", c[0], play.case_rock(c[0])))
+	for c in ([?][2]int{{0, 0}, {75, ui.CASE_ROCK}, {150, 0}, {225, -ui.CASE_ROCK}, {300, 0}}) {
+		check(name, abs(ui.case_rock(c[0]) - f32(c[1])) < 0.01, fmt.tprint("case swing at step", c[0], ui.case_rock(c[0])))
 	}
 	widest: f32
 	for v in 0 ..< 300 {
-		widest = max(widest, abs(play.case_rock(v)))
+		widest = max(widest, abs(ui.case_rock(v)))
 	}
-	check(name, widest <= play.CASE_ROCK, fmt.tprint("case swing widest:", widest))
+	check(name, widest <= ui.CASE_ROCK, fmt.tprint("case swing widest:", widest))
 
 	// On disc, under a data directory of the test's own.
 	data, _ := filepath.join({tmp, "icon_data"}, context.temp_allocator)
@@ -326,9 +327,10 @@ test_launcher_grid :: proc() {
 	games[GAMES - 1].discs = index[GAMES - 1:]
 	l.games = games
 	W, H :: 480, 640
+	play.launcher_tell(&l)
 	play.launcher_resize(&l, W, H)
 	lo := l.layout
-	check(name, lo.cols == play.GRID_COLS && lo.grid_rows >= 3 && lo.block > 0, fmt.tprint("grid:", lo.cols, lo.grid_rows, lo.block))
+	check(name, lo.cols == ui.GRID_COLS && lo.grid_rows >= 3 && lo.block > 0, fmt.tprint("grid:", lo.cols, lo.grid_rows, lo.block))
 
 	step :: proc(l: ^play.Launcher, a: play.Action) {_ = play.launcher_step(l, a)}
 	moves := [?]struct {
@@ -359,11 +361,11 @@ test_launcher_grid :: proc() {
 	x6, y6 := at(&l, 6)
 	x11, y11 := at(&l, 11)
 	x12, y12 := at(&l, 12)
-	check(name, play.launcher_block_at(&l, lo.grid_x, lo.list_y) == 0 && play.launcher_block_at(&l, x6 + lo.block - 1, y6 + lo.block - 1) == 6 && play.launcher_block_at(&l, x11, y11) == 11, "blocks by point")
-	check(name, play.launcher_block_at(&l, x6, y6 + lo.block) == -1 && play.launcher_block_at(&l, x12, y12) == -1 && play.launcher_block_at(&l, lo.grid_x - 1, lo.list_y) == -1, "gaps and past the last game")
+	check(name, ui.block_at(&l, lo.grid_x, lo.list_y) == 0 && ui.block_at(&l, x6 + lo.block - 1, y6 + lo.block - 1) == 6 && ui.block_at(&l, x11, y11) == 11, "blocks by point")
+	check(name, ui.block_at(&l, x6, y6 + lo.block) == -1 && ui.block_at(&l, x12, y12) == -1 && ui.block_at(&l, lo.grid_x - 1, lo.list_y) == -1, "gaps and past the last game")
 
 	// A 3-frame PS1 icon on game 0, a 2-frame one on game 1.
-	icon, _, _ := play.ps1_icon(ps1_card(), context.temp_allocator)
+	icon, _, _ := ui.ps1_icon(ps1_card(), context.temp_allocator)
 	two := icon
 	two.frames = 2
 	l.icons = make([]play.Save_Icon, GAMES, context.temp_allocator)
@@ -373,9 +375,9 @@ test_launcher_grid :: proc() {
 			frame, next: int,
 		}{{0, 0, 11}, {10, 0, 1}, {11, 1, 5}, {22, 2, 10}, {33, 0, 11}, {47, 1, 1}}) {
 		l.vblank = c.vblank
-		check(name, play.icon_frame(icon, c.vblank) == c.frame && play.launcher_next_frame(&l) == c.next, fmt.tprintf("vblank %d: frame %d next %d", c.vblank, play.icon_frame(icon, c.vblank), play.launcher_next_frame(&l)))
+		check(name, ui.icon_frame(icon, c.vblank) == c.frame && play.launcher_next_frame(&l) == c.next, fmt.tprintf("vblank %d: frame %d next %d", c.vblank, ui.icon_frame(icon, c.vblank), play.launcher_next_frame(&l)))
 	}
-	check(name, play.icon_frame(two, 15) == 0 && play.icon_frame(two, 16) == 1 && play.icon_frame(two, 32) == 0, "2 frames at 16 vblanks")
+	check(name, ui.icon_frame(two, 15) == 0 && ui.icon_frame(two, 16) == 1 && ui.icon_frame(two, 32) == 0, "2 frames at 16 vblanks")
 	px := make([]u32, W * H, context.temp_allocator)
 	colors := [?]u32{RED, GREEN, BLUE}
 	for f in 0 ..< 3 {
@@ -386,14 +388,14 @@ test_launcher_grid :: proc() {
 	}
 	check(name, play.launcher_next_frame(&l) >= 0, "animated on the list")
 	l.screen = .Settings
-	check(name, play.launcher_next_frame(&l) == -1 && play.launcher_block_at(&l, lo.grid_x, lo.list_y) == -1, "no frames or blocks on the settings screen")
+	check(name, play.launcher_next_frame(&l) == -1 && ui.block_at(&l, lo.grid_x, lo.list_y) == -1, "no frames or blocks on the settings screen")
 	l.screen = .List
 	l.icons[0], l.icons[1] = {}, {}
 	check(name, play.launcher_next_frame(&l) == -1, "nothing animates")
 	// A PS2 icon turns only while selected, the window woken each spin step;
 	// unselected, it faces front again.
 	tex := make([]u8, 128 * 128 * 2, context.temp_allocator)
-	spun, _ := play.ps2_icon(ps2_ico(0x07, tex), play.ICON_LIGHT_FLAT, context.temp_allocator)
+	spun, _ := ui.ps2_icon(ps2_ico(0x07, tex), ui.ICON_LIGHT_FLAT, context.temp_allocator)
 	l.icons[1] = spun
 	check(name, play.launcher_next_frame(&l) == -1, "an unselected PS2 icon is still")
 	l.vblank = 0
@@ -427,12 +429,12 @@ test_launcher_grid :: proc() {
 		}
 		return
 	}
-	k := f32(b) / play.CASE_BLOCK
+	k := f32(b) / ui.CASE_BLOCK
 	near :: proc(a: int, b: f32) -> bool {return abs(f32(a) - b) <= 2}
 	x0, x1 := box(px, of, W, x2, y2, b)
 	check(name, near(x1 - x0 + 1, 104 * k) && near(x0 - x2, 10 * k) , fmt.tprintf("a PS1 case: %d to %d of an item %d at %d", x0, x1, b, x2))
 	l.games[3].system = "ps2"
-	play.icon_forget(&l.icons[3])
+	ui.icon_forget(&l.icons[3])
 	play.launcher_draw(&l, px)
 	x3, y3 := at(&l, 3)
 	x0, x1 = box(px, of, W, x3, y3, b)

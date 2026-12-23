@@ -54,6 +54,7 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "ps:core"
+import ui "ps:launcher"
 
 // A kept cover fits a COVER_BOX square: as large as the largest grid item
 // draws a case's front, so the front is shrunk from it, never grown.
@@ -808,7 +809,7 @@ png_fit :: proc(data: []u8, box: int) -> (w, h: int, rgb: []u8, sw, sh: int, ok:
 	defer image.destroy(img, context.temp_allocator)
 	w, h = fit(img.width, img.height, box)
 	rgb = make([]u8, w * h * 3, context.temp_allocator)
-	shrink(image_bytes(img), img.width, img.height, img.channels, rgb, w, h)
+	ui.shrink(image_bytes(img), img.width, img.height, img.channels, rgb, w, h)
 	return w, h, rgb, img.width, img.height, true
 }
 
@@ -823,30 +824,6 @@ fit :: proc(sw, sh, box: int) -> (w, h: int) {
 		return box, max(sh * box / sw, 1)
 	}
 	return max(sw * box / sh, 1), box
-}
-
-// src (sw x sh, ch bytes a pixel, its grey or RGB) to dst (w x h RGB888),
-// each pixel the average of its box.
-@(private = "file")
-shrink :: proc(src: []u8, sw, sh, ch: int, dst: []u8, w, h: int) {
-	for ty in 0 ..< h {
-		y0 := ty * sh / h
-		y1 := max((ty + 1) * sh / h, y0 + 1)
-		for tx in 0 ..< w {
-			x0 := tx * sw / w
-			x1 := max((tx + 1) * sw / w, x0 + 1)
-			sum: [3]int
-			for y in y0 ..< y1 {
-				for x in x0 ..< x1 {
-					o := (y * sw + x) * ch
-					sum += {int(src[o]), int(src[o + min(1, ch - 1)]), int(src[o + min(2, ch - 1)])}
-				}
-			}
-			k := (y1 - y0) * (x1 - x0)
-			o := (ty * w + tx) * 3
-			dst[o], dst[o + 1], dst[o + 2] = u8(sum[0] / k), u8(sum[1] / k), u8(sum[2] / k)
-		}
-	}
 }
 
 // Whether game id has a kept cover.
@@ -866,18 +843,6 @@ cover_read :: proc(data, id: string) -> (w, h: int, rgb: []u8, ok: bool) {
 		return 0, 0, nil, false
 	}
 	return w, h, rgb, true
-}
-
-// A sw x sh RGB888 cover made w x h, each pixel the average of its box (a
-// grown one's pixels repeated), opaque ARGB in allocator.
-cover_fit :: proc(rgb: []u8, sw, sh, w, h: int, allocator := context.allocator) -> []u32 {
-	fitted := make([]u8, w * h * 3, context.temp_allocator)
-	shrink(rgb, sw, sh, 3, fitted, w, h)
-	px := make([]u32, w * h, allocator)
-	for &p, i in px {
-		p = 0xff000000 | u32(fitted[3 * i]) << 16 | u32(fitted[3 * i + 1]) << 8 | u32(fitted[3 * i + 2])
-	}
-	return px
 }
 
 // Fetch url into out with curl: its HTTP status says what it got.

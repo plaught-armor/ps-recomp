@@ -1,14 +1,12 @@
-#+build !wasi
 // What the launcher and the loading room draw with, on an XRGB picture in
 // memory: letters (core/letters.odin), panels, soft lights and shadows, and
 // the round buttons, every edge a pixel soft. Colours and sizes are
 // docs/look.md's; a size here is in pixels.
-package play
+package launcher
 
 import "core:math"
 import "core:math/linalg"
 import "core:slice"
-import "ps:core"
 
 // A picture, and the part of it that may be drawn on.
 Canvas :: struct {
@@ -234,10 +232,10 @@ paint_text :: proc(cv: Canvas, str: string, x: f32, y: int, size: f32, c: Color,
 		// The soft one: the line's cover, blurred twice.
 		wide := size > 16
 		b := max(int(size * (0.16 if shadow == .Drop else 0.3)), 1)
-		w := int(core.letters_width(str, size, bold))
+		w := int(letters_width(str, size, bold))
 		box := rect_clip(cv, {int(x) - 2 * b, y - int(size) - 2 * b, w + 4 * b, int(size * 1.4) + 4 * b})
 		ink := Text_Ink{cv = cv, box = box, soft = make([]f32, max(box.w * box.h, 1), context.temp_allocator)}
-		core.letters_draw(str, x, y, size, bold, &ink, proc(user: rawptr, l: core.Letter, x, y: int) {
+		letters_draw(str, x, y, size, bold, &ink, proc(user: rawptr, l: Letter, x, y: int) {
 			t := (^Text_Ink)(user)
 			for ly in max(y, t.box.y) ..< min(y + l.h, t.box.y + t.box.h) {
 				for lx in max(x, t.box.x) ..< min(x + l.w, t.box.x + t.box.w) {
@@ -269,7 +267,7 @@ paint_text :: proc(cv: Canvas, str: string, x: f32, y: int, size: f32, c: Color,
 @(private = "file")
 paint_letters :: proc(cv: Canvas, str: string, x: f32, y: int, size: f32, c: Color, bold: bool, alpha: f32) -> f32 {
 	ink := Text_Ink{cv = cv, c = u32(c), a = u32(alpha * 256)}
-	return core.letters_draw(str, x, y, size, bold, &ink, proc(user: rawptr, l: core.Letter, x, y: int) {
+	return letters_draw(str, x, y, size, bold, &ink, proc(user: rawptr, l: Letter, x, y: int) {
 		t := (^Text_Ink)(user)
 		for ly in max(y, 0) ..< min(y + l.h, t.cv.h) {
 			for lx in max(x, 0) ..< min(x + l.w, t.cv.w) {

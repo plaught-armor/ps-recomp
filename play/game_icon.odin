@@ -5,6 +5,7 @@ package play
 
 import "core:os"
 import "core:path/filepath"
+import ui "ps:launcher"
 
 // The icon of game g's first save, looking at each of its discs' cards in
 // turn: a PS1 game's slot1.mcd then slot2.mcd, a PS2 game's memcard0 then
@@ -35,7 +36,7 @@ kept_icon :: proc(data: string, g: Game, discs: []Library_Disc, allocator := con
 		if err != nil {
 			return {}
 		}
-		icon, _ := ps1_title_icon(b, allocator)
+		icon, _ := ui.ps1_title_icon(b, allocator)
 		return icon
 	}
 	return {}

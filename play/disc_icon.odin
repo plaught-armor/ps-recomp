@@ -13,6 +13,7 @@ import "core:path/filepath"
 import "core:strings"
 import "ps:core/coldsort"
 import "ps:core/disc"
+import ui "ps:launcher"
 
 // A game's record of no icon on its disc: <data>/covers/<id> then this.
 DISC_MISS :: ".disc.miss"
@@ -108,10 +109,10 @@ disc_ps2_icon :: proc(d: ^disc.Disc, files: []Disc_File, data, id: string) -> Co
 			if !ok {
 				continue
 			}
-			if _, iok := ps2_icon(ico, ICON_LIGHT_OBJECT, context.temp_allocator); !iok {
+			if _, iok := ui.ps2_icon(ico, ui.ICON_LIGHT_OBJECT, context.temp_allocator); !iok {
 				continue
 			}
-			if !icon_keep(data, id, ico, ICON_LIGHT_OBJECT) {
+			if !icon_keep(data, id, ico, ui.ICON_LIGHT_OBJECT) {
 				return .Failed
 			}
 			fmt.eprintfln("play: icon for %s from its disc's %s, %d vertices", id, f.path, ico_verts(ico))
@@ -133,7 +134,7 @@ disc_ps1_icon :: proc(d: ^disc.Disc, files: []Disc_File, data, id: string) -> Co
 	// Smallest first: the executable or a save's template before archives
 	// whose bytes may look like a frame.
 	coldsort.sort_by(files, proc(a, b: Disc_File) -> bool {return a.size < b.size})
-	buf := make([]u8, DISC_SCAN_CHUNK + PS1_TITLE_BYTES)
+	buf := make([]u8, DISC_SCAN_CHUNK + ui.PS1_TITLE_BYTES)
 	defer delete(buf)
 	total := 0
 	for f in files {
@@ -146,10 +147,10 @@ disc_ps1_icon :: proc(d: ^disc.Disc, files: []Disc_File, data, id: string) -> Co
 			last := n < want || at >= int(f.size)
 			// Starts looked at now: on the last chunk, every one a frame fits
 			// after; else those a whole title fits after, the rest carried.
-			limit := valid - 2 * CARD_FRAME + 1 if last else valid - PS1_TITLE_BYTES + 1
+			limit := valid - 2 * ui.CARD_FRAME + 1 if last else valid - ui.PS1_TITLE_BYTES + 1
 			for i in 0 ..< max(limit, 0) {
 				b := buf[i:valid]
-				size := ps1_title_at(b)
+				size := ui.ps1_title_at(b)
 				if size == 0 {
 					continue
 				}

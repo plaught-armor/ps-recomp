@@ -27,6 +27,7 @@ import "core:strings"
 import "ps:core"
 import ps2_mem "ps:ps2/mem"
 import psx_cpu "ps:psx/cpu"
+import ui "ps:launcher"
 
 // The bytes of RAM a vblank looks at: a PS2's 32 MB in about 8.5 s, a
 // PS1's 2 MB in about 2 s, at 60 vblanks a second.
@@ -112,11 +113,11 @@ harvest_ps2 :: proc(ram: []u8, lo, hi: int) -> (kept: bool, next: int) {
 	words := slice.reinterpret([]u32le, ram[lo:hi])
 	checks := 0
 	for w, i in words {
-		if w != ICO_MAGIC {
+		if w != ui.ICO_MAGIC {
 			continue
 		}
 		b := ram[lo + 4 * i:]
-		size := ico_size(b)
+		size := ui.ico_size(b)
 		if size == 0 {
 			continue
 		}
@@ -124,14 +125,14 @@ harvest_ps2 :: proc(ram: []u8, lo, hi: int) -> (kept: bool, next: int) {
 			return false, lo + 4 * i
 		}
 		ico := b[:size]
-		shapes, verts, _, _ := ico_layout(ico)
+		shapes, verts, _, _ := ui.ico_layout(ico)
 		if !harvest_fits(ico, shapes, verts) {
 			continue
 		}
-		if _, ok := ps2_icon(ico, ICON_LIGHT_OBJECT, context.temp_allocator); !ok {
+		if _, ok := ui.ps2_icon(ico, ui.ICON_LIGHT_OBJECT, context.temp_allocator); !ok {
 			continue
 		}
-		if !icon_keep(hv.data, hv.id, ico, ICON_LIGHT_OBJECT, ram = true) {
+		if !icon_keep(hv.data, hv.id, ico, ui.ICON_LIGHT_OBJECT, ram = true) {
 			hv.on = false
 			return false, hi
 		}
@@ -149,10 +150,10 @@ harvest_fits :: proc(ico: []u8, shapes, verts: int) -> bool {
 	stride := shapes * 8 + 16
 	n := 0
 	for i in 0 ..< verts {
-		v := ico[ICO_HEADER + i * stride:][:stride]
-		x, y, z := int(s16le(v, shapes * 8)), int(s16le(v, shapes * 8 + 2)), int(s16le(v, shapes * 8 + 4))
+		v := ico[ui.ICO_HEADER + i * stride:][:stride]
+		x, y, z := int(ui.s16le(v, shapes * 8)), int(ui.s16le(v, shapes * 8 + 2)), int(ui.s16le(v, shapes * 8 + 4))
 		l := x * x + y * y + z * z
-		u, t := s16le(v, shapes * 8 + 8), s16le(v, shapes * 8 + 10)
+		u, t := ui.s16le(v, shapes * 8 + 8), ui.s16le(v, shapes * 8 + 10)
 		if l > 3000 * 3000 && l < 5200 * 5200 && u >= 0 && u <= 4096 && t >= 0 && t <= 4096 {
 			n += 1
 		}
@@ -165,14 +166,14 @@ harvest_fits :: proc(ico: []u8, shapes, verts: int) -> bool {
 @(private = "file")
 harvest_ps1 :: proc(ram: []u8, lo, hi: int) -> (kept: bool, next: int) {
 	checks := 0
-	for i in lo ..< min(hi, len(ram) - 2 * CARD_FRAME + 1) {
+	for i in lo ..< min(hi, len(ram) - 2 * ui.CARD_FRAME + 1) {
 		if ram[i] != 'S' || ram[i + 1] != 'C' {
 			continue
 		}
 		if checks += 1; checks > HARVEST_CHECKS * 64 {
 			return false, i
 		}
-		size := ps1_title_at(ram[i:])
+		size := ui.ps1_title_at(ram[i:])
 		if size == 0 {
 			continue
 		}
@@ -181,7 +182,7 @@ harvest_ps1 :: proc(ram: []u8, lo, hi: int) -> (kept: bool, next: int) {
 			hv.on = false
 			return false, hi
 		}
-		hv.hash, hv.bytes, hv.shapes = xxhash.XXH3_64_default(title), size, size / CARD_FRAME - 1
+		hv.hash, hv.bytes, hv.shapes = xxhash.XXH3_64_default(title), size, size / ui.CARD_FRAME - 1
 		fmt.eprintfln("play: icon for %s from RAM at %08x, %d frames", hv.id, i, hv.shapes)
 		return true, hi
 	}

@@ -1,19 +1,17 @@
-#+build !wasi
 // The foot: the round buttons and what each does (docs/look.md). Each hint
 // names an action with the button that does it on the device in use
-// (core.input_device), drawn in code: a keyboard gets keycaps; a PlayStation
+// (State.device), drawn in code: a keyboard gets keycaps; a PlayStation
 // pad, and a finger, the four face shapes and L1/R1; an Xbox pad letters in its
 // colours and LB/RB; a Nintendo pad grey letters and L/R. A pad prompt names
-// SDL's button (launcher_window.odin window_wait), which on a Nintendo pad is
+// SDL's button (play/launcher_window.odin window_event), which on a Nintendo pad is
 // the button labelled so (core Pad_Control), so the letter drawn is the letter
 // on the button pressed. Generic shapes and letters only, no maker's artwork.
 // The picture is drawn again on every event, so a connect, an unplug or the
 // first press on another device changes the foot at once. Each hint is a button
-// too, for a finger or the mouse (launcher_foot_at).
-package play
+// too, for a finger or the mouse (foot_at).
+package launcher
 
 import "core:math"
-import "ps:core"
 
 // A button a hint shows: a keyboard key, or a controller control by SDL's
 // name (A south on Xbox-style pads).
@@ -75,23 +73,17 @@ KEY_TEXT := [Prompt]string {
 
 // The shoulder labels of each pad family, L1 R1 L2 R2.
 @(private = "file")
-SHOULDER_TEXT := [core.Input_Device][4]string {
+SHOULDER_TEXT := [Device][4]string {
 	.Keyboard    = {"L1", "R1", "L2", "R2"},
 	.PlayStation = {"L1", "R1", "L2", "R2"},
 	.Xbox        = {"LB", "RB", "LT", "RT"},
 	.Nintendo    = {"L", "R", "ZL", "ZR"},
+	.Touch       = {"L1", "R1", "L2", "R2"},
 }
 
-// The device the foot is drawn for: a phone with no pad in use is played by
-// touch, which has the PlayStation pad's shapes.
-foot_device :: proc() -> core.Input_Device {
-	dev := core.input_device()
-	when ODIN_PLATFORM_SUBTARGET == .Android {
-		if dev == .Keyboard {
-			return .PlayStation
-		}
-	}
-	return dev
+// The device whose buttons are drawn: a finger's are a PlayStation pad's.
+foot_device :: proc(l: ^State) -> Device {
+	return .PlayStation if l.device == .Touch else l.device
 }
 
 // The list's hints for a game with `discs` discs, whose chosen one is there or
@@ -129,7 +121,7 @@ settings_hints :: proc(other: string, buf: []Hint) -> []Hint {
 }
 
 // The width of button p on device dev, u pixels a point, letters `size` high.
-prompt_width :: proc(p: Prompt, dev: core.Input_Device, u, size: f32) -> f32 {
+prompt_width :: proc(p: Prompt, dev: Device, u, size: f32) -> f32 {
 	#partial switch p {
 	case .None:
 		return 0
@@ -138,7 +130,15 @@ prompt_width :: proc(p: Prompt, dev: core.Input_Device, u, size: f32) -> f32 {
 	case .Pad_L1, .Pad_R1, .Pad_L2, .Pad_R2:
 		return 40 * u
 	}
-	return max(core.letters_width(KEY_TEXT[p], size) + 16 * u, 30 * u)
+	return max(letters_width(KEY_TEXT[p], size) + 16 * u, 30 * u)
+}
+
+// The shape on a PlayStation pad's face button.
+Face :: enum u8 {
+	Cross,
+	Circle,
+	Square,
+	Triangle,
 }
 
 // A hint as it is laid out: where it answers, and the size of its words.
@@ -150,7 +150,7 @@ Foot_Button :: struct {
 // Where the foot's buttons are, in buf, and their words' size. The words shrink
 // until all fit; what still does not is left out from the end, whole, Back the
 // last to go.
-foot_buttons :: proc(l: ^Launcher, dev: core.Input_Device, buf: []Foot_Button) -> (out: []Foot_Button, size: f32) {
+foot_buttons :: proc(l: ^State, dev: Device, buf: []Foot_Button) -> (out: []Foot_Button, size: f32) {
 	lo := l.layout
 	hb: [8]Hint
 	hints: []Hint
@@ -158,8 +158,8 @@ foot_buttons :: proc(l: ^Launcher, dev: core.Input_Device, buf: []Foot_Button) -
 		hints = settings_hints("This disc" if l.scope == .Global else "All discs", hb[:])
 	} else {
 		// A finger drags the grid, and needs no button to page.
-		paged := grid_lines(l) > lo.grid_rows && !(ODIN_PLATFORM_SUBTARGET == .Android && core.input_device() == .Keyboard)
-		hints = list_hints(launcher_inserting(l), len(l.discs) > 0 && l.discs[l.sel].missing, len(l.games[l.game].discs) if len(l.games) > 0 else 0, paged, hb[:])
+		paged := grid_lines(l) > lo.grid_rows && l.device != .Touch
+		hints = list_hints(inserting(l), len(l.about) > 0 && l.about[l.sel].missing, len(l.games[l.game].discs) if len(l.games) > 0 else 0, paged, hb[:])
 	}
 	pad := 6 * lo.u // round each, for a finger
 	gap := 42 * lo.u - 2 * pad if lo.large else 10 * lo.u
@@ -175,7 +175,7 @@ foot_buttons :: proc(l: ^Launcher, dev: core.Input_Device, buf: []Foot_Button) -
 		for h, i in hints[:n] {
 			b := h.key if dev == .Keyboard else h.pad
 			// The caps' letters are the small size's, whatever the words are.
-			widths[i] = 2 * pad + prompt_width(b[0], dev, lo.u, lo.small) + prompt_width(b[1], dev, lo.u, lo.small) + 9 * lo.u + core.letters_width(h.label, size)
+			widths[i] = 2 * pad + prompt_width(b[0], dev, lo.u, lo.small) + prompt_width(b[1], dev, lo.u, lo.small) + 9 * lo.u + letters_width(h.label, size)
 			total += widths[i] + gap
 		}
 		if total <= f32(lo.w) - 2 * 8 * lo.u || n <= 1 {
@@ -213,9 +213,9 @@ foot_buttons :: proc(l: ^Launcher, dev: core.Input_Device, buf: []Foot_Button) -
 }
 
 // What a press at picture point (x, y) of the foot does, None off its buttons.
-launcher_foot_at :: proc(l: ^Launcher, x, y: int) -> Action {
+foot_at :: proc(l: ^State, x, y: int) -> Action {
 	buf: [8]Foot_Button
-	buttons, _ := foot_buttons(l, foot_device(), buf[:])
+	buttons, _ := foot_buttons(l, foot_device(l), buf[:])
 	for b in buttons {
 		if rect_has(b.r, x, y) {
 			return b.hint.action
@@ -224,9 +224,9 @@ launcher_foot_at :: proc(l: ^Launcher, x, y: int) -> Action {
 	return .None
 }
 
-draw_foot :: proc(l: ^Launcher, cv: Canvas) {
+draw_foot :: proc(l: ^State, cv: Canvas) {
 	lo := l.layout
-	dev := foot_device()
+	dev := foot_device(l)
 	buf: [8]Foot_Button
 	buttons, size := foot_buttons(l, dev, buf[:])
 	for b in buttons {
@@ -246,11 +246,11 @@ draw_foot :: proc(l: ^Launcher, cv: Canvas) {
 // str in the middle of (cx, cy).
 @(private = "file")
 centred :: proc(cv: Canvas, str: string, cx, cy, size: f32, c: Color) {
-	paint_text(cv, str, cx - core.letters_width(str, size) / 2 + core.LETTER_SPACE * size / 2, int(math.round(cy + size * core.LETTER_CAP / 2)), size, c)
+	paint_text(cv, str, cx - letters_width(str, size) / 2 + LETTER_SPACE * size / 2, int(math.round(cy + size * LETTER_CAP / 2)), size, c)
 }
 
 // Draw button p for device dev, its middle at (cx, cy), w wide.
-draw_prompt :: proc(cv: Canvas, lo: Layout, p: Prompt, dev: core.Input_Device, cx, cy, w: f32) {
+draw_prompt :: proc(cv: Canvas, lo: Layout, p: Prompt, dev: Device, cx, cy, w: f32) {
 	u := lo.u
 	r := 15 * u
 	#partial switch p {
@@ -259,7 +259,7 @@ draw_prompt :: proc(cv: Canvas, lo: Layout, p: Prompt, dev: core.Input_Device, c
 		paint_knob(cv, cx, cy, r, .Knob, .Knob_Low)
 		if dev == .PlayStation {
 			// Cross south, circle east, square west, triangle north.
-			SHAPES := [4]core.Pad_Button{.Cross, .Circle, .Square, .Triangle}
+			SHAPES := [4]Face{.Cross, .Circle, .Square, .Triangle}
 			draw_symbol(cv, SHAPES[k], cx, cy, 8.5 * u, 1.9 * u)
 			return
 		}
@@ -280,7 +280,7 @@ draw_prompt :: proc(cv: Canvas, lo: Layout, p: Prompt, dev: core.Input_Device, c
 }
 
 // A face button's shape in its colour, `half` from its middle to its edge.
-draw_symbol :: proc(cv: Canvas, b: core.Pad_Button, cx, cy, half, thick: f32) {
+draw_symbol :: proc(cv: Canvas, b: Face, cx, cy, half, thick: f32) {
 	#partial switch b {
 	case .Cross:
 		d := 0.82 * half

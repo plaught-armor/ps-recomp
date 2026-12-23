@@ -19,6 +19,7 @@ import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
 import "ps:core"
+import ui "ps:launcher"
 import "ps:play"
 import sdl "vendor:sdl2"
 
@@ -56,6 +57,7 @@ look_launcher :: proc(l: ^play.Launcher, n, w, h: int, dpi: f32) {
 		l.games[3].discs = make([]int, 2, alloc)
 		l.games[3].discs[0], l.games[3].discs[1] = 3, n
 	}
+	play.launcher_tell(l)
 	play.launcher_resize(l, w, h, dpi)
 }
 
@@ -97,14 +99,14 @@ test_look :: proc() {
 test_letters :: proc() {
 	name :: "letters"
 	for str in ([?]string{"abcdefgh", "\u00e9\u00e8\u00ea\u00eb\u00e0\u00e2\u00ee\u00ef", "\u20ac\u20a4\u20b9\u20a9", "\u98a8\u306e\u3068\u3082\u3057\u3073", "\U0001f600a\U0001f601", ""}) {
-		full := core.letters_width(str, 20)
+		full := ui.letters_width(str, 20)
 		for w := f32(0); w < full + 20; w += 7 {
-			cut := core.letters_fit(str, 20, w)
+			cut := ui.letters_fit(str, 20, w)
 			ok := utf8.valid_string(cut)
 			if full <= w {
 				ok &&= cut == str
 			} else if cut != "\u2026" {
-				ok &&= core.letters_width(cut, 20) <= w && strings.has_suffix(cut, "\u2026") && strings.has_prefix(str, strings.trim_right(cut[:len(cut) - 3], " "))
+				ok &&= ui.letters_width(cut, 20) <= w && strings.has_suffix(cut, "\u2026") && strings.has_prefix(str, strings.trim_right(cut[:len(cut) - 3], " "))
 			}
 			check(name, ok, fmt.tprintf("%q cut to %v: %q", str, w, cut))
 		}
@@ -112,7 +114,7 @@ test_letters :: proc() {
 	W, H :: 64, 40
 	lit :: proc(str: string) -> (n: int) {
 		px := make([]u32, W * H, context.temp_allocator)
-		play.paint_text({px, W, H}, str, 8, 30, 24, .White)
+		ui.paint_text({px, W, H}, str, 8, 30, 24, .White)
 		for c in px {
 			n += 1 if c & 255 > 128 else 0
 		}
@@ -235,11 +237,11 @@ test_look_contrast :: proc() {
 		}
 		return 0.2126 * line(c >> 16) + 0.7152 * line(c >> 8) + 0.0722 * line(c)
 	}
-	ratio :: proc(a: play.Color, b: u32) -> f32 {
+	ratio :: proc(a: ui.Color, b: u32) -> f32 {
 		x, y := luma(u32(a)), luma(b)
 		return (max(x, y) + 0.05) / (min(x, y) + 0.05)
 	}
-	WORDS := [?]play.Color{.Text, .Soft, .Title, .Bad}
+	WORDS := [?]ui.Color{.Text, .Soft, .Title, .Bad}
 	for s in SIZES {
 		l: play.Launcher
 		defer play.launcher_destroy(&l)
@@ -263,11 +265,11 @@ test_look_contrast :: proc() {
 	}
 	// A chosen row is white at 12 % over the panel.
 	for c in WORDS {
-		row := play.mix(u32(play.Color.Panel), 0xffffff, 31)
+		row := ui.mix(u32(ui.Color.Panel), 0xffffff, 31)
 		check(name, ratio(c, row) >= 4.5, fmt.tprintf("%v on a chosen row: %.2f", c, ratio(c, row)))
 	}
-	for c in ([?]play.Color{.Cross, .Circle, .Square, .Triangle, .Xbox_A, .Xbox_B, .Xbox_X, .Xbox_Y}) {
-		check(name, ratio(c, u32(play.Color.Knob_Low)) >= 4.5, fmt.tprintf("%v on its button: %.2f", c, ratio(c, u32(play.Color.Knob_Low))))
+	for c in ([?]ui.Color{.Cross, .Circle, .Square, .Triangle, .Xbox_A, .Xbox_B, .Xbox_X, .Xbox_Y}) {
+		check(name, ratio(c, u32(ui.Color.Knob_Low)) >= 4.5, fmt.tprintf("%v on its button: %.2f", c, ratio(c, u32(ui.Color.Knob_Low))))
 	}
 }
 
@@ -284,7 +286,7 @@ test_look_moving :: proc() {
 		one, two, last := make([]u32, s.w * s.h, context.temp_allocator), make([]u32, s.w * s.h, context.temp_allocator), make([]u32, s.w * s.h, context.temp_allocator)
 		for l in ([?]^play.Launcher{&a, &b}) {
 			look_launcher(l, 7, s.w, s.h, s.dpi)
-			icon, _, _ := play.ps1_icon(ps1_card(), context.temp_allocator)
+			icon, _, _ := ui.ps1_icon(ps1_card(), context.temp_allocator)
 			l.icons[1], l.icons[3] = icon, icon
 			l.icons[3].model = new_clone(icon.model^, context.temp_allocator)
 		}
@@ -404,7 +406,7 @@ test_look_walk :: proc() {
 
 		// A finger: a game, then each button of the foot, by its middle.
 		play.launcher_select_row(&l, 0)
-		x, y := play.grid_cell(&l, 1)
+		x, y := ui.grid_cell(&l, 1)
 		b := l.layout.block
 		does(&w, &l, px, mouse(.MOUSEBUTTONDOWN, x + b / 2, y + b / 2))
 		does(&w, &l, px, mouse(.MOUSEBUTTONUP, x + b / 2, y + b / 2))
@@ -412,8 +414,8 @@ test_look_walk :: proc() {
 		see(&l, s.name, "double tap", does(&w, &l, px, mouse(.MOUSEBUTTONDOWN, x + b / 2, y + b / 2, 2)) == .Launch)
 		does(&w, &l, px, mouse(.MOUSEBUTTONUP, x + b / 2, y + b / 2))
 		foot :: proc(l: ^play.Launcher, label: string) -> (x, y: int) {
-			fb: [8]play.Foot_Button
-			buttons, _ := play.foot_buttons(l, play.foot_device(), fb[:])
+			fb: [8]ui.Foot_Button
+			buttons, _ := ui.foot_buttons(l, ui.foot_device(l), fb[:])
 			for b in buttons {
 				if b.hint.label == label {
 					return b.r.x + b.r.w / 2, b.r.y + b.r.h / 2
@@ -431,7 +433,7 @@ test_look_walk :: proc() {
 		fx, fy = foot(&l, "Options")
 		does(&w, &l, px, mouse(.MOUSEBUTTONDOWN, fx, fy))
 		see(&l, s.name, "tap on Options", l.popup == .Actions)
-		box := play.popup_box(&l)
+		box := ui.popup_box(&l)
 		does(&w, &l, px, mouse(.MOUSEBUTTONDOWN, box.r.x + 5, box.item_y + box.item_h / 2))
 		see(&l, s.name, "tap on Settings", l.screen == .Settings)
 		fx, fy = foot(&l, "All discs")
@@ -446,7 +448,7 @@ test_look_walk :: proc() {
 
 		// A drag scrolls, and is no tap where it ends or began.
 		l.top = 0
-		if play.grid_lines(&l) > l.layout.grid_rows {
+		if ui.grid_lines(&l) > l.layout.grid_rows {
 			step := l.layout.row_pitch / 2 + 1
 			y0 := l.layout.list_y + 2 * step
 			does(&w, &l, px, mouse(.MOUSEBUTTONDOWN, 3, y0))
@@ -465,13 +467,13 @@ test_look_walk :: proc() {
 		does(&w, &l, px, key(.RIGHT))
 		does(&w, &l, px, key(.LEFT))
 		does(&w, &l, px, key(.RIGHT))
-		x, y = play.grid_cell(&l, 7)
+		x, y = ui.grid_cell(&l, 7)
 		does(&w, &l, px, mouse(.MOUSEBUTTONDOWN, x + b / 2, y + b / 2))
 		c := does(&w, &l, px, mouse(.MOUSEBUTTONUP, x + b / 2, y + b / 2))
 		when ODIN_PLATFORM_SUBTARGET == .Android {
 			see(&l, s.name, "tap on the blank disc", c == .Add)
 		} else {
-			see(&l, s.name, "tap on the blank disc", c == .None && l.toast == play.INSERT_HOW)
+			see(&l, s.name, "tap on the blank disc", c == .None && l.toast == ui.INSERT_HOW)
 		}
 	}
 }
@@ -491,6 +493,7 @@ test_look_monkey :: proc() {
 		for &d in l.discs {
 			d.missing = false // a removal would load a library of files
 		}
+		play.launcher_tell(&l)
 		w := play.Window{}
 		px: []u32
 		for i in 0 ..< 1500 {
@@ -527,7 +530,7 @@ test_look_monkey :: proc() {
 				ok &&= l.row >= l.row_top && l.row < min(l.row_top + lo.rows, rows)
 			}
 			if l.popup != .None {
-				ok &&= l.popup_row >= 0 && l.popup_row < len(play.launcher_popup_items(&l))
+				ok &&= l.popup_row >= 0 && l.popup_row < len(ui.popup_items(&l))
 			}
 			if !ok {
 				check(name, false, fmt.tprintf("%d games, event %d: %v %v game %d insert %v top %d row %d of %d, %d x %d", n, i, l.screen, l.popup, l.game, l.insert, l.top, l.row, l.row_top, w.w, w.h))

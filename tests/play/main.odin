@@ -117,6 +117,7 @@ import "core:time"
 import "core:unicode/utf8"
 import "ps:core"
 import "ps:core/disc"
+import ui "ps:launcher"
 import "ps:play"
 import "ps:ps2/kernel"
 import "ps:tests/capture"
@@ -1723,7 +1724,7 @@ test_documents :: proc() {
 	check(name, l.forget == .None && len(l.discs) == 1 && strings.contains(l.toast, "Only a missing disc"), fmt.tprint("file remove:", l.forget, l.toast))
 	// Its action list has no Remove at all.
 	_ = play.launcher_step(&l, .Actions)
-	check(name, !slice.contains(play.launcher_popup_items(&l), play.Popup_Item.Remove), fmt.tprint("a file's action list:", play.launcher_popup_items(&l)))
+	check(name, !slice.contains(ui.popup_items(&l), ui.Popup_Item.Remove), fmt.tprint("a file's action list:", ui.popup_items(&l)))
 	_ = play.launcher_step(&l, .Back)
 	// The blank disc asks for the picker on Android; elsewhere it says how.
 	_ = play.launcher_step(&l, .Right)
@@ -1731,7 +1732,7 @@ test_documents :: proc() {
 	when ODIN_PLATFORM_SUBTARGET == .Android {
 		check(name, l.insert && cmd == .Add, "insert a disc")
 	} else {
-		check(name, l.insert && cmd == .None && l.toast == play.INSERT_HOW, fmt.tprint("insert a disc:", l.insert, cmd, l.toast))
+		check(name, l.insert && cmd == .None && l.toast == ui.INSERT_HOW, fmt.tprint("insert a disc:", l.insert, cmd, l.toast))
 	}
 }
 
@@ -2550,7 +2551,7 @@ test_launcher :: proc() {
 	W, H :: 480, 360
 	play.launcher_resize(&l, W, H)
 	lo := l.layout
-	check(name, lo.rows > 2 && lo.cols == play.GRID_COLS && lo.grid_rows > 0, fmt.tprint("layout:", lo))
+	check(name, lo.rows > 2 && lo.cols == ui.GRID_COLS && lo.grid_rows > 0, fmt.tprint("layout:", lo))
 	play.launcher_resize(&l, 1920, 1080)
 	check(name, l.layout.large && l.layout.u > 1.4 && l.layout.u < 1.41, fmt.tprint("points at 1920 x 1080:", l.layout.u))
 	// Phones: letters at least 1.5 mm high (capitals, the smallest size), the
@@ -2562,7 +2563,7 @@ test_launcher :: proc() {
 		right := p.grid_x + (p.cols - 1) * p.pitch + p.block
 		bottom := p.list_y + (p.grid_rows - 1) * p.row_pitch + p.block
 		mm := 25.4 / f32(c[2])
-		ok := p.cols == c[3] && p.small * core.LETTER_CAP * mm >= 1.5 && f32(p.foot_h) * mm >= 7 && p.grid_x >= 0 && right <= c[0] && bottom <= p.footer_y && p.footer_y + p.foot_h <= c[1]
+		ok := p.cols == c[3] && p.small * ui.LETTER_CAP * mm >= 1.5 && f32(p.foot_h) * mm >= 7 && p.grid_x >= 0 && right <= c[0] && bottom <= p.footer_y && p.footer_y + p.foot_h <= c[1]
 		check(name, ok, fmt.tprint("phone layout at", c, p))
 	}
 	// The foot: every button on the picture and none over another, on every
@@ -2571,11 +2572,11 @@ test_launcher :: proc() {
 		play.launcher_reload(&l, "")
 		for c in ([?][3]int{{480, 360, 0}, {960, 720, 0}, {1920, 1080, 0}, {1080, 2340, 420}, {2340, 1080, 420}}) {
 			play.launcher_resize(&l, c[0], c[1], f32(c[2]))
-			for dev in core.Input_Device {
-				for screen in play.Screen {
+			for dev in ui.Device {
+				for screen in ui.Screen {
 					l.screen = screen
-					fb: [8]play.Foot_Button
-					buttons, _ := play.foot_buttons(&l, dev, fb[:])
+					fb: [8]ui.Foot_Button
+					buttons, _ := ui.foot_buttons(&l, dev, fb[:])
 					x := 0
 					for b in buttons {
 						check(name, b.r.x >= x && b.r.x + b.r.w <= c[0], fmt.tprint("a foot button off its place:", c, dev, b))
@@ -2587,10 +2588,10 @@ test_launcher :: proc() {
 			}
 		}
 		l.screen = .List
-		hb: [8]play.Hint
-		gone := play.list_hints(false, true, 2, true, hb[:])
+		hb: [8]ui.Hint
+		gone := ui.list_hints(false, true, 2, true, hb[:])
 		check(name, len(gone) == 4 && gone[0].label == "Options" && gone[2].label == "Disc" && gone[3].label == "Page", fmt.tprint("missing disc hints", gone))
-		blank := play.list_hints(true, false, 0, false, hb[:])
+		blank := ui.list_hints(true, false, 0, false, hb[:])
 		check(name, len(blank) == 1 && blank[0].action == .Ok, "the blank disc's hint")
 	}
 	play.launcher_resize(&l, W, H)
@@ -2733,33 +2734,33 @@ test_launcher :: proc() {
 		reds += 1 if is_red(c) else 0
 	}
 	check(name, reds > 0 && reds <= lo.block * lo.block, fmt.tprintf("the cover's %d pixels, a %d item", reds, lo.block))
-	check(name, play.launcher_block_at(&l, b1, lo.list_y) == 1 && play.launcher_block_at(&l, lo.grid_x, lo.list_y + lo.block) == -1 && play.launcher_block_at(&l, b1 + lo.pitch, lo.list_y) == -1 && play.launcher_insert_at(&l, b1 + lo.pitch, lo.list_y) && play.launcher_block_at(&l, 0, lo.list_y) == -1 && play.launcher_row_at(&l, lo.margin, lo.list_y) == -1, "block at a point")
+	check(name, ui.block_at(&l, b1, lo.list_y) == 1 && ui.block_at(&l, lo.grid_x, lo.list_y + lo.block) == -1 && ui.block_at(&l, b1 + lo.pitch, lo.list_y) == -1 && ui.insert_at(&l, b1 + lo.pitch, lo.list_y) && ui.block_at(&l, 0, lo.list_y) == -1 && ui.row_at(&l, lo.margin, lo.list_y) == -1, "block at a point")
 
 	// A long title: 2 lines cut at a space, a word too long for its line cut
 	// inside it, and nothing lost between them.
 	for c in ([?]string{"Baldur's Gate Dark Alliance 2", "ABCDEFGHIJKLMNOPQ", " Short ", "\u98a8\u306e\u3068\u3082\u3057\u3073\u98a8\u306e\u3068\u3082\u3057\u3073", "\u00c9clair \u00e0 No\u00ebl"}) {
 		SIZE, WIDTH :: 20, 130
-		first, rest := play.title_line(c, SIZE, WIDTH)
+		first, rest := ui.title_line(c, SIZE, WIDTH)
 		joined := strings.concatenate({first, rest}, context.temp_allocator)
 		spaced := strings.concatenate({first, " ", rest}, context.temp_allocator)
 		whole := strings.trim_space(c)
-		check(name, first != "" && (joined == whole || spaced == whole) && core.letters_width(first, SIZE) <= WIDTH, fmt.tprintf("title line of %q: %q %q", c, first, rest))
+		check(name, first != "" && (joined == whole || spaced == whole) && ui.letters_width(first, SIZE) <= WIDTH, fmt.tprintf("title line of %q: %q %q", c, first, rest))
 	}
 
 	// Export: on the list Y is the action list and X the saves, on the
 	// settings screen Y clears and X is the other scope; the
 	// disc goes to <root>/<title as a file name>, then to "<name> 2".
-	check(name, play.launcher_y(&l) == .Actions && play.launcher_x(&l) == .Saves && step(&l, .Export) == .Export, "export a disc")
+	check(name, ui.pad_y(&l) == .Actions && ui.pad_x(&l) == .Saves && step(&l, .Export) == .Export, "export a disc")
 
 	// The action list a long press opens does what the keys do: all discs
 	// settings from the list; there, the other scope, then the list again.
 	_ = step(&l, .Actions)
-	check(name, l.popup == .Actions && slice.equal(play.launcher_popup_items(&l), []play.Popup_Item{.Settings, .All_Settings, .Export, .Close}), fmt.tprint("list action list", play.launcher_popup_items(&l)))
+	check(name, l.popup == .Actions && slice.equal(ui.popup_items(&l), []ui.Popup_Item{.Settings, .All_Settings, .Export, .Close}), fmt.tprint("list action list", ui.popup_items(&l)))
 	_ = step(&l, .Down)
 	_ = step(&l, .Ok)
 	check(name, l.popup == .None && l.screen == .Settings && l.scope == .Global, fmt.tprint("action list: all discs:", l.popup, l.screen, l.scope))
 	_ = step(&l, .Actions)
-	check(name, len(play.launcher_popup_items(&l)) == len(play.POPUP_SETTINGS), "settings action list")
+	check(name, len(ui.popup_items(&l)) == len(ui.POPUP_SETTINGS), "settings action list")
 	_ = step(&l, .Down)
 	_ = step(&l, .Ok)
 	check(name, l.screen == .Settings && l.scope == .Disc, "action list: this disc")
@@ -2775,7 +2776,7 @@ test_launcher :: proc() {
 	_ = step(&l, .Back)
 	check(name, l.popup == .None && l.screen == .List, "Back closes the action list")
 	_ = step(&l, .Menu)
-	check(name, play.launcher_y(&l) == .Remove && play.launcher_x(&l) == .Menu, "Y clears in the settings")
+	check(name, ui.pad_y(&l) == .Remove && ui.pad_x(&l) == .Menu, "Y clears in the settings")
 	_ = step(&l, .Back)
 	ports, _ := filepath.join({tmp, "launcher_ports"}, context.temp_allocator)
 	l.discs[l.sel].info[.Title] = " x/y: z. "
@@ -2794,7 +2795,7 @@ test_launcher :: proc() {
 	// The action list's Remove asks first; Back, or Keep, keeps it.
 	for answer in ([]play.Action{.Back, .Ok}) {
 		_ = step(&l, .Actions)
-		check(name, play.launcher_popup_items(&l)[0] == .Remove, "a missing disc's action list")
+		check(name, ui.popup_items(&l)[0] == .Remove, "a missing disc's action list")
 		_ = step(&l, .Ok)
 		check(name, l.popup == .Confirm && l.popup_row == 0, fmt.tprint("remove asks:", l.popup, l.popup_row))
 		_ = step(&l, answer)
@@ -2861,20 +2862,20 @@ test_launcher :: proc() {
 	setting_names := core.SETTING_NAMES
 	for row in 0 ..< 2 {
 		play.launcher_select_row(&l, row)
-		for scope in play.Scope {
+		for scope in ui.Scope {
 			l.scope = scope
 			for c in play.launcher_choices(&l) {
-				room := f32(lo.set.w) - 36 * lo.u - 14 * lo.u - core.letters_width(c.label, lo.body)
+				room := f32(lo.set.w) - 36 * lo.u - 14 * lo.u - ui.letters_width(c.label, lo.body)
 				for v in c.values {
 					l.settings, l.global = {}, {}
 					l.settings.set, l.settings.value[c.setting] = {c.setting}, v
 					t, _, _ := play.launcher_setting_value(&l, c)
-					if core.letters_width(t, lo.body) > room {
+					if ui.letters_width(t, lo.body) > room {
 						worst = t
 					}
 				}
 				from := fmt.tprintf("set by %s", core.env_name(setting_names[c.setting]))
-				if core.letters_width(from, lo.small) > room {
+				if ui.letters_width(from, lo.small) > room {
 					worst = from
 				}
 			}
@@ -2898,7 +2899,7 @@ test_launcher :: proc() {
 	check(name, lo.rows >= 2 && lo.rows < 5 && lo.grid_rows == 1 && len(l.games) == 6, fmt.tprintf("a short window: %d rows, %d grid rows, %d games", lo.rows, lo.grid_rows, len(l.games)))
 	play.launcher_select_row(&l, 0)
 	_ = step(&l, .Down)
-	check(name, l.game == 5 && l.top == 1 && play.launcher_block_at(&l, lo.grid_x, lo.list_y) == 5 && play.launcher_block_at(&l, lo.grid_x + lo.pitch, lo.list_y) == -1, fmt.tprintf("grid scrolled: game %d top %d", l.game, l.top))
+	check(name, l.game == 5 && l.top == 1 && ui.block_at(&l, lo.grid_x, lo.list_y) == 5 && ui.block_at(&l, lo.grid_x + lo.pitch, lo.list_y) == -1, fmt.tprintf("grid scrolled: game %d top %d", l.game, l.top))
 	_ = step(&l, .Page_Up)
 	check(name, l.game == 0 && l.top == 0, fmt.tprintf("grid page up: game %d top %d", l.game, l.top))
 	_ = step(&l, .Menu)
@@ -2907,7 +2908,7 @@ test_launcher :: proc() {
 	for _ in 0 ..< 4 {
 		_ = step(&l, .Down)
 	}
-	check(name, l.scope == .Global && l.row == 4 && l.row_top == 5 - lo.rows && play.launcher_row_at(&l, lo.set.x + 1, lo.set_y + (lo.rows - 1) * lo.row_h + 1) == 4, fmt.tprintf("settings scrolled: row %d top %d", l.row, l.row_top))
+	check(name, l.scope == .Global && l.row == 4 && l.row_top == 5 - lo.rows && ui.row_at(&l, lo.set.x + 1, lo.set_y + (lo.rows - 1) * lo.row_h + 1) == 4, fmt.tprintf("settings scrolled: row %d top %d", l.row, l.row_top))
 	for _ in 0 ..< 5 {
 		_ = step(&l, .Up)
 	}

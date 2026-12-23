@@ -23,6 +23,7 @@ import "core:math"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import ui "ps:launcher"
 
 // Where the games' folders are fetched from: <icon_db_base>/<slug>/<file>.
 // Tests point it at their own files.
@@ -167,7 +168,7 @@ icon_db_find :: proc(slugs, lead: string) -> string {
 // folder. Not ok for a body that is not such a file.
 icon_db_sys :: proc(body: []u8) -> (light: Icon_Light, normal: string, ok: bool) {
 	v: Icon_Db_Sys
-	if json.unmarshal(body, &v, allocator = context.temp_allocator) != nil || !plain_name(v.normal) {
+	if json.unmarshal(body, &v, allocator = context.temp_allocator) != nil || !ui.plain_name(v.normal) {
 		return
 	}
 	dirs := [3][4]f32{v.light1, v.light2, v.light3}
@@ -190,7 +191,7 @@ icon_db_ico :: proc(obj, pic: []u8, allocator := context.allocator) -> (ico: []u
 		return
 	}
 	defer image.destroy(img, context.temp_allocator)
-	if img.width != ICO_TEX || img.height != ICO_TEX || img.depth != 8 || img.channels != 3 {
+	if img.width != ui.ICO_TEX || img.height != ui.ICO_TEX || img.depth != 8 || img.channels != 3 {
 		return
 	}
 	pos := make([dynamic][7]f32, context.temp_allocator) // x y z r g b a
@@ -241,19 +242,19 @@ icon_db_ico :: proc(obj, pic: []u8, allocator := context.allocator) -> (ico: []u
 		return
 	}
 	stride :: 8 + 16
-	at := ICO_HEADER + n * stride
-	ico = make([]u8, at + 20 + ICO_TEX * ICO_TEX * 2, allocator)
+	at := ui.ICO_HEADER + n * stride
+	ico = make([]u8, at + 20 + ui.ICO_TEX * ui.ICO_TEX * 2, allocator)
 	defer if !ok {
 		delete(ico, allocator)
 		ico = nil
 	}
-	put32(ico, 0, ICO_MAGIC)
+	put32(ico, 0, ui.ICO_MAGIC)
 	put32(ico, 4, 1)
 	put32(ico, 8, 0x07) // texture, raw
 	put32(ico, 12, transmute(u32)f32(1))
 	put32(ico, 16, u32(n))
 	for i in 0 ..< n {
-		v := ico[ICO_HEADER + i * stride:][:stride]
+		v := ico[ui.ICO_HEADER + i * stride:][:stride]
 		p, q, t := pos[i], nrm[i], uv[i]
 		fix := [8]f32{-p[0], -p[1], p[2], q[0], q[1], q[2], t[0], t[1]}
 		// x y z, w; the normal's x y z, w; u v; then the colour.
@@ -275,11 +276,11 @@ icon_db_ico :: proc(obj, pic: []u8, allocator := context.allocator) -> (ico: []u
 	put32(ico, at + 8, transmute(u32)f32(1))
 	tex := ico[at + 20:]
 	src := image_bytes(img)
-	for y in 0 ..< ICO_TEX {
-		row := src[(ICO_TEX - 1 - y) * ICO_TEX * 3:]
-		for x in 0 ..< ICO_TEX {
+	for y in 0 ..< ui.ICO_TEX {
+		row := src[(ui.ICO_TEX - 1 - y) * ui.ICO_TEX * 3:]
+		for x in 0 ..< ui.ICO_TEX {
 			r, g, b := u16(row[3 * x]), u16(row[3 * x + 1]), u16(row[3 * x + 2])
-			put16(tex, 2 * (y * ICO_TEX + x), r >> 3 | g >> 3 << 5 | b >> 3 << 10 | 0x8000)
+			put16(tex, 2 * (y * ui.ICO_TEX + x), r >> 3 | g >> 3 << 5 | b >> 3 << 10 | 0x8000)
 		}
 	}
 	return ico, true
@@ -310,7 +311,7 @@ icon_db_get :: proc(data, part, id, slug: string) -> Cover_Got {
 	}
 	ico, iok := icon_db_ico(obj, pic, context.temp_allocator)
 	if iok {
-		_, iok = ps2_icon(ico, ICON_LIGHT_FLAT, context.temp_allocator)
+		_, iok = ui.ps2_icon(ico, ui.ICON_LIGHT_FLAT, context.temp_allocator)
 	}
 	if !iok {
 		fmt.eprintfln("play: ps2iodb's %s/%s is not an icon the launcher draws", slug, normal)
