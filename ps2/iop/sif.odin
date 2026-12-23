@@ -1387,6 +1387,13 @@ cdvd_ncmd_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 			a[0], a[1] = 0, 0
 		}
 		w[0] = 1
+	case 0x02: // CddaRead, packet as Read
+		// ps2sdk's libcdvd reads no sectors, twice, before its first
+		// command, to learn how large a block cdvdfsv writes back: it
+		// goes on only if {size1, size2, dest1, dest2} are 0 each time.
+		if w[1] != 0 {return false}
+		if w[4] != 0 {slice.zero(mem.ram_slice(w[4], 16))}
+		w[0] = 1
 	case 0x05: // Seek {lsn}
 		cd_spin()
 		w[0] = 1

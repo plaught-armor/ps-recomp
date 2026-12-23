@@ -105,6 +105,9 @@
 // call and skip one larger than their buffer; delete unbinds. The disc's
 // device modules are Sony ones, a trailing space in a name included.
 //
+// cdvdfsv's CDDA read of no sectors, ps2sdk's probe, clears the align
+// block's sizes.
+//
 // card dirty tracking: a rollback commit forgets a key RB_FRAMES commits
 // after it last changed, not before; a rollback rewind returns the keys
 // sorted and keeps them, restamped; a save-state load forgets them all;
@@ -305,6 +308,7 @@ game :: proc(_: rawptr) {
 	test_mc_side()
 	test_sd_mmix()
 	test_fmod_stream_sample()
+	test_cd_empty_read()
 	test_sd_mvol() // last: it leaves the master volumes off unity
 
 	if failed {os.exit(1)}
@@ -8822,4 +8826,22 @@ test_fmod_stream_sample :: proc() {
 	fm(0x01)
 	iop.fmod_vblank()
 	drop_replies()
+}
+
+// ps2sdk's libcdvd probe: a CDDA read of no sectors clears the four words
+// {size1, size2, dest1, dest2} of the align block and nothing past them; a
+// CDDA read of sectors is still not served.
+test_cd_empty_read :: proc() {
+	fresh()
+	AT :: 0x00100400
+	block := mem.ram_slice(AT, 32)
+	slice.fill(block, 0xff)
+	buf: [24]u8
+	endian.put_u32(buf[16:], .Little, AT)
+	served := iop.sif.servers[0x80000595]
+	check(served(2, buf[:], 24), "cdvd: an empty CDDA read is served")
+	check(slice.all_of(block[:16], u8(0)) && slice.all_of(block[16:], u8(0xff)), "cdvd: it clears the align block's sizes")
+	endian.put_u32(buf[4:], .Little, 1)
+	endian.put_u32(buf[16:], .Little, AT)
+	check(!served(2, buf[:], 24), "cdvd: a CDDA read of a sector is not served")
 }
