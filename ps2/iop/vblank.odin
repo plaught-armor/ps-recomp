@@ -47,6 +47,11 @@
 // frame of the video mode apart (cpu.video), and follow the kernel's when the
 // mode changes (iop_video_changed).
 //
+// The vblank interrupts' own lines, intrman's 0 and 11, may have a handler
+// too (RegisterIntrHandler), once EnableIntr has the line on: it runs after
+// its edge's list. On retail the VBLANK module holds both lines, so a module
+// gets one only after it released them.
+//
 // iop_tick never runs inside a load: a handler a module's start adds does
 // not run during that load, so a start that waits on a thread its handler
 // wakes does not finish there as on retail. The edges due during the load
@@ -166,15 +171,43 @@ vbl_insert :: proc(h: Vbl_Handler) -> bool {
 			break
 		}
 	}
-	if first {
-		edge := ee_vblank_end^ if h.end != 0 else ee_vblank_start^
-		v.next[h.end] = vblank_next(edge, r3000.state.cycles * IOP_EE_RATIO)
-	}
+	if first {vbl_edge_set(h.end)}
 	copy(v.h[at + 1:v.n + 1], v.h[at:v.n])
 	v.h[at] = h
 	v.n += 1
 	iop_wake_set()
 	return true
+}
+
+// Edge `end` runs next at the kernel's next one of that kind after the
+// IOP's clock.
+@(private = "file")
+vbl_edge_set :: proc(end: u32) {
+	edge := ee_vblank_end^ if end != 0 else ee_vblank_start^
+	iop_vbl.next[end] = vblank_next(edge, r3000.state.cycles * IOP_EE_RATIO)
+}
+
+// intrman's lines of the vblank start and end.
+@(private = "file")
+VBL_LINE := [2]u32{0, 11}
+
+// Whether edge `end`'s line is on, with a handler of its own.
+@(private = "file")
+vbl_line_on :: proc(end: u32) -> bool {
+	line := VBL_LINE[end]
+	return iop_timr.line_on & (1 << line) != 0 && iop_timr.lines[line].handler != 0
+}
+
+// A line's handler or its enable changed: a vblank line now on takes its
+// edge from here, unless the edge's list has it already.
+vbl_line_changed :: proc(line: u32) {
+	if ee_vblank_start == nil || ee_vblank_end == nil {return}
+	for l, end in VBL_LINE {
+		if l != line || !vbl_line_on(u32(end)) {continue}
+		listed := false
+		for x in iop_vbl.h[:iop_vbl.n] {listed ||= x.end == u32(end)}
+		if !listed {vbl_edge_set(u32(end))}
+	}
 }
 
 @(private = "file")
@@ -186,12 +219,13 @@ vbl_remove :: proc(i: int) {
 }
 
 // When, in EE cycles, the next edge with a handler is due by the IOP's
-// clock; max(u64) when no list has one.
+// clock; max(u64) when no list or line has one.
 vbl_next_ee :: proc() -> u64 {
-	if iop_vbl.n == 0 {return max(u64)}
 	t := max(u64)
-	for x in iop_vbl.h[:iop_vbl.n] {
-		t = min(t, (iop_vbl.next[x.end] + IOP_EE_RATIO - 1) / IOP_EE_RATIO * IOP_EE_RATIO)
+	due :: proc(end: u32) -> u64 {return (iop_vbl.next[end] + IOP_EE_RATIO - 1) / IOP_EE_RATIO * IOP_EE_RATIO}
+	for x in iop_vbl.h[:iop_vbl.n] {t = min(t, due(x.end))}
+	for end in u32(0) ..< 2 {
+		if vbl_line_on(end) {t = min(t, due(end))}
 	}
 	return t
 }
@@ -211,19 +245,41 @@ iop_video_changed :: proc() {
 // of each kind, the earlier first, the edges before it dropped.
 vbl_intr_run :: proc() {
 	v := &iop_vbl
-	if v.n == 0 {return}
+	lines := [2]bool{vbl_line_on(0), vbl_line_on(1)}
+	if v.n == 0 && lines == {} {return}
 	now := r3000.state.cycles * IOP_EE_RATIO
 	due: [2]u64 = max(u64)
-	for x in v.h[:v.n] {
-		e := v.next[x.end]
-		if e <= now {due[x.end] = e + (now - e) / cpu.video.frame * cpu.video.frame}
+	on := lines
+	for x in v.h[:v.n] {on[x.end] = true}
+	for e, end in v.next {
+		if on[end] && e <= now {due[end] = e + (now - e) / cpu.video.frame * cpu.video.frame}
 	}
 	order := [2]u32{0, 1} if due[0] <= due[1] else [2]u32{1, 0}
 	for end in order {
 		if due[end] == max(u64) {continue}
 		v.next[end] = due[end] + cpu.video.frame
 		vbl_run(end)
+		if vbl_line_on(end) {vbl_line_run(end)}
 	}
+}
+
+// Runs the handler on edge `end`'s own line with its argument. As a timer's
+// line (tim_line_intr): a v0 of 0, or a handler stopped, disables the line.
+@(private = "file")
+vbl_line_run :: proc(end: u32) {
+	line := VBL_LINE[end]
+	l := iop_timr.lines[line]
+	keep := false
+	switch th_intr(l.handler, l.arg, 0) {
+	case .None:
+		keep = iop_sched.intr_v0 != 0
+	case .Blocked:
+		core.compat_unknown(.Iop_Vblank_Intr, l.handler, pc = l.handler)
+		fmt.eprintfln("iop: interrupt handler at %x blocked", l.handler)
+	case .Call:
+		fmt.eprintfln("iop: interrupt handler at %x stopped", l.handler)
+	}
+	if !keep {iop_timr.line_on &~= 1 << line}
 }
 
 // Runs edge `end`'s list in order, each handler with its arg, dropping one

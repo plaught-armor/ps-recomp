@@ -277,6 +277,8 @@ game :: proc(_: rawptr) {
 	test_sif_dma_stat()
 	test_libsd()
 	test_fpool()
+	test_vpool()
+	test_vblank_line()
 	test_vblank_samples()
 	test_video_pal()
 	test_cdvdman()
@@ -1582,6 +1584,25 @@ test_sysclib :: proc() {
 	// strrchr: the last match, the NUL for 0, 0 for none or null.
 	put_str(A, "a/b/c")
 	check(call(32, A, '/') == A + 3 && call(32, A, 'a') == A && call(32, A, 0x100 + 'c') == A + 4, "sysclib: strrchr last, char of c")
+	check(call(21, A, '/') == A + 1 && call(25, A, 'c') == A + 4 && call(21, A, 0) == A + 5 && call(21, A, 'x') == 0 && call(21, 0, 'a') == 0, "sysclib: strchr, index")
+	put_str(B, "/b")
+	check(call(24, A, B) == 1 && call(33, A, B) == 0 && call(31, A, B) == A + 1 && call(31, A, B + 2) == 0, "sysclib: strcspn, strspn, strpbrk")
+	check(call(10, A, '/', 5) == A + 1 && call(10, A, '/', 1) == 0, "sysclib: memchr stops at n")
+	check(call(28, B, A, 2) == B && str(B) == "/ba/" && call(28, B, A, 0) == B && str(B) == "/ba/", "sysclib: strncat of at most n, a NUL after")
+	put_str(C, "val1, val2,   val3,val4")
+	put_str(B, ", ")
+	toks: [6]string
+	for &t, i in toks {
+		p := call(35, C if i == 0 else 0, B)
+		t = str(p) if p != 0 else "(null)"
+	}
+	check(toks == {"val1", "val2", "val3", "val4", "(null)", "(null)"}, fmt.tprintf("sysclib: strtok's pieces %v", toks))
+	put_str(C, "a,b")
+	check(call(35, C, 0) == C && str(C) == "a,b" && call(35, 0, 0) == 0, "sysclib: strtok with a null set gives the whole string once")
+	iop.iop_u32(B + 16)^ = 0
+	check(call(43, C, B, B + 16) == C && call(43, 0, B, B + 16) == C + 2 && call(43, 0, B, B + 16) == 0, "sysclib: strtok_r keeps its place with the caller")
+	put_str(C, "-42z")
+	check(call(37, C, B + 16) == C + 3 && iop.iop_u32(B + 16)^ == ~u32(41), "sysclib: atob")
 	check(call(32, A, 0) == A + 5 && call(32, A, 'x') == 0 && call(32, 0, '/') == 0, "sysclib: strrchr NUL, none, null")
 
 	// memcmp: n <= 0, first difference unsigned, -1/1.
@@ -5079,10 +5100,139 @@ test_fpool :: proc() {
 	iop.th_undo(m)
 	check(len(iop.iop_sched.fpls) == 1 && iop.iop_sched.fpls[0].id == id, "thfpool: th_undo drops the pools made since the mark")
 	check(fp(7, id2) == ke(-412), "thfpool: an undone pool's id is unknown")
+	// AllocateFpl's waiters: the freed block goes to the first, by priority
+	// under the attribute; DeleteFpl wakes the rest.
+	iop.iop_u32(P)^ = 1
+	idw := fp(4, P)
+	w0, w1 := fp(6, idw), fp(6, idw)
+	check(w1 == w0 + 16, "thfpool: AllocateFpl gives a free block at once")
+	ta := pool_waits(.Fpl, idw)
+	tb := pool_waits(.Fpl, idw, prio = 5)
+	check(fp(11, idw, INFO) == 0 && iop.iop_u32(INFO + 20)^ == 2, "thfpool: two waiters counted")
+	check(fp(9, idw, w1) == 0 && iop.th_find(tb).status == .Ready && iop.th_find(tb).wake == w1 && iop.th_find(ta).status == .Fpl, "thfpool: a freed block goes to the better waiter")
+	check(free_n(idw) == 0, "thfpool: and not back on the list")
+	check(fp(5, idw) == 0 && iop.th_find(ta).status == .Ready && iop.th_find(ta).wake == ke(-425), "thfpool: DeleteFpl wakes a waiter with KE_WAIT_DELETE")
 	_, total0 := iop.sys_free_sizes()
 	check(fp(5, id) == 0 && len(iop.iop_sched.fpls) == 0, "thfpool: DeleteFpl drops the pool")
 	_, total1 := iop.sys_free_sizes()
 	check(total1 > total0, fmt.tprintf("thfpool: DeleteFpl gives its memory back (%d -> %d)", total0, total1))
+}
+
+// A blocking AllocateFpl or AllocateVpl in thread context: a thread stands
+// as the running one while the loader calls, then as the waiter the call
+// makes of it, which is what the pools look for.
+pool_waits :: proc(status: iop.Th_Status, pool: u32, size: u32 = 0, prio: u32 = 10) -> u32 {
+	t := iop.th_new(0x1000, 0x2000, 0x100, 0, prio)
+	t.status, t.sema, t.pool_size, t.seq = status, pool, size, i64(t.id)
+	return t.id
+}
+
+// thvpool, against what the console gave the vpool programs of ps2autotests:
+// a pool's sizes, what an allocation takes, the refusals; then blocks freed
+// and joined, the waiters served, and the pool gone.
+test_vpool :: proc() {
+	fresh()
+	iop.th_init()
+	defer iop.th_init()
+	vp :: proc(fno: u32, args: ..u32) -> u32 {
+		for v, i in args {r3000.state.r[4 + i] = v}
+		v, ok := iop.hle_fn("thvpool", fno)
+		check(ok, fmt.tprintf("thvpool: fno %d served", fno))
+		return v
+	}
+	ke :: proc(e: i32) -> u32 {return u32(e)}
+	P, INFO :: 0x1f0000, 0x1f0100
+	param :: proc(attr, size: u32) -> u32 {
+		for v, i in ([3]u32{attr, 0x1234, size}) {iop.iop_u32(P + 4 * u32(i))^ = v}
+		return P
+	}
+	info :: proc(id: u32) -> (r: [5]u32) {
+		check(vp(11, id, INFO) == 0, "thvpool: ReferVplStatus served")
+		for &v, i in r {v = iop.iop_u32(INFO + 4 * u32(i))^}
+		return
+	}
+	free :: proc(id: u32) -> u32 {return info(id)[3]}
+	big := vp(4, param(0x200, 0x2000))
+	check(big > 0 && info(big) == {0x200, 0x1234, 8152, 8152, 0}, "thvpool: a pool of 0x2000 bytes has 8152 to give")
+	check(vp(4, param(2, 0x2000)) == ke(-401) && vp(4, param(0, 0)) == ke(-427), "thvpool: an attr bit retail lacks, no size")
+	for size in ([2]u32{0x40000000, 0x80000000}) {
+		id := vp(4, param(0x200, size))
+		check(id > 0 && info(id) == {0x200, 0x1234, ke(-4), ke(-4), 0}, "thvpool: a pool sysmem has no room for is made, its sizes -4")
+		check(vp(7, id, 8) == ke(-427) && vp(5, id) == 0, "thvpool: nothing comes from it")
+	}
+	id := vp(4, param(0, 0x1000))
+	for c in ([?][3]u32{{128, 0, 3920}, {129, 0, 3912}, {136, 0, 3912}, {137, 0, 3904}, {2048, 0, 2000}, {4096, ke(-427), 4056}, {ke(-1), 0, 4048}, {ke(-5), 0, 4048}, {ke(-8), ke(-400), 4056}, {ke(-128), ke(-400), 4056}, {0, ke(-427), 4056}}) {
+		b := vp(7, id, c[0])
+		check((b == c[1] || c[1] == 0 && i32(b) > 0) && free(id) == c[2], fmt.tprintf("thvpool: %d bytes give %d, %d free", i32(c[0]), i32(b), free(id)))
+		if i32(b) > 0 {check(vp(9, id, b) == 0 && free(id) == 4056, "thvpool: freed, all is free again")}
+	}
+	check(vp(7, 99, 8) == ke(-411) && vp(9, 99, 8) == ke(-411) && vp(5, 99) == ke(-411) && vp(11, 99, INFO) == ke(-411), "thvpool: an unknown id is KE_UNKNOWN_VPLID")
+	check(vp(8, id, 8) == ke(-100) && vp(12, id, INFO) == ke(-100), "thvpool: the i-calls off a handler are KE_ILLEGAL_CONTEXT")
+	// Four blocks, freed so that each joins the free one before, after, both.
+	b: [4]u32
+	for &x in b {x = vp(7, id, 1000)}
+	check(b[3] != 0 && b[0] % 8 == 0 && b[0] == b[1] + 1008 && b[1] == b[2] + 1008, "thvpool: blocks 8 bytes of header apart, the last bytes first")
+	check(vp(7, id, 100) == ke(-400) && free(id) == 24, "thvpool: no room left")
+	check(vp(9, id, b[1] + 8) == ke(-1) && vp(9, id, b[1]) == 0 && vp(9, id, b[1]) == ke(-1), "thvpool: FreeVpl of no block in use is refused")
+	check(vp(9, id, b[2]) == 0 && vp(7, id, 2008) == b[2], "thvpool: a block freed before a free one is one block with it")
+	check(vp(9, id, b[2]) == 0 && vp(9, id, b[0]) == 0 && vp(9, id, b[3]) == 0 && free(id) == 4056, "thvpool: all freed")
+	all := vp(7, id, 4048)
+	check(i32(all) > 0 && free(id) == 0, "thvpool: and joined to one")
+	// Its waiters: first come, one a free, when its size fits.
+	t1 := pool_waits(.Vpl, id, 4048)
+	t2 := pool_waits(.Vpl, id, 8, prio = 5)
+	check(info(id)[4] == 2, "thvpool: two waiters counted")
+	check(vp(9, id, all) == 0, "thvpool: the block freed")
+	w1, w2 := iop.th_find(t1), iop.th_find(t2)
+	check(w1.status == .Ready && w1.wake == all && w2.status == .Vpl && free(id) == 0, "thvpool: the first waiter has it")
+	check(vp(5, id) == 0 && w2.status == .Ready && w2.wake == ke(-425), "thvpool: DeleteVpl wakes the other with KE_WAIT_DELETE")
+	m := iop.th_mark()
+	_ = vp(4, param(0, 0x100))
+	iop.th_undo(m)
+	check(len(iop.iop_sched.vpls) == 1 && iop.iop_sched.vpls[0].id == big, "thvpool: th_undo drops the pools made since the mark")
+	_, total0 := iop.sys_free_sizes()
+	check(vp(5, big) == 0 && len(iop.iop_sched.vpls) == 0, "thvpool: DeleteVpl drops the pool")
+	_, total1 := iop.sys_free_sizes()
+	check(total1 >= total0 + 0x2000, "thvpool: and gives its memory back")
+}
+
+// A handler on a vblank interrupt's own line (RegisterIntrHandler 0, 11):
+// run at that edge with its argument once the line is on, again while it
+// returns nonzero, and refused where another handler is.
+test_vblank_line :: proc() {
+	fresh()
+	H, D :: 0x120000, 0x121000
+	start0, end0 := iop.ee_vblank_start, iop.ee_vblank_end
+	defer iop.ee_vblank_start, iop.ee_vblank_end = start0, end0
+	F :: u64(cpu.CYCLES_PER_FRAME)
+	now := r3000.state.cycles * 8
+	vbl_start, vbl_end = now + 1000 * 8, now + 9000 * 8
+	iop.ee_vblank_start, iop.ee_vblank_end = &vbl_start, &vbl_end
+	call :: proc(fno: u32, args: ..u32) -> u32 {
+		for v, i in args {r3000.state.r[4 + i] = v}
+		v, ok := iop.hle_fn("intrman", fno)
+		check(ok, fmt.tprintf("intrman: fno %d served", fno))
+		return v
+	}
+	// *(D) = a0; v0 = *(D + 4)
+	for w, i in ([?]u32{0x3c080012, 0x35081000, 0xad040000, 0x8d020004, 0x03e00008, 0}) {iop.iop_u32(H + 4 * u32(i))^ = w}
+	iop.iop_u32(D)^, iop.iop_u32(D + 4)^ = 0, 1
+	check(call(4, 0, 0, 0, 0) == 0 && call(4, 0, 0, 0, 0) == 0, "vblank line: a null handler registers, twice")
+	check(call(4, 0, 0x7fffffff, H, 0xaaaa) == 0 && call(4, 0, 0, H, 0xbbbb) == u32(0xffffff98) && call(4, 0, 0, 0, 0) == u32(0xffffff98), "vblank line: one handler a line, any mode")
+	check(call(4, ~u32(0), 0, H, 0) == u32(0xffffff9b), "vblank line: no such line")
+	check(iop.vbl_next_ee() == max(u64), "vblank line: not due before EnableIntr")
+	_ = call(6, 0)
+	check(iop.vbl_next_ee() == vbl_start, "vblank line: due at the kernel's next start")
+	r3000.state.cycles = vbl_start / 8
+	iop.vbl_intr_run()
+	check(iop.iop_u32(D)^ == 0xaaaa, "vblank line: run with its argument")
+	check(iop.vbl_next_ee() == (vbl_start + F + 7) / 8 * 8, "vblank line: next a frame on")
+	iop.iop_u32(D)^, iop.iop_u32(D + 4)^ = 0, 0
+	r3000.state.cycles += F / 8 + 1
+	iop.vbl_intr_run()
+	check(iop.iop_u32(D)^ == 0xaaaa && iop.vbl_next_ee() == max(u64), "vblank line: a return of 0 turns the line off")
+	check(call(5, 0) == 0 && call(5, 0) == u32(0xffffff97), "vblank line: released once")
+	fresh()
 }
 
 test_libsd :: proc() {
@@ -7343,6 +7493,8 @@ test_create_thread :: proc() {
 	for i in u32(0) ..< 0x200 / 4 {iop.iop_u32(at + 4 * i)^ = 0}
 	tid := create(0x02000008, 0, 0x130, 20)
 	check(i32(tid) > 0, "CreateThread: entry 0 and the least stack are taken")
+	check(tb_call(22, tid, P + 0x100) == 0 && iop.iop_u32(P + 0x11c)^ == 20 && iop.iop_u32(P + 0x120)^ == 0, "CreateThread: no current priority until it is started")
+	check(tb_call(46, tid) == 0x200 - 0x30, "GetThreadStackFreeSize: the fill not yet written over")
 	t := iop.th_find(tid)
 	check(t != nil && t.stack == at && t.stacksize == 0x200 && iop.iop_u32(P + 12)^ == 0x200, "CreateThread: the size rounded up to 256 and written back")
 	top := t.stack + 0x200 - 0x30
@@ -7449,7 +7601,15 @@ test_release_wait :: proc() {
 	}
 	t.status = .Dormant
 	check(tb_call(19, id) == neg(-iop.KE_NOT_WAIT), "release wait: a dormant thread is not waiting")
+	check(tb_call(18, id) == neg(-iop.KE_ILLEGAL_CONTEXT), "release wait: ReleaseWaitThread in a handler illegal")
 	s.intr = false
+	// 18 ReleaseWaitThread, the same from a thread.
+	t.status, t.wake = .Sleep, 0
+	check(tb_call(18, 0) == neg(-iop.KE_ILLEGAL_THID) && tb_call(18, id + 1) == neg(-iop.KE_UNKNOWN_THID), "release wait: 18 of thread 0, an unknown thread")
+	s.cur = id
+	check(tb_call(18, id) == neg(-iop.KE_ILLEGAL_THID), "release wait: 18 of the caller itself")
+	s.cur = 0
+	check(tb_call(18, id) == 0 && t.status == .Ready && t.wake == neg(-iop.KE_RELEASE_WAIT), "release wait: 18 ends a sleep")
 	fresh()
 }
 

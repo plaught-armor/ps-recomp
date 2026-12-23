@@ -80,6 +80,7 @@ KE_UNKNOWN_THID :: -407
 KE_UNKNOWN_SEMID :: -408
 KE_UNKNOWN_EVFID :: -409
 KE_UNKNOWN_MBXID :: -410
+KE_UNKNOWN_VPLID :: -411
 KE_UNKNOWN_FPLID :: -412
 KE_DORMANT :: -413
 KE_NOT_DORMANT :: -414
@@ -134,6 +135,8 @@ Th_Status :: enum u8 {
 	Sleep,
 	Delay, // on DelayThread, until wake_at
 	Start, // in StartModule, until the start it runs returns
+	Fpl, // on a block pool (AllocateFpl)
+	Vpl, // on a variable pool (AllocateVpl)
 }
 
 Th_Context :: struct {
@@ -157,10 +160,11 @@ Iop_Thread :: struct {
 	start:                  bool, // a module's start
 	exit_delete:            bool, // removed once it is dormant
 	seq:                    i64, // its place in its ready or wait queue
-	sema:                   u32, // what it waits on: a semaphore's, event flag's or message box's id
+	sema:                   u32, // what it waits on: a semaphore's, event flag's, message box's or pool's id
 	evf_bits, evf_mode:     u32, // an event flag wait's pattern and mode
 	evf_res:                u32, // and where its met bits go, 0 for nowhere
 	msg_res:                u32, // where a ReceiveMbx wait's message goes
+	pool_size:              u32, // the bytes an AllocateVpl wait asked for
 	wakeups:                u32, // WakeupThread calls while it was awake
 	intr_off:               bool, // it turned interrupts off (th_intr_off)
 	wake:                   u32, // what its wait returns
@@ -218,6 +222,14 @@ Iop_Fpl :: struct {
 	base, free:         u32,
 }
 
+// A pool blocks of any size are cut from: one sysmem block, its blocks one
+// after the other from VPL_HEAD in, `units` of 8 bytes in all (vpl_alloc).
+// base 0 when sysmem had no room, which CreateVpl does not refuse.
+Iop_Vpl :: struct {
+	id, attr, option: u32,
+	base, units:      u32,
+}
+
 // Emulated state, in the emu heap: snapshotted (sif_snap).
 iop_sched: struct {
 	threads:              [dynamic]Iop_Thread,
@@ -225,10 +237,13 @@ iop_sched: struct {
 	evfs:                 [dynamic]Iop_Evf,
 	mbxs:                 [dynamic]Iop_Mbx,
 	fpls:                 [dynamic]Iop_Fpl,
+	vpls:                 [dynamic]Iop_Vpl,
 	next_thid, next_semid: u32,
 	next_evfid:           u32,
 	next_mbxid:           u32,
 	next_fplid:           u32,
+	next_vplid:           u32,
+	strtok:               u32, // sysclib strtok's place in its string, an IOP address
 	lock:                 i32, // sio2man's transfer lock, a semaphore's count
 	lock_holder:          u32, // the thread that last took it, 0 when given back
 	head, tail:           i64, // the next seq at a queue's head, at its tail
@@ -491,17 +506,20 @@ th_init :: proc() {
 	clear(&s.evfs)
 	clear(&s.mbxs)
 	clear(&s.fpls)
+	clear(&s.vpls)
 	s^ = {
 		threads    = s.threads,
 		semas      = s.semas,
 		evfs       = s.evfs,
 		mbxs       = s.mbxs,
 		fpls       = s.fpls,
+		vpls       = s.vpls,
 		next_thid  = 1,
 		next_semid = 1,
 		next_evfid = 1,
 		next_mbxid = 1,
 		next_fplid = 1,
+		next_vplid = 1,
 		lock       = 1,
 		head       = -1,
 	}
@@ -1093,15 +1111,16 @@ th_wakeup :: proc(id: u32) -> u32 {
 	return KE_OK
 }
 
-// iReleaseWaitThread(id): thread id's wait, of any kind, ends with
+// ReleaseWaitThread(id), iReleaseWaitThread(id): thread id's wait, of any kind, ends with
 // KE_RELEASE_WAIT. A StartModule caller released so returns at once; the
 // start it ran goes on, and its end finds no caller to wake.
 th_release_wait :: proc(id: u32) -> u32 {
 	if id == 0 {return ke(KE_ILLEGAL_THID)}
 	t := th_find(id)
 	if t == nil {return ke(KE_UNKNOWN_THID)}
+	if t.id == iop_sched.cur {return ke(KE_ILLEGAL_THID)}
 	#partial switch t.status {
-	case .Wait, .Evf, .Mbx, .Lock, .Sleep, .Delay, .Start:
+	case .Wait, .Evf, .Mbx, .Lock, .Sleep, .Delay, .Start, .Fpl, .Vpl:
 		th_wake(t, ke(KE_RELEASE_WAIT))
 		return KE_OK
 	}
@@ -1236,12 +1255,12 @@ th_intr_stop :: proc(why: Intr_Stop) {
 
 // The ids a load's threads, semaphores and event flags start from.
 Th_Mark :: struct {
-	thid, semid, evfid, mbxid, fplid: u32,
+	thid, semid, evfid, mbxid, fplid, vplid: u32,
 }
 
 th_mark :: proc() -> Th_Mark {
 	s := &iop_sched
-	return {s.next_thid, s.next_semid, s.next_evfid, s.next_mbxid, s.next_fplid}
+	return {s.next_thid, s.next_semid, s.next_evfid, s.next_mbxid, s.next_fplid, s.next_vplid}
 }
 
 // Undoes a failed load: deletes the semaphores, event flags, message boxes,
@@ -1261,7 +1280,10 @@ th_undo :: proc(m: Th_Mark) {
 		if s.mbxs[i].id >= m.mbxid {mbx_delete(i)}
 	}
 	for i := len(s.fpls) - 1; i >= 0; i -= 1 {
-		if s.fpls[i].id >= m.fplid {ordered_remove(&s.fpls, i)}
+		if s.fpls[i].id >= m.fplid {fpl_delete(i)}
+	}
+	for i := len(s.vpls) - 1; i >= 0; i -= 1 {
+		if s.vpls[i].id >= m.vplid {vpl_delete(i)}
 	}
 	for i := len(s.threads) - 1; i >= 0; i -= 1 {
 		t := &s.threads[i]
@@ -1320,15 +1342,13 @@ sema_delete :: proc(i: int) {
 	s := &iop_sched
 	id := s.semas[i].id
 	ordered_remove(&s.semas, i)
-	for &t in s.threads {
-		if t.status == .Wait && t.sema == id {th_wake(&t, ke(KE_WAIT_DELETE))}
-	}
+	th_wait_deleted(.Wait, id)
 }
 
 // ------------------------------------------------------------- call context
 
 Fno_Set :: bit_set[0 ..< 64; u64]
-Th_Lib :: enum u8 {Base, Semap, Event, Msgbx, Fpool}
+Th_Lib :: enum u8 {Base, Semap, Event, Msgbx, Fpool, Vpool}
 
 // ReferThreadStatus's iop_thread_info_t at `info` for thread id: attr,
 // option, status, entry, stack, stacksize, gp, initPriority,
@@ -1337,7 +1357,8 @@ Th_Lib :: enum u8 {Base, Semap, Event, Msgbx, Fpool}
 // running at IOP_START_PRIO with nothing else known. A wait shows as
 // retail's kind: sleep 1, delay 2 (a vblank wait too, which retail waits
 // on an event flag for), semaphore 3 (sio2man's lock too, a semaphore in
-// retail's), event flag 4 (an RPC's wait too, with no id here).
+// retail's), event flag 4 (an RPC's wait too, with no id here), message box 5, pool 7 (a
+// variable pool's too, as ps2sdk's thvpool marks it).
 @(private = "file")
 th_refer :: proc(id, info: u32) -> u32 {
 	TS_RUN :: 1
@@ -1349,6 +1370,7 @@ th_refer :: proc(id, info: u32) -> u32 {
 	TSW_SEMA :: 3
 	TSW_EVENTFLAG :: 4
 	TSW_MBX :: 5
+	TSW_FPL :: 7
 	t := th_find(id)
 	if t == nil && id != 0 {return ke(KE_UNKNOWN_THID)}
 	for &b in iop_ram_at(info, 0x44) {b = 0}
@@ -1372,6 +1394,7 @@ th_refer :: proc(id, info: u32) -> u32 {
 	case .Evf: status, wait_type, wait_id = TS_WAIT, TSW_EVENTFLAG, t.sema
 	case .Mbx: status, wait_type, wait_id = TS_WAIT, TSW_MBX, t.sema
 	case .Lock: status, wait_type = TS_WAIT, TSW_SEMA
+	case .Fpl, .Vpl: status, wait_type, wait_id = TS_WAIT, TSW_FPL, t.sema
 	}
 	w32(info, t.attr)
 	w32(info + 4, t.option)
@@ -1392,19 +1415,21 @@ th_refer :: proc(id, info: u32) -> u32 {
 // those served here, and which of them are its i-variants.
 @(rodata)
 TH_CHECKED := [Th_Lib]Fno_Set {
-	.Base  = {4, 5, 6, 7, 8, 9, 10, 11, 14, 16, 19, 20, 22, 24, 25, 26, 27, 28, 33, 35, 36, 37, 38, 42},
+	.Base  = {4, 5, 6, 7, 8, 9, 10, 11, 14, 16, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 33, 35, 36, 37, 38, 42, 46},
 	.Semap = {4, 5, 6, 7, 8, 9, 11, 12},
 	.Event = {4, 5, 6, 7, 8, 9, 10, 11, 13, 14},
-	.Msgbx = {4, 5, 6, 7, 8, 9},
+	.Msgbx = {4, 5, 6, 7, 8, 9, 11, 12},
 	.Fpool = {4, 5, 6, 7, 8, 9, 11, 12},
+	.Vpool = {4, 5, 6, 7, 8, 9, 11, 12},
 }
 @(rodata)
 TH_IVAR := [Th_Lib]Fno_Set {
-	.Base  = {11, 19, 26, 28, 36, 38},
+	.Base  = {11, 19, 23, 26, 28, 36, 38},
 	.Semap = {7, 12},
 	.Event = {7, 9, 14},
-	.Msgbx = {7},
+	.Msgbx = {7, 12},
 	.Fpool = {8, 12},
+	.Vpool = {8, 12},
 }
 
 // The calls refused so far, each shown once under PS_DEBUG; not state.
@@ -1457,7 +1482,8 @@ th_base :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		if stack == 0 {return ke(KE_NO_MEMORY), true}
 		for &b in ram_w(stack, size - TH_STACK_TOP) {b = 0xff}
 		t := th_new(entry, stack, size, r[28], prio)
-		t.attr, t.option = r32(a0), r32(a0 + 4)
+		// Its current priority reads 0 until StartThread gives it one.
+		t.attr, t.option, t.prio = r32(a0), r32(a0 + 4), 0
 		if cpu.debug >= 1 {fmt.eprintfln("iop: thread %d entry %x prio %d stack %x", t.id, entry, prio, size)}
 		return t.id, true
 	case 5: // DeleteThread(thid)
@@ -1540,11 +1566,21 @@ th_base :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		return KE_OK, true
 	case 20: // GetThreadId
 		return s.cur, true
-	case 22: // ReferThreadStatus(thid, iop_thread_info_t *): thid 0 the caller
+	case 21: // CheckThreadStack: the caller's stack is never found overrun
+		return KE_OK, true
+	case 46: // GetThreadStackFreeSize(thid): the bytes at its stack's low end still 0xff, thid 0 the caller
+		t := th_find(s.cur if a0 == 0 else a0)
+		if t == nil {return ke(KE_UNKNOWN_THID), true}
+		free: u32
+		for free < t.stacksize && r32(t.stack + free) == ~u32(0) {free += 4}
+		return free, true
+	case 12, 13, 29, 30, 31, 32: // DisableDispatchThread, EnableDispatchThread, (i)SuspendThread, (i)ResumeThread: the only answer ps2sdk's threadman has
+		return ke(-1), true
+	case 22, 23: // ReferThreadStatus(thid, iop_thread_info_t *), iReferThreadStatus: thid 0 the caller
 		return th_refer(s.cur if a0 == 0 else a0, a1), true
 	case 24: // SleepThread
 		return th_sleep(), true
-	case 19: // iReleaseWaitThread(thid): a handler ends thid's wait
+	case 18, 19: // ReleaseWaitThread(thid), iReleaseWaitThread(thid): thid's wait ends
 		return th_release_wait(a0), true
 	case 25, 26: // WakeupThread(thid), iWakeupThread(thid)
 		return th_wakeup(a0), true
@@ -1619,7 +1655,7 @@ th_semap :: proc(fno: u32) -> (v0: u32, ok: bool) {
 	case 6, 7: // SignalSema(semid), iSignalSema(semid)
 		m := sema_find(a0)
 		if m == nil {return ke(KE_UNKNOWN_SEMID), true}
-		if w := sema_waiter(m^); w != nil {
+		if w := th_waiter(.Wait, m.id, m.attr & SA_THPRI != 0); w != nil {
 			th_wake(w, KE_OK)
 		} else if m.count >= m.max {
 			return ke(KE_SEMA_OVF), true
@@ -1644,10 +1680,7 @@ th_semap :: proc(fno: u32) -> (v0: u32, ok: bool) {
 	case 11, 12: // ReferSemaStatus(semid, iop_sema_info_t *), iReferSemaStatus
 		m := sema_find(a0)
 		if m == nil {return ke(KE_UNKNOWN_SEMID), true}
-		waiters: u32
-		for t in s.threads {
-			if t.status == .Wait && t.sema == m.id {waiters += 1}
-		}
+		waiters := th_waiters(.Wait, m.id)
 		info := r3000.state.r[5]
 		for w, i in ([6]u32{m.attr, m.option, u32(m.initial), u32(m.max), u32(m.count), waiters}) {
 			w32(info + 4 * u32(i), w)
@@ -1657,19 +1690,39 @@ th_semap :: proc(fno: u32) -> (v0: u32, ok: bool) {
 	return 0, false
 }
 
-// The waiter a signal wakes: first by priority for SA_THPRI, else first come.
+// The first thread waiting so on object `id` (a semaphore's, box's or
+// pool's): the best priority's first with by_prio, its THPRI attribute, else
+// first come; nil when none waits.
 @(private = "file")
-sema_waiter :: proc(m: Iop_Sema) -> ^Iop_Thread {
+th_waiter :: proc(status: Th_Status, id: u32, by_prio: bool) -> ^Iop_Thread {
 	best: ^Iop_Thread
 	for &t in iop_sched.threads {
-		if t.status != .Wait || t.sema != m.id {continue}
+		if t.status != status || t.sema != id {continue}
 		better := best == nil || t.seq < best.seq
-		if m.attr & SA_THPRI != 0 && best != nil {
+		if by_prio && best != nil {
 			better = t.prio < best.prio || t.prio == best.prio && t.seq < best.seq
 		}
 		if better {best = &t}
 	}
 	return best
+}
+
+// How many threads wait so on object `id`.
+@(private = "file")
+th_waiters :: proc(status: Th_Status, id: u32) -> (n: u32) {
+	for t in iop_sched.threads {
+		if t.status == status && t.sema == id {n += 1}
+	}
+	return
+}
+
+// Object `id` is deleted: the threads waiting so on it wake with
+// KE_WAIT_DELETE.
+@(private = "file")
+th_wait_deleted :: proc(status: Th_Status, id: u32) {
+	for &t in iop_sched.threads {
+		if t.status == status && t.sema == id {th_wake(&t, ke(KE_WAIT_DELETE))}
+	}
 }
 
 // ------------------------------------------------------------- thmsgbx
@@ -1686,7 +1739,7 @@ MBX_WALK_MAX :: IOP_RAM_SIZE / 8
 mbx_ring_broken: bool
 
 // Function fno of thmsgbx, as th_base: CreateMbx, DeleteMbx, SendMbx and
-// iSendMbx, ReceiveMbx and PollMbx. A send to a box a thread waits on hands
+// iSendMbx, ReceiveMbx, PollMbx and (i)ReferMbxStatus. A send to a box a thread waits on hands
 // the message to that thread and queues nothing, as retail's.
 th_msgbx :: proc(fno: u32) -> (v0: u32, ok: bool) {
 	s := &iop_sched
@@ -1709,7 +1762,7 @@ th_msgbx :: proc(fno: u32) -> (v0: u32, ok: bool) {
 	case 6, 7: // SendMbx(mbxid, iop_message_t *), iSendMbx: next word, then a priority byte
 		m := mbx_find(a0)
 		if m == nil {return ke(KE_UNKNOWN_MBXID), true}
-		if w := mbx_waiter(m^); w != nil {
+		if w := th_waiter(.Mbx, m.id, m.attr & MBA_THPRI != 0); w != nil {
 			w32(w.msg_res, a1)
 			th_wake(w, KE_OK)
 		} else {
@@ -1733,6 +1786,14 @@ th_msgbx :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		if m.count <= 0 {return ke(KE_MBOX_NOMSG), true}
 		w32(a0, mbx_take(m))
 		return KE_OK, true
+	case 11, 12: // ReferMbxStatus(mbxid, iop_mbx_status_t *), iReferMbxStatus: the oldest message last, 0 for none
+		m := mbx_find(a0)
+		if m == nil {return ke(KE_UNKNOWN_MBXID), true}
+		top := r32(m.last) if m.count > 0 && m.last != 0 else 0
+		for w, i in ([5]u32{m.attr, m.option, th_waiters(.Mbx, m.id), u32(m.count), top}) {
+			w32(a1 + 4 * u32(i), w)
+		}
+		return KE_OK, true
 	}
 	return 0, false
 }
@@ -1747,30 +1808,12 @@ mbx_take :: proc(m: ^Iop_Mbx) -> u32 {
 	return first
 }
 
-// The waiter a send hands its message to: first by priority for
-// MBA_THPRI, else first come.
-@(private = "file")
-mbx_waiter :: proc(m: Iop_Mbx) -> ^Iop_Thread {
-	best: ^Iop_Thread
-	for &t in iop_sched.threads {
-		if t.status != .Mbx || t.sema != m.id {continue}
-		better := best == nil || t.seq < best.seq
-		if m.attr & MBA_THPRI != 0 && best != nil {
-			better = t.prio < best.prio || t.prio == best.prio && t.seq < best.seq
-		}
-		if better {best = &t}
-	}
-	return best
-}
-
 @(private = "file")
 mbx_delete :: proc(i: int) {
 	s := &iop_sched
 	id := s.mbxs[i].id
 	ordered_remove(&s.mbxs, i)
-	for &t in s.threads {
-		if t.status == .Mbx && t.sema == id {th_wake(&t, ke(KE_WAIT_DELETE))}
-	}
+	th_wait_deleted(.Mbx, id)
 }
 
 @(private = "file")
@@ -1936,9 +1979,7 @@ evf_delete :: proc(i: int) {
 	s := &iop_sched
 	id := s.evfs[i].id
 	ordered_remove(&s.evfs, i)
-	for &t in s.threads {
-		if t.status == .Evf && t.sema == id {th_wake(&t, ke(KE_WAIT_DELETE))}
-	}
+	th_wait_deleted(.Evf, id)
 }
 
 // ------------------------------------------------------------------ thfpool
@@ -1952,9 +1993,8 @@ FA_MEMBTM :: 0x200 // the pool at the top of the highest gap that fits
 @(private = "file")
 fpl_broken_logged: bool
 
-// Function fno of thfpool, as th_base: CreateFpl, DeleteFpl, pAllocateFpl,
-// ipAllocateFpl, FreeFpl and (i)ReferFplStatus. The blocking AllocateFpl
-// (6) is not served. The free list lives in guest memory, so a guest write
+// Function fno of thfpool, as th_base: CreateFpl, DeleteFpl, AllocateFpl,
+// pAllocateFpl, ipAllocateFpl, FreeFpl and (i)ReferFplStatus. The free list lives in guest memory, so a guest write
 // to a freed block can break it: an allocation checks the link it takes,
 // and a walk stops at the first bad one.
 th_fpool :: proc(fno: u32) -> (v0: u32, ok: bool) {
@@ -1981,18 +2021,17 @@ th_fpool :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		s.next_fplid += 1
 		return s.next_fplid - 1, true
 	case 5: // DeleteFpl(fplid): its memory goes back to sysmem
-		// No thread waits on a pool while 6 is not served. Serving 6 needs
-		// this to wake the waiters with KE_WAIT_DELETE, as mbx_delete does.
 		for f, i in s.fpls {
 			if f.id != a0 {continue}
 			sys_free(f.base)
-			ordered_remove(&s.fpls, i)
+			fpl_delete(i)
 			return KE_OK, true
 		}
 		return ke(KE_UNKNOWN_FPLID), true
-	case 7, 8: // pAllocateFpl(fplid), ipAllocateFpl: a free block, or KE_NO_MEMORY
+	case 6, 7, 8: // AllocateFpl(fplid), pAllocateFpl, ipAllocateFpl: a free block, else a wait for one or KE_NO_MEMORY
 		f := fpl_find(a0)
 		if f == nil {return ke(KE_UNKNOWN_FPLID), true}
+		if f.free == 0 && fno == 6 {return th_wait(.Fpl, f.id), true}
 		if f.free == 0 {return ke(KE_NO_MEMORY), true}
 		b := f.free
 		next := r32(b)
@@ -2007,14 +2046,16 @@ th_fpool :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		}
 		f.free = next
 		return b, true
-	case 9: // FreeFpl(fplid, block): back on the free list
-		// No thread waits on a pool while 6 is not served. Serving 6 needs
-		// this to hand the block to the first waiter instead.
+	case 9: // FreeFpl(fplid, block): to the first waiter, else back on the free list
 		f := fpl_find(a0)
 		if f == nil {return ke(KE_UNKNOWN_FPLID), true}
 		if !fpl_block(f, a1) {return ke(KE_ILLEGAL_MEMBLOCK), true}
 		// A block already free would make the list loop on itself.
 		if _, listed := fpl_walk(f, a1); listed {return ke(KE_ILLEGAL_MEMBLOCK), true}
+		if w := th_waiter(.Fpl, f.id, f.attr & FA_THPRI != 0); w != nil {
+			th_wake(w, a1)
+			return KE_OK, true
+		}
 		w32(a1, f.free)
 		f.free = a1
 		return KE_OK, true
@@ -2022,9 +2063,9 @@ th_fpool :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		f := fpl_find(a0)
 		if f == nil {return ke(KE_UNKNOWN_FPLID), true}
 		free, _ := fpl_walk(f, 0)
-		// attr, option, block size, blocks, free blocks, waiters (none
-		// while 6 is not served), then 4 reserved words.
-		for w, i in ([10]u32{f.attr, f.option, f.block_size, f.blocks, free, 0, 0, 0, 0, 0}) {
+		// attr, option, block size, blocks, free blocks, waiters, then 4
+		// reserved words.
+		for w, i in ([10]u32{f.attr, f.option, f.block_size, f.blocks, free, th_waiters(.Fpl, f.id), 0, 0, 0, 0}) {
 			w32(a1 + 4 * u32(i), w)
 		}
 		return KE_OK, true
@@ -2051,10 +2092,189 @@ fpl_walk :: proc(f: ^Iop_Fpl, b: u32) -> (free: u32, listed: bool) {
 	return free, false
 }
 
+// Drops pool i, its memory the caller's to free; its waiters wake with
+// KE_WAIT_DELETE.
+@(private = "file")
+fpl_delete :: proc(i: int) {
+	id := iop_sched.fpls[i].id
+	ordered_remove(&iop_sched.fpls, i)
+	th_wait_deleted(.Fpl, id)
+}
+
 @(private = "file")
 fpl_find :: proc(id: u32) -> ^Iop_Fpl {
 	for &f in iop_sched.fpls {
 		if f.id == id {return &f}
+	}
+	return nil
+}
+
+// ------------------------------------------------------------------ thvpool
+
+// The bytes a pool keeps of its memory before its first block and after its
+// last, which retail's hold its heap's records: a pool of 0x1000 bytes has
+// 0x1000 - 40 to give.
+@(private = "file")
+VPL_HEAD :: 32
+@(private = "file")
+VPL_TAIL :: 8
+
+// Function fno of thvpool, as th_base: CreateVpl, DeleteVpl, AllocateVpl,
+// pAllocateVpl, ipAllocateVpl, FreeVpl and (i)ReferVplStatus, as retail's
+// over one heaplib heap each, which never grows.
+th_vpool :: proc(fno: u32) -> (v0: u32, ok: bool) {
+	s := &iop_sched
+	a0, a1 := r3000.state.r[4], r3000.state.r[5]
+	if th_wrong_context(.Vpool, fno) {return ke(KE_ILLEGAL_CONTEXT), true}
+	switch fno {
+	case 4: // CreateVpl(iop_vpl_param *): attr, option, size
+		attr, size := r32(a0), r32(a0 + 8)
+		if attr &~ (FA_THPRI | FA_MEMBTM) != 0 {return ke(KE_ILLEGAL_ATTR), true}
+		if size == 0 {return ke(KE_ILLEGAL_MEMSIZE), true}
+		s.next_vplid = max(s.next_vplid, 1) // 0 from a state file older than the pools
+		p := Iop_Vpl{id = s.next_vplid, attr = attr, option = r32(a0 + 4)}
+		// No room is no refusal: the pool is there, its sizes -4.
+		if size <= IOP_RAM_SIZE {p.base = sys_alloc(.High if attr & FA_MEMBTM != 0 else .Low, (size + 3) &~ 3)}
+		if p.base != 0 && size > VPL_HEAD + VPL_TAIL {
+			p.units = ((size + 3) &~ 3 - VPL_HEAD - VPL_TAIL) / 8
+			if p.units != 0 {vpl_put(&p, 0, p.units, true)}
+		}
+		append(&s.vpls, p)
+		s.next_vplid += 1
+		return p.id, true
+	case 5: // DeleteVpl(vplid): its memory goes back to sysmem
+		for p, i in s.vpls {
+			if p.id != a0 {continue}
+			if p.base != 0 {sys_free(p.base)}
+			vpl_delete(i)
+			return KE_OK, true
+		}
+		return ke(KE_UNKNOWN_VPLID), true
+	case 6, 7, 8: // AllocateVpl(vplid, size), pAllocateVpl, ipAllocateVpl: a block, else a wait for one or KE_NO_MEMORY
+		p := vpl_find(a0)
+		if p == nil {return ke(KE_UNKNOWN_VPLID), true}
+		// A size past the whole pool never fits; both compared signed, so a
+		// negative size goes on and finds no room.
+		if fno != 8 && (a1 == 0 || i32(vpl_size(p)) < i32(a1)) {return ke(KE_ILLEGAL_MEMSIZE), true}
+		if b := vpl_alloc(p, a1); b != 0 {return b, true}
+		if fno != 6 {return ke(KE_NO_MEMORY), true}
+		if t := th_find(s.cur); t != nil {t.pool_size = a1}
+		return th_wait(.Vpl, p.id), true
+	case 9: // FreeVpl(vplid, block): then the first waiter's, if its size now fits
+		p := vpl_find(a0)
+		if p == nil {return ke(KE_UNKNOWN_VPLID), true}
+		if !vpl_free(p, a1) {return ke(-1), true}
+		if w := th_waiter(.Vpl, p.id, p.attr & FA_THPRI != 0); w != nil {
+			if b := vpl_alloc(p, w.pool_size); b != 0 {th_wake(w, b)}
+		}
+		return KE_OK, true
+	case 11, 12: // ReferVplStatus(vplid, iop_vpl_info_t *), iReferVplStatus
+		p := vpl_find(a0)
+		if p == nil {return ke(KE_UNKNOWN_VPLID), true}
+		free := vpl_size(p)
+		if p.base != 0 {
+			free = 0
+			for at: u32 = 0; at < p.units; {
+				n, is_free := vpl_get(p, at)
+				if n == 0 {break}
+				if is_free {free += 8 * n}
+				at += n
+			}
+		}
+		// attr, option, size, free size, waiters, then 3 reserved words.
+		for w, i in ([8]u32{p.attr, p.option, vpl_size(p), free, th_waiters(.Vpl, p.id), 0, 0, 0}) {
+			w32(a1 + 4 * u32(i), w)
+		}
+		return KE_OK, true
+	}
+	return 0, false
+}
+
+// The bytes a pool had to give when it was made: -4 when it got no memory,
+// as heaplib says of no heap.
+@(private = "file")
+vpl_size :: proc(p: ^Iop_Vpl) -> u32 {
+	return p.units * 8 if p.base != 0 else ke(-4)
+}
+
+// The block at unit `at` of pool p: its length in units, its 8-byte header
+// among them, and whether it is free. 0 units for a header the guest broke.
+// A header is a word that is the pool's own memory for a block in use, as
+// retail's, and 0 for a free one, then the length.
+@(private = "file")
+vpl_get :: proc(p: ^Iop_Vpl, at: u32) -> (n: u32, free: bool) {
+	h := p.base + VPL_HEAD + 8 * at
+	owner := r32(h)
+	n = r32(h + 4)
+	if n > p.units - at || owner != 0 && owner != p.base {return 0, false}
+	return n, owner == 0
+}
+
+@(private = "file")
+vpl_put :: proc(p: ^Iop_Vpl, at, n: u32, free: bool) {
+	h := p.base + VPL_HEAD + 8 * at
+	w32(h, 0 if free else p.base)
+	w32(h + 4, n)
+}
+
+// A block of `size` bytes rounded up to 8, from the end of the first free
+// block it fits; 0 when none has the room.
+@(private = "file")
+vpl_alloc :: proc(p: ^Iop_Vpl, size: u32) -> u32 {
+	// Rounded as retail's heaplib does, its sum wrapping: -1 to -7 come out
+	// as a block of no bytes.
+	want := (size + 7 if size >= 8 else 15) >> 3 + 1
+	if p.base == 0 {return 0}
+	for at: u32 = 0; at < p.units; {
+		n, free := vpl_get(p, at)
+		if n == 0 {return 0}
+		if free && n >= want {
+			if n > want {vpl_put(p, at, n - want, true)}
+			at += n - want
+			vpl_put(p, at, want, false)
+			return p.base + VPL_HEAD + 8 * at + 8
+		}
+		at += n
+	}
+	return 0
+}
+
+// Frees `block` of pool p, joined with the free ones at its sides; false
+// when it is none in use.
+@(private = "file")
+vpl_free :: proc(p: ^Iop_Vpl, block: u32) -> bool {
+	if p.base == 0 {return false}
+	before: u32 // the free units that end where `at` is
+	for at: u32 = 0; at < p.units; {
+		n, free := vpl_get(p, at)
+		if n == 0 {return false}
+		if p.base + VPL_HEAD + 8 * at + 8 != block {
+			before = before + n if free else 0
+			at += n
+			continue
+		}
+		if free {return false}
+		if at + n < p.units {
+			if after, is_free := vpl_get(p, at + n); is_free {n += after}
+		}
+		vpl_put(p, at - before, before + n, true)
+		return true
+	}
+	return false
+}
+
+// Drops pool i, as fpl_delete.
+@(private = "file")
+vpl_delete :: proc(i: int) {
+	id := iop_sched.vpls[i].id
+	ordered_remove(&iop_sched.vpls, i)
+	th_wait_deleted(.Vpl, id)
+}
+
+@(private = "file")
+vpl_find :: proc(id: u32) -> ^Iop_Vpl {
+	for &p in iop_sched.vpls {
+		if p.id == id {return &p}
 	}
 	return nil
 }

@@ -411,6 +411,7 @@ intr_register :: proc(line, handler, arg: u32) -> u32 {
 	if l.handler != 0 {return ke(KE_FOUND_HANDLER)}
 	l^ = {handler, arg}
 	tim_arm()
+	vbl_line_changed(line)
 	iop_wake_set()
 	return KE_OK
 }
@@ -431,6 +432,7 @@ intr_enable :: proc(line: u32, on: bool) {
 	if line >= INTR_LINES {return}
 	if on {iop_timr.line_on |= 1 << line} else {iop_timr.line_on &~= 1 << line}
 	tim_arm()
+	vbl_line_changed(line)
 	iop_wake_set()
 }
 

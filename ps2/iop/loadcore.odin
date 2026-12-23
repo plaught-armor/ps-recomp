@@ -1319,6 +1319,8 @@ hle_fn :: proc(name: string, fno: u32) -> (v0: u32, ok: bool) {
 		return th_msgbx(fno)
 	case "thfpool":
 		return th_fpool(fno)
+	case "thvpool":
+		return th_vpool(fno)
 	case "sio2man":
 		return sio2man_fn(fno)
 	case "thevent":
