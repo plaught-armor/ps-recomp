@@ -1118,7 +1118,8 @@ stale_status_low :: proc(words: []u32, pc: u32) -> (ok: bool) {
 // EE CFC2 of status (vu0_ctrl_read 16) after it must be a Vu0_Status
 // compat row, which it is not before the run; a macro op that writes MAC
 // then ends bits 0-3 alone, so an interpreted FSAND of S is no row and one
-// of the sticky bits is; a CTC2 of status ends them all. With kept
+// of the sticky bits is; a CTC2 of status ends the sticky
+// ones, all it writes. With kept
 // VU_STATUS_ALL (a program that reads every bit), no bit is stale and the
 // CFC2 is no row. Rows counted before the call do not count. Says what
 // fails on stderr; false then. Leaves VU0 status no longer stale.
@@ -1161,9 +1162,10 @@ stale_status_vu0 :: proc(words: []u32, pc: u32, kept: u32) -> (ok: bool) {
 	ps2_vu.vu0_lower(fs_op(FSAND, 3, 0x0c0), STICKY_PC)
 	check(&ok, row(.Fs, STICKY_PC) == t0 + 1, "an interpreted FSAND of the sticky bits is no row")
 	ps2_vu.vu0_ctrl_write(16, 0)
-	check(&ok, ps2_vu.vu0_status_stale == 0, "a CTC2 of status leaves a bit stale")
+	check(&ok, ps2_vu.vu0_status_stale == want & 0x30, "a CTC2 of status leaves other than I and D stale")
+	ps2_vu.vu0_status_stale = 0
 	_ = ps2_vu.vu0_ctrl_read(16)
-	check(&ok, row(.Cfc2, 0) == c0 + 1, "a CFC2 of status after a CTC2 of it is a row")
+	check(&ok, row(.Cfc2, 0) == c0 + 1, "a CFC2 of status with no bit stale is a row")
 	return ok
 }
 

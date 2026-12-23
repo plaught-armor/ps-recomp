@@ -776,8 +776,8 @@ vu1_status_read :: proc(reader: Vu_Status_Reader, pc: u32, bits: u32) {
 
 // VU0's twin of vu1_status_stale: compiled VU0 code keeps only the status
 // bits of its program's kept, and the others are stale once it has run,
-// until a write sets them whole: CTC2 of vi16 (vu0_ctrl_write) every bit,
-// FSSET the sticky bits 6-11, and an upper op that writes MAC, in the
+// until a write sets them whole: CTC2 of vi16 (vu0_ctrl_write) and FSSET
+// the sticky bits 6-11, and an upper op that writes MAC, in the
 // interpreter (vu_put_flags) or EE macro code, Z, S, U and O (bits 0-3; it
 // ORs the sticky copies, which stay stale). A read of a stale bit is a
 // compat row (Vu0_Status) on every run, and said once on stderr.
