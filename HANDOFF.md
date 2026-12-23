@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 20:16 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 20:22 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -38,7 +38,7 @@ message, so the next one to read it knows why.
 | A PS2 system call that is not served no longer stops the game | It writes a line to stderr, counts as a gap and returns 0, as `--compat` already did: going on may work, stopping never did. So look for `kernel: unimplemented syscall` when a game misbehaves |
 | Bit-exact FPU add and multiply are off by default (`PS_FPU_EXACT=1`) | Their cost. Try it on a game whose physics or collisions go wrong |
 | The app and the launcher are 1 to 1: one launcher on the computer, Android and the web. The web page runs the launcher's own code as a small wasm module (`launcher.wasm`, being built on `claude/launcher-look` and hosted on `claude/phone-try`) and no longer copies it in HTML | The owner's words: "It should be 1 to 1". A copy drifts. Platforms differ only where they must, such as picking a file or touch controls; `docs/look.md` holds the design |
-| One look for the launcher, the web player and the ports' pages: real low-poly 3D scenes drawn the way each console would (small textures, vertex lighting, low resolution; PS1 with dither and whole-pixel corners). The menu is the PS2 memory card browser, loading is a dark room of glass cubes, and the touch controls are a textured model of a real two-handled controller at an angle, with thumb-sized parts, black for PS2 discs and light grey for PS1. The working model is in `handoff/look3d/` | The owner found flat drawing "too cartoonish" and glossy buttons wrong, and asked for a real controller's texture and the consoles' own style, "with the poly count etc". Our own shapes only: no Sony logos, sounds or fonts |
+| One look for the launcher, the web player and the ports' pages: real low-poly 3D scenes drawn the way each console would (small textures, vertex lighting, low resolution; PS1 with dither and whole-pixel corners). The menu is the PS2 memory card browser, loading is a dark room of glass cubes, and the touch controls are laid out as most emulators do, with buttons and sticks as textured plastic models, black for PS2 discs and grey for PS1. The working model is in `handoff/look3d/` | The owner found flat drawing "too cartoonish" and glossy buttons wrong, and asked for a real controller's texture and the consoles' own style, "with the poly count etc". Our own shapes only: no Sony logos, sounds or fonts |
 | Cards 206 and 216 are not merged | They wait for the owner's playtest. Leave room for them |
 
 ## Branches
@@ -46,7 +46,7 @@ message, so the next one to read it knows why.
 | Branch | What | State |
 |---|---|---|
 | `claude/phone-join` | **Start from this one.** The engine and the web player with every finished part in it: saves, touch, the free discs, faster VU maths, ports as pages, the PS1 and PS2 fixes and the WebGPU GS | Done at 311398c and checked (`handoff/join.md`). Waits for the owner's playtest before main |
-| `claude/android-app` | The Android app: speed helps, a phone check, a bundled free game | Builds. **Never run on a phone** |
+| `claude/android-app` | The Android app, now drawing PS2 games on the graphics chip (the WebGPU GS's shaders on Vulkan 1.1) once a self-check on the phone passes, else in software | Done at edcf53b, a test APK given to the owner. 767 recorded scenes and 9 discs exact on software Vulkan. Never run on a phone. `tests/gs_hw` timed out after 300 s, no result |
 | `claude/phone-gsgpu` | The WebGPU GS | Done at 38d51db, off by default: `play.html?gpu=1` or `?gpu=exact`. Word-exact on a CPU stand-in for a GPU. Right on a real phone too, and fast enough for most scenes there (below) |
 | `claude/phone-ps1exact` | PS1: BIOS calls, plain interpreter, GPU, timers, CD, MDEC, pads, and a small free PS1 game | Done at fbc630b. No commercial game tried |
 | `claude/phone-ps2exact` | PS2: PAL timing, EFU, FPU, VIF, IOP and kernel calls | Done at a25da7a. No commercial game tried |

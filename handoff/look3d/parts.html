@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><style>body{margin:0;background:#000}canvas{display:block;width:100vw;height:100vh}</style><canvas id=c></canvas><script src=delaunator.min.js></script><script type=module>
+import{parts}from'./parts.js';const q=new URLSearchParams(location.search),ps1=q.has('1'),W=innerWidth,H=innerHeight,wide=W>H,t0=performance.now();
+const im=new Image;im.src=ps1?'game1.jpg':'game2.jpg';await im.decode();
+const gh=wide?H:W*3/4,gw=gh*4/3,full=q.has('full');
+const bg=(g,w,h)=>{const k=w/W;g.fillStyle='#0b0b0c';g.fillRect(0,0,w,h);if(full){const s=Math.max(w/im.width,h/im.height);g.drawImage(im,(w-im.width*s)/2,(h-im.height*s)/2,im.width*s,im.height*s)}else{const s=gh*k/im.height,ww=im.width*s;g.save();g.beginPath();g.rect((W-gw)/2*k,0,gw*k,gh*k);g.clip();g.drawImage(im,(w-ww)/2,0,ww,gh*k);g.restore()}};
+const L=wide?{dp:[80,172,58],fb:[W-80,172,64],ls:[92,H-82,44],rs:[W-92,H-82,44],sh:[['L2',14,12,62,38],['L1',82,12,62,38],['R1',W-144,12,62,38],['R2',W-76,12,62,38]],sm:[['se',W/2-74,H-34,66,24,'SELECT'],['st',W/2+8,H-34,66,24,'START'],['me',W/2-29,8,58,22,'MENU']]}
+ :{dp:[94,gh+176,72],fb:[W-94,gh+176,78],ls:[104,H-88,52],rs:[W-104,H-88,52],sh:[['L2',14,gh+22,82,46],['L1',104,gh+22,82,46],['R1',W-186,gh+22,82,46],['R2',W-96,gh+22,82,46]],sm:[['se',W/2-73,gh+268,70,26,'SELECT'],['st',W/2+3,gh+268,70,26,'START'],['me',W/2-30,H-42,60,26,'MENU']]};
+const r=parts({W,H,ps1:false,L,bg,alpha:full?.62:1,down:q.get('d')?.split(','),tl:q.has('t')?[.6,-.7]:0,...(ps1?{ps1:true,k:wide?1.02:1.02}:{})});r.out(c);window.info=[r.tris,r.w,r.h,Math.round(performance.now()-t0)];document.title='ok'</script>

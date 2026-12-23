@@ -4,20 +4,22 @@
 
 ## The APK
 
-`(cloud session) android/ps-recomp-1207-540bc82.apk`
+`(cloud session) android/ps-recomp-1247-edcf53b.apk`
 
-- 7,681,187 bytes, SHA-256 `64895751ab9993fa4b256d9335856e0e6ce9b046579505508b6b66ea028d1e6f`
-- commit 540bc82 of claude/android-app, built optimised (-o:speed), version 0.1.1207-540bc82
+- 7,898,275 bytes, SHA-256 `47352b3bfd4c6debc2471a1d5cd5e440b230942d8890f6c5e942a682aca4f702`
+- commit edcf53b of claude/android-app, -o:speed, version 0.1.1247-edcf53b, version code 1247
+- id `org.psrecomp.play.test`, label "ps-recomp test", the same signing key as the 1207 test build: installs over it
+- **New: PS2 games draw on the graphics chip** in the web's compute renderer (claude/phone-gsgpu up to 79f07d4, whose renderer files equal those of a9c4757), once the phone draws its test scenes right; else in software
 
-- arm64 only, Android 10 (API 29) or newer. Installs as `org.psrecomp.play`; allow "install unknown apps" for the app that opens the file.
+- arm64 only, Android 10 (API 29) or newer. Allow "install unknown apps" for the app that opens the file.
 - Debuggable build (`RELEASE=1` turns that off). No speed is claimed.
-- Signing key: `signing.keystore` in this folder, made here, never committed. **Keep it**: a version signed with another key only installs after removing the app, which deletes its memory cards. Its password is build.sh's fixed one ("android"), so whoever has the file can sign as this app.
+- Signing key: `signing.keystore` in this folder, made here, never committed. **Keep it**: a version signed with another key only installs after removing the app, which deletes its memory cards.
 - Version: `0.1.<commit count>-<commit>`; the commit count is Android's version code. A build from a branch with fewer commits will not install over this one.
 
 ## What is in it
 
 - **Windward Light** (our own free game) appears in the library by itself. No PS1 game: none existed when this was built.
-- **Check this phone** (button in the library): windward, triangles with three sets of helps, fill, render to texture. About a minute of measuring plus loading; the app restarts between scenes. It shows frames on time, work per frame, parts, cores, clock where readable, heat, Vulkan facts and the app's last crashes, with "Share result" (plain text; phone model, no files or accounts). All scenes draw in software, so results compare. A crash in a scene closes the app: open it again and the check goes on. The windward scene is its title view; nothing presses Start.
+- **Check this phone** (button in the library): ten runs: windward, triangles, fill and render to texture in software and on the graphics chip in turn, and triangles with other sets of helps. Under two minutes of measuring plus loading; the app restarts between scenes. It shows frames on time, work per frame, parts, cores, clock where readable, heat, Vulkan facts and the app's last crashes, with "Share result" (plain text; phone model, no files or accounts). A chip scene also shows GS_RECORD (processor) and GPU, ms a frame, or says the chip did not draw. A crash in a scene closes the app: open it again and the check goes on. The windward scene is its title view; nothing presses Start.
 - **Phone speed** (settings for all discs, or `PS_PERF`): `hints` (ADPF session), `cores` (big cores only), `rate` are on; `spin` (awake for the last 2 ms) and `sustained` are off until measured. Guesses until the check has run on the phone.
 - **Saves**: PS1 cards and PS2 save folders are written and synced as the game writes; a PS2 raw card by the next vblank. This was already so; it was read in the code, not tested by killing the app.
 - **After the phone closes the app**: the library opens on that game with a message. **The game does not resume where it was.** A native build cannot reload its own state in a new process (`ps2/host/state_keys.odin`); that needs the FLAT build or new work. So "state on pause" is **not done**.
@@ -53,22 +55,47 @@ Google's NDK and SDK are only on `dl.google.com`, which this session may not rea
 
 The system libraries are empty stubs to link against; the phone's own run. A build with the real NDK is the safer one to give to others.
 
-## PS2 graphics on the phone's GPU (branch claude/phone-gsgpu)
+## PS2 graphics on the phone's GPU
 
-Now: the PS2 Vulkan renderer needs fragment shader interlock; without it the game draws in software. PS1 defaults to software on Android because the Vulkan target drew wrong on Mali. The log now also says what compute offers (subgroup size, workgroup limits, storage buffers, queues).
+`ps2/gs/gsc*.odin`: gs-gpu.js's work in Odin on Vulkan 1.1, compute only, no optional feature, no interlock. `PS_GSGPU` = `auto` (Android's default: only on a device that passes the self-check), `1`, `0`; a launcher row on Android. On Linux it is off unless asked for.
 
-That branch draws the GS in compute shaders (7 WGSL files, about 1,100 lines) from a command stream (`docs/gs-stream.md`). It needs 4 storage buffers and 5 bindings, no interlock, so the phone's Vulkan should be able to run it; its browser reported 16 storage buffers. To run it in the app:
+- Shaders: `ps2/gs/shaders/gsc/build.sh` compiles `web/gs-gpu-*.wgsl` themselves with naga; the .spv are checked in. Run it after any change to those files or to SPEC in gs-gpu.js. The CPU half has to be ported by hand when gs-gpu.js changes what it writes.
+- Self-check: 24 scenes against the software GS, with the generic pipelines and 6 specialised ones; the result and the driver's cache are in `<data>/gsc-cache`. Begun three times and never ended counts as failed.
 
-1. A live native reader of the stream: native builds only write it to files today.
-2. The WGSL turned into SPIR-V at build time (naga or tint), with its specialised pipelines as specialisation constants.
-3. `web/gs-gpu.js`'s work (about 1,700 lines: batches, hazards, tile bins, uploads, readbacks) in Odin on `core/vulkan.odin`.
-4. Presenting its `screen` buffer, and falling back to software when the device is lost.
-5. The recorded streams of `tests/gs_stream` and `tests/gsgpu` replayed through it, compared word for word with the software GS.
+Checked, with software Vulkan and validation on (nothing reported):
 
-I read its stream document, the head of gs-gpu.js and the shaders' bindings, not every shader.
+| Check | Result |
+|---|---|
+| 592 files of phone/gss and 26 edge streams, every word: generic pipelines on lavapipe and on SwiftShader | 618 of 618 each |
+| the same, a pipeline of its own for each batch kind, lavapipe | 618 of 618 |
+| the same, integer float arithmetic, SwiftShader | 618 files, 0 wrong; 0 pipelines compiled, soft true |
+| 7 discs in the app, 4 pictures each, against software drawing | the same |
+| device lost on purpose at submission 100, three thread settings | software goes on, pictures the same |
+| state save and load, windward and rtt | pictures the same |
+| touch pad over the picture (Xvfb) | looked at, right |
+| gs_stream, gs_band, gs_scanout, gs_upload, gs_clut, core, play, host_frames; wasm type check | pass |
+
+Recording costs 0.3 to 0.4 ms a frame alone on this machine (0.4 to 1.4 ms inside a game with all cores busy). That is no phone figure.
+
+Not checked, or limits:
+- No real GPU driver has run it, on a phone or a desktop. tests/gs_hw did not finish within 300 s on lavapipe.
+- The driver-cache reuse (software drivers keep next to nothing in it).
+- Pipelines compiled in the background after the check, beyond the 6 it tries.
+- Native resolution only; the picture shows one frame late; not with the texture dump or pack.
+- An intermediate version of the shaders (f3c2398) crashed lavapipe on mipmapped scenes with specialised pipelines, inside its own compiled code; SwiftShader drew them right, and the final shaders do not crash it. Taken as a lavapipe fault, not proven.
+- phone/gss-heldout and phone/heldout-discs were not touched.
 
 ## For the merge
 
+- claude/phone-gsgpu is merged up to 79f07d4; the only conflict was the test table in docs/testing.md. a9c4757 and later touch the speed page only.
+- New: setting `Gsgpu` (core/settings.odin), row GSGPU_CHOICE (play/launcher.odin).
 - 6ba5c00 and a829d02 are copies of the homebrew branch's 9fa0dcb and 4bd2239.
 - Cards 216, 206 and 217 were left alone. The web branch's state-keeping (`core/state_host.odin`) is where a resume for Android would start.
 - To build: `android/toolchain.sh <dir>`, then `android/build.sh` with the variables its header lists (`DISCS`, `CHECK_DISCS`, `KEYSTORE`).
+
+## App-only screens to restyle at the merge (claude/launcher-look has the one design)
+Left as they are here; the launcher and touch controls are redrawn there.
+- The launcher's extra rows and entries on Android: "Add a game", "Check this phone", the "Phone speed" setting and the PS2 graphics setting (play/launcher.odin, play/launcher_window.odin: small additions, expect conflicts there).
+- PhoneCheck.java: the "This phone" result dialog (text, Share).
+- PlayActivity.java dialogs: "Back to the library?", "Opening ...", "Keep a copy on this phone?", "Delete the copy?", "Not enough space", "Copying ...", plain messages with OK.
+- main_android.odin: SDL's message box for a game that stopped with an error.
