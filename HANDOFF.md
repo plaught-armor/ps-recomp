@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 18:53 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 18:54 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -37,6 +37,7 @@ message, so the next one to read it knows why.
 | The WebGPU GS has two settings | `gpu=exact` draws some large primitives that read their own frame one after another, which may be slow. `gpu=1` lets them overlap: 2.0% of changed words differed in 24 scenes made to provoke it, some by a lot. Compare both on a real GPU before choosing a default |
 | A PS2 system call that is not served no longer stops the game | It writes a line to stderr, counts as a gap and returns 0, as `--compat` already did: going on may work, stopping never did. So look for `kernel: unimplemented syscall` when a game misbehaves |
 | Bit-exact FPU add and multiply are off by default (`PS_FPU_EXACT=1`) | Their cost. Try it on a game whose physics or collisions go wrong |
+| The app and the launcher are the same thing: one launcher design on the computer, Android and the web. The native launcher is the source; its `docs/look.md` (being written on `claude/launcher-look`) is what the web page follows | The owner's wish. They differ only where the platform must, such as picking a file or touch controls |
 | One look for the launcher, the web player and the ports' pages: the PS2 memory card browser the launcher already had, a dark room of glass cubes while loading, a black controller for PS2 discs and a light grey one for PS1 | The owner's choice, over the web page's teal and orange. Our own drawing only: no Sony logos, sounds or fonts |
 | Cards 206 and 216 are not merged | They wait for the owner's playtest. Leave room for them |
 
