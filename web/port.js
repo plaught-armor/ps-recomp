@@ -40,9 +40,8 @@ export function portEnv() {
 export function portShow(phone) {
 	if (!PORT) return;
 	document.title = PORT.name;
-	const head = document.querySelector(phone ? "#ph-home header" : "h1");
-	if (phone) head.querySelector("p").remove();
-	(phone ? head.querySelector("h1") : head).textContent = PORT.name;
+	const head = document.querySelector(phone ? "#ph-home h1" : "h1");
+	head.textContent = PORT.name;
 	const box = document.createElement(phone ? "div" : "section"); // a phone's section is a screen
 	box.id = "port";
 	const line = (text) => {
@@ -60,6 +59,7 @@ export function portShow(phone) {
 	if (PORT.options?.length) {
 		const set = saved();
 		const list = document.createElement("details");
+		list.open = phone;
 		list.id = "port-options";
 		const head = document.createElement("summary");
 		head.textContent = "Options (from the next start)";
@@ -81,7 +81,9 @@ export function portShow(phone) {
 		}
 		box.append(list);
 	}
-	head.after(box);
+	// The phone's page has the options among its own, and says the rest itself.
+	if (phone) document.getElementById("ph-more").append(box);
+	else head.after(box);
 }
 
 // A line of the run's log that is the port's word on the disc, put where it

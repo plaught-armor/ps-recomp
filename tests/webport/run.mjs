@@ -276,7 +276,7 @@ async function drive(name, b) {
 		await sleep(3000);
 		await b.kill();
 		await b.go("?phone=1");
-		await until("the phone's page has the port's name and options", () => b.js("return document.querySelector('#ph-home h1').textContent === 'Test port' && !!document.querySelector('#ph-home #port-options select')"));
+		await until("the phone's page has the port's name and options", () => b.js("return document.querySelector('#ph-home h1').textContent === 'Test port' && !!document.querySelector('#ph-opts #port-options select')"));
 		await b.shot(join(out, `${name}-phone.png`));
 		check(await b.js("return document.getElementById('ph-continue').hidden"), `${name}: nothing to continue from`);
 		await b.pick(OTHER, "#ph-disc");

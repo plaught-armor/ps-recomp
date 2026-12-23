@@ -18,7 +18,7 @@
 // and upright apart. The player can move, size and hide each control (edit);
 // that, the opacity and the rest of the settings stay in localStorage.
 //
-// The face buttons carry plain letters: T, C, X and S.
+// The page around it (web/phone.css) gives it the look of the disc's console.
 
 // Buttons of the standard mapping (play.js SDL_BUTTON_OF_STANDARD).
 import { own } from "./own.js";
@@ -61,8 +61,8 @@ const CONTROLS = [
 	{ id: "r2", kind: "bar", w: 72, h: 48, button: B.R2, mark: "R2", name: "R2" },
 	{ id: "dpad", kind: "dpad", r: 72, name: "D-pad" },
 	{ id: "face", kind: "face", r: 75, name: "Face buttons" },
-	{ id: "lstick", kind: "stick", r: 58, side: 0, mark: "L", name: "Left stick" },
-	{ id: "rstick", kind: "stick", r: 58, side: 1, mark: "R", name: "Right stick" },
+	{ id: "lstick", kind: "stick", r: 58, side: 0, name: "Left stick" },
+	{ id: "rstick", kind: "stick", r: 58, side: 1, name: "Right stick" },
 	{ id: "l3", kind: "round", r: 24, button: B.L3, mark: "L3", name: "L3" },
 	{ id: "r3", kind: "round", r: 24, button: B.R3, mark: "R3", name: "R3" },
 	{ id: "select", kind: "bar", w: 60, h: 48, button: B.SELECT, mark: "select", name: "Select", small: true },
@@ -71,10 +71,10 @@ const CONTROLS = [
 // The face buttons: where in the cluster (parts of its r), and the mark.
 const FACE_AT = 48 / 75, FACE_R = 27 / 75;
 const FACE = [
-	{ button: B.NORTH, x: 0, y: -1, mark: "T" },
-	{ button: B.EAST, x: 1, y: 0, mark: "C" },
-	{ button: B.SOUTH, x: 0, y: 1, mark: "X" },
-	{ button: B.WEST, x: -1, y: 0, mark: "S" },
+	{ button: B.NORTH, x: 0, y: -1, name: "Triangle", cls: "tri", d: "M12 4 21 19H3z" },
+	{ button: B.EAST, x: 1, y: 0, name: "Circle", cls: "cir", d: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17z" },
+	{ button: B.SOUTH, x: 0, y: 1, name: "Cross", cls: "cro", d: "M5 5 19 19M19 5 5 19" },
+	{ button: B.WEST, x: -1, y: 0, name: "Square", cls: "squ", d: "M5 5h14v14H5z" },
 ];
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -221,6 +221,25 @@ export function loadSettings() {
 }
 
 const SVG = "http://www.w3.org/2000/svg";
+const svg = (viewBox, cls) => {
+	const e = document.createElementNS(SVG, "svg");
+	e.setAttribute("viewBox", viewBox);
+	if (cls) e.setAttribute("class", cls);
+	return e;
+};
+const path = (d, cls, turn) => {
+	const e = document.createElementNS(SVG, "path");
+	e.setAttribute("d", d);
+	if (cls) e.setAttribute("class", cls);
+	if (turn !== undefined) e.setAttribute("transform", `rotate(${turn})`);
+	return e;
+};
+// What a screen reader says of a drawn control.
+const named = (e, name) => {
+	e.setAttribute("role", "img");
+	e.setAttribute("aria-label", name);
+	return e;
+};
 const el = (tag, cls, text) => {
 	const e = document.createElement(tag);
 	if (cls) e.className = cls;
@@ -239,6 +258,7 @@ export class TouchPad {
 		this.root = root;
 		this.layer = el("div", "pad");
 		this.layer.hidden = true;
+		this.layer.setAttribute("role", "group");
 		this.layer.setAttribute("aria-label", "Touch controls");
 		this.nodes = new Map(); // id -> {box, parts}
 		for (const c of CONTROLS) this.nodes.set(c.id, this.build(c));
@@ -310,7 +330,10 @@ export class TouchPad {
 		const parts = [];
 		if (c.kind === "face") {
 			for (const f of FACE) {
-				const b = el("div", "key", f.mark);
+				const b = named(el("div", "key"), f.name);
+				const mark = svg("0 0 24 24", f.cls);
+				mark.append(path(f.d));
+				b.append(mark);
 				// The cluster is 200 units across for the style sheet: parts of it.
 				b.style.left = `${50 + f.x * FACE_AT * 50}%`;
 				b.style.top = `${50 + f.y * FACE_AT * 50}%`;
@@ -319,28 +342,25 @@ export class TouchPad {
 				box.append(b);
 			}
 		} else if (c.kind === "dpad") {
-			const svg = document.createElementNS(SVG, "svg");
-			svg.setAttribute("viewBox", "-72 -72 144 144");
-			const cross = document.createElementNS(SVG, "path");
-			cross.setAttribute("d", "M-24-64q0-8 8-8h32q8 0 8 8v40h40q8 0 8 8v32q0 8-8 8h-40v40q0 8-8 8h-32q-8 0-8-8v-40h-40q-8 0-8-8v-32q0-8 8-8h40z");
-			cross.setAttribute("class", "cross");
-			svg.append(cross);
-			for (const [b, turn] of [[B.UP, 0], [B.RIGHT, 90], [B.DOWN, 180], [B.LEFT, 270]]) {
-				const arm = document.createElementNS(SVG, "path");
-				arm.setAttribute("d", "M0-60l11 17h-22z");
-				arm.setAttribute("transform", `rotate(${turn})`);
-				arm.setAttribute("class", "arm");
+			// Four keys, each with a point to the middle.
+			for (const [b, turn, name] of [[B.UP, 0, "Up"], [B.RIGHT, 90, "Right"], [B.DOWN, 180, "Down"], [B.LEFT, 270, "Left"]]) {
+				const arm = named(svg("-72 -72 144 144", "arm"), name);
+				const key = document.createElementNS(SVG, "g");
+				key.setAttribute("transform", `rotate(${turn})`);
+				key.append(path("M-20-71h40l4 4v36l-24 25-24-25v-36z", "arm-key"), path("M-19-68.5h38", "arm-lip"), path("M0-57l7 11h-14z", "arm-mark"));
+				arm.append(key);
 				parts.push([b, arm]);
-				svg.append(arm);
+				box.append(arm);
 			}
-			box.append(svg);
 		} else if (c.kind === "stick") {
-			const nub = el("div", "nub", c.mark);
+			const nub = named(el("div", "nub"), c.name);
 			box.append(nub);
 			parts.push([-1, nub]);
 		} else {
-			const b = el("div", "key", c.mark);
+			const b = named(el("div", "key"), c.name);
+			b.append(el("span", "", c.small ? "" : c.mark));
 			box.append(b);
+			if (c.small) box.append(el("span", "word", c.mark));
 			parts.push([c.button, b]);
 		}
 		this.layer.append(box);

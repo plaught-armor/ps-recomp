@@ -120,7 +120,22 @@ for (const d of process.env.PART === "start" ? [] : DEVICES.filter((d) => !only 
 	await fingers.set({ 1: [p.lstick.x + p.lstick.r, p.lstick.y], 2: face.X, 3: [p.l1.x, p.l1.y], 4: [p.r2.x, p.r2.y] });
 	s = await padState(page);
 	check(s.buttons === bits(B.X, B.L1) && s.axes[0] === 32767 && s.axes[1] === 0 && s.axes[5] === 32767 && s.axes[4] === 0, say("4 fingers: stick right, X, L1 and R2 together"));
+	await sleep(50);
+	const lit = await page.evaluate(() => {
+		const key = (id, k = 0) => document.querySelectorAll(`.pad [data-id=${id}] .key`)[k];
+		const look = (e) => [e.classList.contains("on"), getComputedStyle(e).backgroundImage + getComputedStyle(e).boxShadow];
+		const names = [...document.querySelectorAll(".pad [role=img]")].map((e) => e.getAttribute("aria-label"));
+		return { l1: look(key("l1")), r1: look(key("r1")), x: look(key("face", 2)), t: look(key("face", 0)), names };
+	});
+	check(lit.l1[0] && lit.x[0] && !lit.r1[0] && !lit.t[0] && lit.l1[1] !== lit.r1[1] && lit.x[1] !== lit.t[1], say("the pressed buttons look pressed, the others not"), lit);
+	check(["Triangle", "Circle", "Cross", "Square", "Up", "Right", "Down", "Left", "L1", "L2", "L3", "R1", "R2", "R3", "Select", "Start", "Left stick", "Right stick"].every((n) => lit.names.includes(n)), say("every control has its name for a screen reader"), lit.names);
 	await page.screenshot({ path: `${outDir}/${d.name}-play.png` });
+	// A PS1 disc's controller is the light one, laid out the same.
+	await page.evaluate(() => window.testPhone.phone.console("ps1"));
+	const same = await page.evaluate(() => Object.fromEntries(window.testPhone.phone.pad.layout.controls.map((c) => [c.id, { x: c.x, y: c.y, r: c.hw }])));
+	check(JSON.stringify(same) === JSON.stringify(p) && await page.locator("#ph-stage.ps1").isVisible(), say("a PS1 disc's controller has the same places"));
+	await page.screenshot({ path: `${outDir}/${d.name}-play-ps1.png` });
+	await page.evaluate(() => window.testPhone.phone.console("ps2"));
 	// Slide from X over the gap to C, the stick still held.
 	const mid = [(face.X[0] + face.C[0]) / 2, (face.X[1] + face.C[1]) / 2], hold = [p.lstick.x + p.lstick.r, p.lstick.y];
 	await fingers.set({ 1: hold, 2: mid });
@@ -285,13 +300,16 @@ if (disc) for (const d of [DEVICES[1], DEVICES[0], DEVICES[5]].filter((d) => !on
 	await page.waitForFunction(() => document.getElementById("ph-built")?.textContent.includes("Built"));
 	await page.screenshot({ path: `${outDir}/${d.name}-start-empty.png` });
 	const problem = (re) => page.waitForFunction((r) => !document.getElementById("ph-problem").hidden && new RegExp(r).test(document.querySelector("#ph-problem p").textContent), re.source, { timeout: 5000 }).then(() => true, () => false);
-	const small = await page.evaluate(() => [...document.querySelectorAll("#ph-home button, #ph-pick, #ph-home summary")].filter((e) => e.offsetParent).map((e) => e.getBoundingClientRect()).filter((r) => r.height < 48 || r.width < 48).length);
+	const small = await page.evaluate(() => [...document.querySelectorAll("#ph-home button, #ph-pick")].filter((e) => e.offsetParent).map((e) => e.getBoundingClientRect()).filter((r) => r.height < 48 || r.width < 48).length);
 	check(small === 0, say("every control on the start screen is 48 px or more"));
 	await page.setInputFiles("#ph-disc", [{ name: "game.zip", mimeType: "application/zip", buffer: Buffer.from("PK") }]);
 	check(await problem(/packed file/), say("a zip is refused in plain words"));
+	await page.tap("#ph-problem button");
+	check(!(await page.locator("#ph-problem").isVisible()), say("OK closes it"));
 	await page.setInputFiles("#ph-disc", [{ name: "game.cue", mimeType: "", buffer: Buffer.from('FILE "game (Track 1).bin" BINARY\n') }]);
 	check(await problem(/also needs game \(Track 1\)\.bin/), say("a .cue alone says which file is missing"));
 	await page.screenshot({ path: `${outDir}/${d.name}-start-problem.png` });
+	await page.tap("#ph-problem button");
 	await page.setInputFiles("#ph-disc", [{ name: "not a game.iso", mimeType: "", buffer: Buffer.alloc(3e6) }]);
 	await page.tap("#ph-play");
 	await page.waitForSelector("#ph-menu:not([hidden])", { timeout: 60000 }).catch(async (e) => {
@@ -303,8 +321,9 @@ if (disc) for (const d of [DEVICES[1], DEVICES[0], DEVICES[5]].filter((d) => !on
 	await page.screenshot({ path: `${outDir}/${d.name}-ended.png` });
 	await page.tap("#ph-resume");
 	await page.waitForSelector(".ph-tile");
-	await page.tap(".ph-drop");
-	await page.tap(".ph-drop");
+	await page.tap("#ph-opts-open");
+	await page.tap("#ph-drop");
+	await page.tap("#ph-drop");
 	await page.waitForFunction(() => document.querySelectorAll(".ph-tile").length === 0);
 	check(true, say("and Remove takes it off the list"));
 

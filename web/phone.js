@@ -1,13 +1,16 @@
 // The phone's page, in place of play.html's own when the main pointer is a
-// finger (isPhone; ?phone=1 or 0 says so for a test): a start screen with
-// the stored discs as tiles, the play stage with the touch pad (web/pad.js),
-// and a menu. play.js runs the disc as ever and calls in here where the two
+// finger (isPhone; ?phone=1 or 0 says so for a test), and on any device in a
+// test version (web/try.js): a library of the stored discs, the play stage
+// with the touch pad (web/pad.js), and a menu. The library is the app
+// launcher's (docs/launcher.md): a case for each game on a grey gradient,
+// the one selected glowing and its name at the top. A tap selects, a second
+// one, or Play, starts; arrow keys and a controller do the same (act). play.js runs the disc as ever and calls in here where the two
 // differ (attach has what this page calls in play.js).
 //
 // A disc is stored first (web/disc-worker.js), with its progress, then
 // played as a stored one, so its first run is converted too. A disc with a
-// state to continue from (web/store.js statesList) goes on from it on a tap,
-// and Start over is a button of its own.
+// state to continue from (web/store.js statesList) goes on from it, and Start
+// over is a button of its own.
 //
 // What a phone's browser does to a page, and what this does about it:
 //   - it hides the page (another app, the lock button): the run is held
@@ -21,10 +24,13 @@
 //     history, so it opens the menu instead;
 //   - it drops the WebGL context of a hidden page: the picture is set up
 //     again.
+import { cueFiles, discInfo } from "./disc-info.js";
 import { CONTROL, EV } from "./layout.js";
-import { own } from "./own.js";
-import { TouchPad } from "./pad.js";
-import { forget, storedNames, storeRoom } from "./readers.js";
+import { own, TRY } from "./own.js";
+import { B, TouchPad } from "./pad.js";
+import { PORT } from "./port.js";
+import { forget, storedFiles, storedNames, storeRoom } from "./readers.js";
+import { fetchGame } from "./try.js";
 
 const $ = (id) => document.getElementById(`ph-${id}`);
 const UA = navigator.userAgent;
@@ -57,13 +63,26 @@ function keep(key, value) {
 		// No storage: kept as long as the page.
 	}
 }
-const DISCS = own("ps-recomp-discs"); // name -> {size, played: ms}
+const DISCS = own("ps-recomp-discs"); // name -> {size, played: ms, system, serial, saved: ms}
 const SETTINGS = own("ps-recomp-phone");
+const INSERT = "+insert", CONTINUE = "+continue"; // not files' names
 const THUMBS = own("disc-pictures"); // Cache Storage; web/sw.js removes only its builds'
 
 // ---- plain words ----
 
-const title = (name) => name.replace(/\.(iso|bin|cue|img)$/i, "").replace(/_/g, " ");
+// A disc's title: its file's name without its tags, (USA) and such.
+const title = (name) => {
+	const plain = name.replace(/\.(iso|bin|cue|img)$/i, "").replace(/_/g, " ");
+	return freeGame(name)?.name ?? (plain.replace(/\s*\([^)]*\)/g, "").trim() || plain);
+};
+const freeGame = (name) => TRY?.free.find((g) => g.disc === name);
+const SYSTEM = { ps1: "PS1 disc", ps2: "PS2 disc" };
+// A time as a player says it.
+const when = (time) => {
+	const d = new Date(time), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(time).setHours(0, 0, 0, 0)) / 864e5);
+	const at = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+	return days === 0 ? `Today, ${at}` : days === 1 ? `Yesterday, ${at}` : `${d.toLocaleDateString()}, ${at}`;
+};
 const gigs = (n) => (n === 0 ? "0 MB" : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`);
 const span = (s) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`);
 
@@ -90,15 +109,40 @@ async function pickProblem(files, img) {
 	if (img.size === 0) return `${img.name} is empty.`;
 	if (/\.cue$/i.test(img.name)) {
 		const text = await img.text();
-		const names = [...text.matchAll(/^\s*FILE\s+(?:"([^"]+)"|(\S+))/gim)].map((m) => (m[1] ?? m[2]).split(/[\\/]/).pop());
-		const missing = names.filter((n) => !files.some((f) => f.name.toLowerCase() === n.toLowerCase()));
+		const missing = cueFiles(text).filter((n) => !files.some((f) => f.name.toLowerCase() === n.toLowerCase()));
 		if (missing.length) return `This .cue file also needs ${missing.join(", ")}. Pick them all together: touch and hold one file, then tap the others.`;
 	}
 	return "";
 }
 
+// The keys, as the player's own for a PS2 disc (docs/controls.md) and those
+// any page has, and a standard controller's buttons (web/pad.js B).
+const KEYS = {
+	ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
+	Enter: "cross", Space: "cross", KeyZ: "cross", Escape: "circle", Backspace: "circle", KeyX: "circle", KeyS: "triangle", KeyA: "square",
+};
+const PAD_ACTS = [[B.SOUTH, "cross"], [B.EAST, "circle"], [B.WEST, "square"], [B.NORTH, "triangle"], [B.UP, "up"], [B.DOWN, "down"], [B.LEFT, "left"], [B.RIGHT, "right"], [16, "menu"]];
+
+// The room shown while a game is made ready: cubes of glass.
+const CUBES = [[0, 0, 0, 120, 22, 38], [-120, -150, -160, 70, 50, 12], [130, -110, -240, 84, 12, 60], [-130, 130, -120, 58, 35, 70], [120, 150, -60, 64, 60, 25], [10, -230, -320, 90, 20, 20], [-30, 240, -300, 76, 70, 50]];
+function room() {
+	$("room").replaceChildren(...CUBES.map(([x, y, z, size, a, b], i) => {
+		const cube = document.createElement("div");
+		cube.className = "ph-cube";
+		for (const [k, v] of Object.entries({ "--s": `${size}px`, "--at": `translate3d(${x - size / 2}px, ${y - size / 2}px, ${z}px)`, "--a": `${a}deg`, "--b": `${b}deg`, "--t": `${14 + i * 3}s` })) cube.style.setProperty(k, v);
+		for (const turn of ["", "rotateY(90deg)", "rotateY(180deg)", "rotateY(-90deg)", "rotateX(90deg)", "rotateX(-90deg)"]) {
+			const side = document.createElement("i");
+			side.style.transform = `${turn} translateZ(${size / 2}px)`;
+			cube.append(side);
+		}
+		return cube;
+	}));
+}
+
 export class Phone {
-	constructor() {
+	// touch: the main pointer is a finger, so the touch pad is shown.
+	constructor(touch) {
+		this.touch = touch;
 		this.settings = load(SETTINGS, { full: ANDROID, turn: "auto", loud: false, noHint: false });
 		this.host = null; // attach's
 		this.state = "home"; // home, busy, play or ended
@@ -106,6 +150,10 @@ export class Phone {
 		this.quitting = false;
 		this.busy = null; // the work shown: {stop}
 		this.disc = null; // the running stored disc's name
+		this.system = null; // the running disc's console: "ps1", "ps2" or null
+		this.items = []; // the library: {key, name (null: Insert a disc), free}
+		this.sel = null; // the selected one's key, or CONTINUE
+		this.held = new Map(); // a controller's controls held -> when they act again
 		this.files = null; // the pick waiting for Play
 		this.contexts = null; // made on a tap, not used yet
 		this.context = null; // the game's AudioContext
@@ -123,6 +171,7 @@ export class Phone {
 		document.documentElement.classList.add("phone");
 		document.getElementById("phone").hidden = false;
 		$("silent").hidden = !IOS;
+		room();
 		this.pad = new TouchPad($("pad"), {
 			onchange: () => this.host?.touchChanged(),
 			picture: () => this.arrange(),
@@ -148,7 +197,8 @@ export class Phone {
 		const priv = "Open this page in the phone's own browser, up to date and not in a private tab.";
 		$("refused").textContent = `This browser cannot run the player here. ${priv} (${why}.)`;
 		$("refused").hidden = false;
-		$("pick").hidden = true;
+		$("discs").hidden = true;
+		$("foot").classList.add("off");
 	}
 
 	wire() {
@@ -158,6 +208,28 @@ export class Phone {
 		tap("play-on", () => this.playPicked(this.stateOf(this.host.image(this.files).name)));
 		tap("unpick", () => this.unpick());
 		tap("continue", () => this.playDisc($("continue").dataset.name, this.stateOf($("continue").dataset.name)));
+		tap("go", () => this.play());
+		tap("opts-open", () => this.options());
+		tap("opts-close", () => this.shut());
+		tap("saves-open", () => this.saves());
+		tap("saves-close", () => this.shut());
+		tap("saves-go", () => {
+			this.shut();
+			this.play();
+		});
+		tap("anew", () => {
+			this.shut();
+			this.play(true);
+		});
+		this.wireDrop();
+		$("disc").addEventListener("focus", () => this.select(INSERT));
+		document.addEventListener("keydown", (e) => this.key(e));
+		// A disc can be dropped on the library.
+		$("home").addEventListener("dragover", (e) => e.preventDefault());
+		$("home").addEventListener("drop", (e) => {
+			e.preventDefault();
+			if (this.host) this.pick([...e.dataTransfer.files]);
+		});
 		tap("busy-stop", () => this.busy?.stop?.());
 		tap("busy-direct", () => this.busy?.direct?.());
 		tap("resume", () => (this.state === "ended" ? this.leave() : this.resume()));
@@ -190,7 +262,7 @@ export class Phone {
 		document.addEventListener("visibilitychange", () => this.visible(!document.hidden));
 		addEventListener("pagehide", () => this.visible(false));
 		addEventListener("popstate", () => {
-			if (this.state === "home") return;
+			if (this.state === "home") return this.shut();
 			history.pushState({ play: 1 }, "");
 			if (this.state === "play") this.pause();
 		});
@@ -240,6 +312,8 @@ export class Phone {
 		$("opt-full").hidden = !document.fullscreenEnabled || installed();
 		$("opt-turn").hidden = typeof screen.orientation?.lock !== "function";
 		$("opt-loud").hidden = !("audioSession" in navigator);
+		if (!this.touch) for (const id of ["floating", "dead", "vibrate", "turn"]) $(id).closest("label").hidden = true;
+		$("edit-open").hidden = !this.touch;
 		tap("edit-open", () => this.edit(true));
 		tap("edit-done", () => this.edit(false));
 		tap("edit-less", () => pad.resize(-0.1));
@@ -277,8 +351,8 @@ export class Phone {
 		$("install").hidden = !this.install;
 		$("hint-title").textContent = IOS ? "Add to Home Screen" : "Install as an app";
 		$("hint-text").textContent = IOS ?
-			`It then opens full screen, without the browser's bars. Tap Share, then Add to Home Screen. ${this.discs ? "The app keeps its own discs, so add yours again there." : "Do this before you add discs: the app keeps its own."}` :
-			"It then opens full screen from the home screen, with the discs you added here.";
+			`It then opens full screen, without the browser's bars. Tap Share, then Add to Home Screen. ${this.discs ? "The app keeps its own discs, so insert yours again there." : "Do this before you insert discs: the app keeps its own."}` :
+			"It then opens full screen from the home screen, with the discs you inserted here.";
 	}
 
 	async home() {
@@ -292,9 +366,7 @@ export class Phone {
 			this.states = new Map(list.map((s) => [s.disc, s]).reverse()); // the newest of each last
 			this.stale = stale;
 		}
-		// Discs come first once there are some.
 		this.discs = names.length;
-		$(this.discs ? "pick" : "refused").after($("hint"));
 		this.hint();
 		const info = load(DISCS, {});
 		const played = (n) => info[n]?.played ?? 0;
@@ -307,56 +379,182 @@ export class Phone {
 			const state = this.states.get(last);
 			go.querySelector("b").textContent = state ? "Continue" : "Play again";
 			go.querySelector("i").textContent = title(last);
-			go.querySelector("small").textContent = state ? this.host.ago(state.time) : "";
+			go.querySelector("small").textContent = state ? when(state.time) : "";
 			this.picture(go.querySelector("canvas"), last);
 		}
-		$("discs-title").hidden = names.length === 0;
-		$("discs").replaceChildren(...names.map((n) => this.tile(n, info[n])));
+		this.first();
+		// The free games not stored yet are on offer beside the stored discs.
+		const free = (TRY?.free ?? []).map((g) => g.disc).filter((n) => !names.includes(n));
+		this.items = [...names, ...free].map((name) => ({ key: name, name, stored: names.includes(name) })).concat({ key: INSERT, name: null });
+		$("count").textContent = names.length === 1 ? "1 disc" : `${names.length} discs`;
+		$("discs").replaceChildren(...this.items.slice(0, -1).map((i) => this.tile(i, info[i.name])), $("insert"));
+		this.select(this.items.some((i) => i.key === this.sel) ? this.sel : this.items[0].key);
+		// Whose disc each is, once for a disc: a case has its console's shape.
+		for (const { name, stored } of this.items) {
+			if (!stored || info[name]?.system !== undefined) continue;
+			const is = await discInfo(name, await storedFiles(name).catch(() => []));
+			this.note(name, { system: is?.system ?? null, serial: is?.serial ?? "" });
+			const at = this.items.findIndex((i) => i.name === name);
+			if (this.state !== "home" || at < 0) return;
+			$("discs").children[at].replaceWith(this.tile(this.items[at], this.about(name)));
+			if (this.sel === name) this.select(name);
+		}
 	}
 
-	tile(name, info) {
-		const li = document.createElement("li");
-		const play = document.createElement("button");
-		play.type = "button";
-		play.className = "ph-tile";
-		const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 240 });
-		const b = Object.assign(document.createElement("b"), { textContent: title(name) });
-		const i = Object.assign(document.createElement("i"), { textContent: info?.size ? gigs(info.size) : "" });
+	// What the page keeps of a disc (DISCS), and more of it.
+	about(name) {
+		return load(DISCS, {})[name] ?? {};
+	}
+
+	note(name, more) {
+		const all = load(DISCS, {});
+		all[name] = { ...all[name], ...more };
+		keep(DISCS, all);
+	}
+
+	// The first run's words, until a disc is here.
+	first() {
+		const insert = this.touch ? "tap" : "click";
+		$("first").hidden = this.discs > 0;
+		$("first").textContent = PORT ? `${PORT.about ? `${PORT.about} ` : ""}It needs your own disc: ${PORT.disc}. This page holds none of the game. To begin, ${insert} Insert a disc.` :
+			TRY?.free.length ? `${TRY.free[0].name} is free: select it, then Play. To play a disc of your own, ${insert} Insert a disc and pick its .iso file, or its .cue and .bin files together.` :
+			`To play a disc of your own, ${insert} Insert a disc and pick its .iso or .bin file, or its .cue and .bin files together.`;
+	}
+
+	// A game's case, as the app draws it: upright for a PS2 disc, square for
+	// a PS1 one, with its cover, or its title where there is none.
+	tile({ name, key }, info) {
+		const free = freeGame(name), system = free?.system ?? info?.system ?? null;
+		const make = (tag, className, ...inner) => {
+			const e = Object.assign(document.createElement(tag), { className });
+			e.append(...inner);
+			return e;
+		};
+		const front = make("i", "front", make("b", "", title(name)));
+		if (free?.cover) {
+			front.style.backgroundImage = `url("free/${encodeURIComponent(free.cover)}")`;
+			front.classList.add("cover");
+		}
+		const box = make("button", "ph-tile", make("i", "shade"), make("i", `case ${system ?? "none"}`, make("i", "back"), make("i", "spine"), make("i", "side"), front));
+		box.type = "button";
+		box.setAttribute("aria-label", [title(name), SYSTEM[system]].filter(Boolean).join(", "));
+		box.addEventListener("click", () => (this.sel === key ? this.play() : this.select(key)));
+		box.addEventListener("focus", () => box.matches(":focus-visible") && this.select(key));
+		const li = make("li", "ph-item", box);
+		li.dataset.key = key;
+		return li;
+	}
+
+	// The game the foot's buttons are for, its name null for Insert a disc.
+	game() {
+		return this.sel === CONTINUE ? { name: $("continue").dataset.name, stored: true } : this.items.find((i) => i.key === this.sel) ?? { name: null };
+	}
+
+	select(key) {
+		this.sel = key;
+		const { name } = this.game();
+		for (const li of $("discs").children) {
+			const on = key === (li.dataset.key ?? INSERT);
+			li.classList.toggle("on", on);
+			if (li.dataset.key) li.firstChild.setAttribute("aria-current", String(on));
+		}
+		$("continue").classList.toggle("on", key === CONTINUE);
+		const box = $("sel"), free = freeGame(name), info = name ? this.about(name) : {};
+		box.querySelector("h2").textContent = name ? title(name) : "Insert a disc";
+		box.querySelector("p").textContent = name ? [SYSTEM[free?.system ?? info.system] ?? "Disc", free?.serial ?? info.serial, free ? "free" : ""].filter(Boolean).join(", ") : "PS1 or PS2";
 		const state = this.states.get(name);
-		const small = document.createElement("small");
-		if (state) small.textContent = `Continue, ${this.host.ago(state.time)}`;
-		else if (this.stale.includes(name)) small.textContent = "You saved in the game since it was last kept: start it and load your save";
-		play.append(canvas, b, i, small);
-		play.addEventListener("click", () => this.playDisc(name, this.stateOf(name)));
-		const over = document.createElement("button");
-		over.type = "button";
-		over.className = "ph-over";
-		over.textContent = "Start over";
-		over.setAttribute("aria-label", `Start ${title(name)} over`);
-		over.hidden = !state;
-		over.addEventListener("click", () => this.playDisc(name));
-		this.picture(canvas, name);
-		// Two taps, so a thumb does not remove a disc by accident.
-		const drop = document.createElement("button");
-		drop.type = "button";
-		drop.className = "ph-drop";
-		drop.textContent = "Remove";
-		drop.setAttribute("aria-label", `Remove ${title(name)}`);
-		drop.addEventListener("click", async () => {
-			if (!drop.classList.contains("sure")) {
-				drop.classList.add("sure");
-				drop.textContent = "Remove this disc?";
-				setTimeout(() => {
-					drop.classList.remove("sure");
-					drop.textContent = "Remove";
-				}, 4000);
+		$("sel-note").textContent = state ? `Kept ${when(state.time)}` : this.stale.includes(name) ? "Load your save in the game" : "";
+	}
+
+	// Starts the selected game, where it was left unless anew.
+	play(anew = false) {
+		if (!this.host || this.state !== "home") return;
+		const { name, stored } = this.game();
+		if (name === null) return this.insert();
+		if (stored) this.playDisc(name, anew ? null : this.stateOf(name));
+		else this.playFree(freeGame(name));
+	}
+
+	insert() {
+		// A browser opens its picker for a tap, a click or a key only.
+		if (navigator.userActivation && !navigator.userActivation.isActive) return this.problem("Insert a disc", "This browser opens files only for a tap, a click or a key: tap the disc, or press Enter.");
+		$("disc").click();
+	}
+
+	// ---- the panels ----
+
+	// The panel in front, or null.
+	front() {
+		return ["problem", "chosen", "opts", "saves", "menu"].map($).find((e) => !e.hidden) ?? null;
+	}
+
+	open(id, first) {
+		$(id).hidden = false;
+		$(id).scrollTop = 0;
+		// Back closes it, as in an app.
+		if (this.state === "home" && !history.state?.panel) history.pushState({ panel: 1 }, "");
+		first.focus({ preventScroll: true });
+	}
+
+	// Closes the panel in front, if it is one that can be left.
+	shut() {
+		const e = this.front();
+		if (e === $("chosen")) this.unpick();
+		else if (e && e !== $("menu")) e.hidden = true;
+		if (this.state === "home") this.current()?.focus({ preventScroll: true });
+	}
+
+	// The selected one's own control.
+	current() {
+		return this.sel === CONTINUE ? $("continue") : this.sel === INSERT ? $("disc") : $("discs").querySelector(".on .ph-tile");
+	}
+
+	options() {
+		const { name, stored } = this.game();
+		$("game").hidden = !stored;
+		if (stored) {
+			$("game").querySelector("h3").textContent = title(name);
+			$("anew").disabled = !this.states.has(name);
+			this.unsure();
+		}
+		this.open("opts", $("opts-close"));
+	}
+
+	saves() {
+		const { name, stored } = this.game(), state = stored ? this.states.get(name) : undefined, { saved } = this.about(name);
+		$("saves").querySelector("h3").textContent = name ? title(name) : "No game is selected";
+		$("save-place").textContent = state ? `Kept ${when(state.time)}` : stored && this.stale.includes(name) ? "Older than the memory card, so it is not used: start the game and load your save" :
+			PORT ? "Not kept for this game: save in it, on its memory card" : "None yet. It is kept as you play";
+		$("save-card").textContent = saved ? `Last written ${when(saved)}` : "Nothing written yet";
+		this.picture($("saves").querySelector("canvas"), name ?? "");
+		$("saves-go").hidden = !state;
+		this.open("saves", state ? $("saves-go") : $("saves-close"));
+	}
+
+	// Two taps, so a thumb does not remove a disc by accident.
+	unsure() {
+		clearTimeout(this.sureTimer);
+		$("drop").classList.remove("sure");
+		$("drop").textContent = "Remove this disc";
+	}
+
+	wireDrop() {
+		$("drop").addEventListener("click", async () => {
+			if (!$("drop").classList.contains("sure")) {
+				$("drop").classList.add("sure");
+				$("drop").textContent = "Remove it? Tap again";
+				this.sureTimer = setTimeout(() => this.unsure(), 4000);
 				return;
 			}
+			const { name } = this.game();
+			this.unsure();
+			this.shut();
 			try {
 				await forget(name);
 				await this.host.loadStates([name]);
 				const all = load(DISCS, {});
-				delete all[name];
+				const { saved } = all[name] ?? {}; // its memory card stays
+				all[name] = saved ? { saved } : undefined;
 				keep(DISCS, all);
 				await caches.open(THUMBS).then((c) => c.delete(this.thumb(name))).catch(() => {});
 			} catch (e) {
@@ -364,8 +562,81 @@ export class Phone {
 			}
 			this.home();
 		});
-		li.append(play, over, drop);
-		return li;
+	}
+
+	// ---- the keys and a controller ----
+
+	key(e) {
+		if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]")) return;
+		if (this.state !== "home" && this.state !== "busy" && !this.front()) return; // the game's
+		const at = document.activeElement, what = KEYS[e.code];
+		if (!what) return;
+		// A control's own keys stay its own.
+		if (/^(up|down|left|right)$/.test(what) && at?.matches("select, input[type=range]")) return;
+		if ((e.code === "Enter" || e.code === "Space") && at?.matches("button, summary, select, input")) return;
+		e.preventDefault();
+		this.act(what);
+	}
+
+	// A controller's buttons, once a frame: each acts as it goes down, and a
+	// direction again while it is held.
+	controller(now) {
+		const pads = [...(navigator.getGamepads?.() ?? [])].filter((p) => p?.connected && p.mapping === "standard");
+		const down = new Set();
+		for (const { buttons, axes } of pads) {
+			for (const [b, what] of PAD_ACTS) if (buttons[b]?.pressed) down.add(what);
+			const [x = 0, y = 0] = axes;
+			if (Math.max(Math.abs(x), Math.abs(y)) > 0.6) down.add(Math.abs(x) > Math.abs(y) ? (x > 0 ? "right" : "left") : y > 0 ? "down" : "up");
+		}
+		for (const what of this.held.keys()) if (!down.has(what)) this.held.delete(what);
+		for (const what of down) {
+			const again = this.held.get(what);
+			if (again !== undefined && now < again) continue;
+			this.held.set(what, /^(up|down|left|right)$/.test(what) ? now + (again === undefined ? 400 : 130) : Infinity);
+			if (this.state === "play" && !this.front()) {
+				if (what === "menu") this.pause();
+			} else this.act(what);
+		}
+	}
+
+	// what: a direction, or the button a console's own screens use for it.
+	act(what) {
+		const panel = this.front();
+		if (panel) return this.actIn(panel, what);
+		if (this.state === "busy") return what === "circle" && !$("busy-stop").hidden ? $("busy-stop").click() : undefined;
+		if (this.state !== "home") return;
+		if (what === "cross") this.sel === CONTINUE ? $("continue").click() : this.play();
+		else if (what === "triangle") this.options();
+		else if (what === "square") this.saves();
+		else if (what !== "circle" && what !== "menu") this.go(what);
+	}
+
+	// In a panel a direction goes to the next control.
+	actIn(panel, what) {
+		if (what === "circle" || what === "menu") return panel === $("menu") ? $("resume").click() : this.shut();
+		const all = [...panel.querySelectorAll("button, input, select, summary")].filter((e) => !e.disabled && e.checkVisibility());
+		const at = all.indexOf(document.activeElement);
+		if (what === "cross") return at >= 0 ? all[at].click() : undefined;
+		const step = { up: -1, left: -1, down: 1, right: 1 }[what];
+		if (step) all[(at + step + all.length) % all.length]?.focus();
+	}
+
+	go(way) {
+		const across = getComputedStyle($("discs")).gridTemplateColumns.split(" ").length;
+		const n = this.items.length, row = !$("continue").hidden;
+		let to = this.sel;
+		if (this.sel === CONTINUE) {
+			if (way === "up") to = this.items[this.under ?? 0]?.key ?? INSERT;
+		} else {
+			const at = this.items.findIndex((i) => i.key === this.sel);
+			const next = at + { left: -1, right: 1, up: -across, down: across }[way];
+			if (next >= 0 && next < n) to = this.items[next].key;
+			else if (way === "down" && row) [to, this.under] = [CONTINUE, at];
+			else if (way === "down") to = INSERT;
+		}
+		this.select(to);
+		this.current()?.focus({ preventScroll: true });
+		this.current()?.closest(".ph-item, #ph-continue").scrollIntoView({ block: "nearest" });
 	}
 
 	// The run a disc is continued from, null when none is kept.
@@ -373,27 +644,20 @@ export class Phone {
 		return this.states.get(name)?.run ?? null;
 	}
 
-	// The last picture seen of a disc, taken at each pause; a plain disc
-	// until there is one.
+	// The last picture seen of a disc, taken at each pause.
 	thumb(name) {
 		return new Request(`disc-picture/${encodeURIComponent(name)}`);
 	}
 
 	async picture(canvas, name) {
 		const g = canvas.getContext("2d");
-		g.fillStyle = "#08282b";
+		g.fillStyle = "#1a1b1e";
 		g.fillRect(0, 0, 320, 240);
-		for (const [r, c] of [[78, "#0f3d3e"], [26, "#ff6a33"], [11, "#08282b"]]) {
-			g.fillStyle = c;
-			g.beginPath();
-			g.arc(160, 120, r, 0, 2 * Math.PI);
-			g.fill();
-		}
 		try {
 			const hit = await (await caches.open(THUMBS)).match(this.thumb(name));
 			if (hit) g.drawImage(await createImageBitmap(await hit.blob()), 0, 0, 320, 240);
 		} catch {
-			// No Cache Storage: the plain disc stays.
+			// No Cache Storage: it stays dark.
 		}
 	}
 
@@ -415,7 +679,6 @@ export class Phone {
 
 	problem(head, text, ...buttons) {
 		const box = $("problem");
-		box.hidden = false;
 		box.querySelector("h2").textContent = head;
 		box.querySelector("p").textContent = text;
 		box.querySelector(".ph-row").replaceChildren(...[...buttons, ["OK", () => {}]].map(([label, f]) => {
@@ -426,11 +689,12 @@ export class Phone {
 			});
 			return b;
 		}));
-		box.scrollIntoView({ block: "center" });
+		this.open("problem", box.querySelector("button"));
 	}
 
 	async pick(files) {
 		$("disc").value = ""; // the same file can be picked again
+		if (this.state !== "home") return;
 		if (files.length === 0) return;
 		$("problem").hidden = true;
 		const img = this.host.image(files);
@@ -441,7 +705,6 @@ export class Phone {
 		}
 		this.files = files;
 		const size = files.reduce((n, f) => n + f.size, 0);
-		$("chosen").hidden = false;
 		$("chosen").querySelector("h2").textContent = title(img.name);
 		$("chosen").querySelector("p").textContent = this.stores ?
 			`${gigs(size)}. It is copied into this browser first, so next time it starts from here.` :
@@ -450,26 +713,22 @@ export class Phone {
 		$("play-on").hidden = !state;
 		if (state) $("play-on").textContent = `Continue, ${this.host.ago(state.time)}`;
 		$("play").textContent = state ? "Start over" : "Play";
-		$("pick").hidden = true;
-		$("chosen").scrollIntoView({ block: "center" });
+		this.open("chosen", state ? $("play-on") : $("play"));
 	}
 
-	// A test version's free game (web/try.js). It is fetched the first time
-	// and stored as a picked disc is; then it is one of the stored.
-	async playFree({ name, files: parts }, get) {
-		if (!this.host) return; // not isolated yet, or refused
-		const disc = this.host.image(parts).name;
+	// A free game that is not stored: fetched, then stored as a picked disc.
+	async playFree(game) {
 		this.tapped();
-		if (this.stores && (await storedNames().catch(() => [])).includes(disc)) return this.playDisc(disc, this.stateOf(disc));
 		const cut = new AbortController();
 		const say = (at, total) => this.working({
-			title: name, step: "Fetching the free game", part: total ? at / total : 0, text: total ? `${gigs(at)} of ${gigs(total)}` : "",
-			note: "Keep this page open.", stop: () => cut.abort(), stopText: "Cancel",
+			title: game.name, step: "Fetching the free game", part: total ? at / total : 0, text: total ? `${gigs(at)} of ${gigs(total)}` : "",
+			note: "Keep this page open.", stop: () => cut.abort(), stopText: "Cancel", moves: true,
 		});
 		say(0, 0);
 		try {
-			this.files = await get(say, cut.signal);
+			this.files = await fetchGame(game, say, cut.signal);
 		} catch (e) {
+			this.files = null;
 			this.home();
 			this.wake(false);
 			if (!cut.signal.aborted) this.problem("The game was not fetched", "Check the connection, then try again.");
@@ -481,7 +740,6 @@ export class Phone {
 	unpick() {
 		this.files = null;
 		$("chosen").hidden = true;
-		$("pick").hidden = false;
 	}
 
 	// The tap on Play: what a browser gives only to a tap is asked for now.
@@ -509,6 +767,7 @@ export class Phone {
 		const direct = ["Play without storing it", () => {
 			this.tapped();
 			this.disc = null;
+			discInfo(img.name, files).then((is) => this.console(is?.system));
 			this.working({ title: title(img.name), step: "Starting the game" });
 			this.host.playFiles(files, resume);
 		}];
@@ -540,7 +799,7 @@ export class Phone {
 		const say = (done) => {
 			const s = (performance.now() - t0) / 1000;
 			const left = done > 0 && s > 2 ? `, about ${span((s * (size - done)) / done)} left` : "";
-			this.working({ title: title(name), step, part: size ? done / size : 1, text: `${gigs(done)} of ${gigs(size)}${left}`, note: "Keep this page open.", stop, stopText: "Cancel", direct: () => {
+			this.working({ title: title(name), step, part: size ? done / size : 1, text: `${gigs(done)} of ${gigs(size)}${left}`, note: "Keep this page open.", moves: true, stop, stopText: "Cancel", direct: () => {
 				w.terminate();
 				cut();
 				direct[1]();
@@ -556,9 +815,7 @@ export class Phone {
 		w.onmessage = ({ data }) => {
 			if (data.stored) {
 				w.terminate();
-				const all = load(DISCS, {});
-				all[name] = { ...all[name], size };
-				keep(DISCS, all);
+				this.note(name, { size, system: undefined }); // read anew by playDisc
 				this.copied = true;
 				this.playDisc(name, resume);
 			} else if (data.error !== undefined) failed(`${data.error}: ${data.message}`);
@@ -568,14 +825,29 @@ export class Phone {
 		w.postMessage({ name, files });
 	}
 
-	playDisc(name, resume = null) {
+	async playDisc(name, resume = null) {
 		this.tapped();
 		this.disc = name;
-		const all = load(DISCS, {});
-		all[name] = { ...all[name], played: Date.now() };
-		keep(DISCS, all);
-		this.working({ title: title(name), step: "Starting the game" });
+		this.working({ title: title(name), step: "Reading the disc" });
+		let { system, serial } = this.about(name);
+		if (system === undefined) {
+			const is = await discInfo(name, await storedFiles(name).catch(() => []));
+			[system, serial] = [is?.system ?? null, is?.serial ?? ""];
+		}
+		this.note(name, { system, serial, played: Date.now() });
+		this.console(system);
 		this.host.playStored(name, resume);
+	}
+
+	// The running disc's console: the controller drawn is that one's.
+	console(system) {
+		this.system = system ?? null;
+		$("stage").classList.toggle("ps1", system === "ps1");
+	}
+
+	// The run wrote its disc's memory card, at a time.
+	saved(time) {
+		if (this.disc) this.note(this.disc, { saved: time });
 	}
 
 	// play.js playStored's conversion says the disc is not the port's
@@ -590,9 +862,12 @@ export class Phone {
 	// ---- work before the game ----
 
 	// part: 0 to 1, or none for work whose length is not known.
-	working({ title: head, step, part, text = "", note = "", stop, stopText = "", direct }) {
+	// moves: the room behind it does too, while the processor has time for it:
+	// not while a game is converted or starts.
+	working({ title: head, step, part, text = "", note = "", stop, stopText = "", direct, moves = false }) {
 		if (this.state !== "busy") this.show("busy");
 		this.busy = { stop, direct };
+		$("room").classList.toggle("moves", moves);
 		$("busy-title").textContent = head;
 		$("busy-step").textContent = step;
 		if (part === undefined) $("busy-bar").removeAttribute("value");
@@ -609,7 +884,7 @@ export class Phone {
 		if (this.state !== "busy") return;
 		this.working({
 			title: title(this.disc ?? ""),
-			step: `${this.copied ? "Step 2 of 2: g" : "G"}etting the game ready for this phone`,
+			step: `${this.copied ? "Step 2 of 2: g" : "G"}etting the game ready for this device`,
 			text: `${span(Math.max(1, seconds))} so far`,
 			note: skip ? "This is needed once for each disc. Without it the game runs, but slower." : "Storing the result.",
 			stop: skip ? () => skip() : undefined,
@@ -631,6 +906,7 @@ export class Phone {
 
 	// Each animation frame. drew: the game has shown a picture.
 	tick(now, drew) {
+		this.controller(now);
 		if (drew && !this.drew) {
 			this.drew = true;
 			if (this.state === "busy") this.show("play");
@@ -655,7 +931,7 @@ export class Phone {
 
 	// Whether the touch pad is the player's: no gamepad is connected.
 	touchPad(gamepad) {
-		const on = this.state === "play" && !gamepad;
+		const on = this.touch && this.state === "play" && !gamepad;
 		if (on !== this.pad.active) {
 			this.pad.setActive(on);
 			this.arrange();
@@ -667,9 +943,11 @@ export class Phone {
 	arrange() {
 		const L = this.pad?.layout;
 		if (!L) return;
-		const p = this.pad.active || this.pad.editing ? L.picture : { x: 0, y: 0, w: L.w, h: L.h };
+		const pad = this.pad.active || this.pad.editing;
+		const p = pad ? L.picture : { x: 0, y: 0, w: L.w, h: L.h };
 		Object.assign($("picture").style, { left: `${p.x}px`, top: `${p.y}px`, width: `${p.w}px`, height: `${p.h}px` });
-		$("stage").classList.toggle("upright", L.portrait);
+		$("stage").classList.toggle("upright", L.portrait && pad);
+		$("body").style.top = `${p.y + p.h}px`;
 		Object.assign($("menu-open").style, { left: `${L.menu.x}px`, top: `${L.menu.y}px` });
 		$("opacity").value = String(this.pad.settings.opacity[this.pad.orient()]);
 	}
@@ -696,7 +974,7 @@ export class Phone {
 		this.toast("");
 		this.quiet = 0;
 		$("send").disabled = !this.host.hasGamedata();
-		$("menu").hidden = false;
+		this.open("menu", $("resume"));
 		this.takePicture();
 	}
 
@@ -715,6 +993,7 @@ export class Phone {
 		this.paused = false;
 		$("menu").hidden = true;
 		if (this.settings.full) this.fullscreen(true);
+		document.getElementById("screen").focus({ preventScroll: true });
 		this.hold(false);
 		this.sound();
 		this.wake(true);
@@ -749,10 +1028,10 @@ export class Phone {
 		$("menu-title").textContent = done.code === 0 ? "The game ended" : "The game stopped";
 		$("menu-text").textContent = done.code === 0 ? "" : plain(lines);
 		$("menu-text").hidden = done.code === 0;
-		$("resume").textContent = "Back to your discs";
+		$("resume").textContent = "Back to your games";
 		for (const id of ["edit-open", "quit", "options", "menu-open"]) $(id).hidden = true;
 		$("send").disabled = !this.host.hasGamedata();
-		$("menu").hidden = false;
+		this.open("menu", $("resume"));
 	}
 
 	// A run cannot start twice in one page: back to the start screen is a

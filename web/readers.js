@@ -198,6 +198,15 @@ async function fetchOk(url) {
 	return r;
 }
 
+// The stored disc `name`'s files, for a look into them (web/disc-info.js).
+export async function storedFiles(name) {
+	const files = [];
+	for await (const [file, h] of (await (await discsDir()).getDirectoryHandle(name)).entries()) {
+		if (h.kind === "file" && file !== MARK) files.push(await h.getFile());
+	}
+	return files;
+}
+
 // The stored disc `name` for Wasi: {disc: Map of name -> reader, close()},
 // read through sync access handles (Workers only).
 export async function openStored(name) {

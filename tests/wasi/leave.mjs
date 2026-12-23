@@ -129,10 +129,13 @@ for (const disc of discs) for (const how of ["hidden", "pagehide", "menu", "busy
 	const old = page;
 	page = await open(context);
 	await old.close().catch(() => {});
-	await page.waitForSelector(".ph-tile small");
-	const tile = await page.locator(".ph-tile small").textContent();
+	await page.waitForSelector("#ph-continue:not([hidden])");
+	const note = await page.locator("#ph-sel-note").textContent();
 	const big = await page.locator("#ph-continue b").textContent();
-	check(tile.startsWith("Continue") && big === "Continue" && await page.locator(".ph-over").isVisible(), say("the start screen offers Continue and Start over"), { tile, big });
+	await page.tap("#ph-opts-open");
+	const over = await page.locator("#ph-anew").isEnabled();
+	await page.tap("#ph-opts-close");
+	check(note.startsWith("Kept Today") && big === "Continue" && over, say("the start screen offers Continue and Start over"), { note, big, over });
 	if (how === "hidden") await page.screenshot({ path: join(work, `${name}-continue.png`), fullPage: true });
 	await page.tap(".ph-tile");
 	await playing(page).catch(() => {});

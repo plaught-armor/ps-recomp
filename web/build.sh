@@ -54,9 +54,11 @@
 # as in /ps-recomp/try/ (docs/browser.md, "A test version"). It keeps its
 # discs, saves, settings and caches under that name, installs as an app of
 # its own, and says on the page that it is a test version. Two test versions
-# on one site need two names. WEB_FREE=<dir> then offers free games:
-# <dir>/free.json is a list of {name, note, files: [names]}, and the files
-# are beside it. sw.js does not cache them; a game is stored once played.
+# on one site need two names. index.html is the play page, with no converter
+# page. WEB_FREE=<dir> then offers free games: <dir>/free.json is a list of
+# {name, disc, system, serial, cover, files: [names]} (web/try.js), and the
+# files are beside it. sw.js caches the covers, not the discs; a game is
+# stored once played.
 set -eu
 out=${1:?usage: web/build.sh <out dir> [<port web dir>]}
 port=${2:-}
@@ -72,6 +74,7 @@ if ! git -C "$root" diff --quiet HEAD; then
 fi
 port_json=null
 programs="recomp play"
+[ -z "$try" ] || programs=play
 if [ -n "$port" ]; then
 	port=$(cd "$port" && pwd)
 	port_json=$(cat "$port/port.json")
@@ -101,7 +104,7 @@ for p in $programs; do
 done
 files="index.html page.css page.js worker.js readers.js wasi.js
 	play.html play.js play-worker.js store-worker.js store.js state.js band.js band-worker.js learn.js native.js sdl.js net.js keys.js layout.js present.js audio.js
-	own.js try.js phone.js phone.css pad.js disc-worker.js manifest.webmanifest icon-180.png icon-192.png icon-512.png icon-maskable.png
+	own.js try.js disc-info.js phone.js phone.css pad.js disc-worker.js manifest.webmanifest icon-180.png icon-192.png icon-512.png icon-maskable.png
 	gs-gpu.js gs-gpu-page.js gs-gpu-worker.js gs-gpu-bench.js gs-gpu-core.wgsl gs-gpu-pixel.wgsl gs-gpu-raster.wgsl
 	gs-gpu-serial.wgsl gs-gpu-mem.wgsl gs-gpu-probe.wgsl gs-gpu-show.wgsl"
 for f in $files; do
@@ -125,10 +128,12 @@ import json, os, shutil, sys
 src, out = sys.argv[1:]
 games = json.load(open(os.path.join(src, "free.json")))
 for g in games:
+    shutil.copy(os.path.join(src, g["cover"]), out)
     g["files"] = [{"name": n, "size": os.path.getsize(shutil.copy(os.path.join(src, n), out))} for n in g["files"]]
 print(json.dumps(games))
 P
 )
+		files="$files $(cd "$out" && ls free/*.jpg)"
 	fi
 	try_json="{ name: \"$try\", free: $free }"
 	name="ps-recomp test"
@@ -137,13 +142,14 @@ P
 	# resolved against the site alone, not the folder.
 	sed -e "s/^\(\t\"id\": \).*/\1\"ps-recomp-$try\",/" -e "s/^\(\t\"\(short_\)\{0,1\}name\": \).*/\1\"$name\",/" \
 		"$root/web/manifest.webmanifest" > "$out/manifest.webmanifest"
-	sed "s/\(app[a-z-]*-title\" content=\"\)[^\"]*/\1$name/" "$root/web/play.html" > "$out/play.html"
+	sed -e "s/\(app[a-z-]*-title\" content=\"\)[^\"]*/\1$name/" -e "s|<title>.*</title>|<title>$name</title>|" "$root/web/play.html" > "$out/play.html"
+	cp "$out/play.html" "$out/index.html"
 fi
 {
 	printf 'const TRY = %s;\n' "$try_json"
 	cat "$root/web/own.js"
 } > "$out/own.js"
-if [ -n "$port" ]; then
+if [ -n "$port$try" ]; then
 	cp "$out/play.html" "$out/index.html"
 	rm "$out/page.js" "$out/worker.js" # the converter page's
 	files=$(printf '%s\n' $files | grep -vx -e page.js -e worker.js)

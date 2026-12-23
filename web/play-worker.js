@@ -170,6 +170,8 @@ async function storeWorker(init) {
 // useStore: a test run (test mode's convert=1) that loads and stores /data
 // as a normal run does, not one from an empty /data.
 //
+// saved: when the run last wrote one of its disc's memory cards.
+//
 // failing, with error: the guest function a conversion was compiling when it
 // ended so, 0 for none (conversion in web/play.js).
 onmessage = async ({ data }) => {
@@ -328,6 +330,7 @@ onmessage = async ({ data }) => {
 				const ver = new TextEncoder().encode(String(n));
 				ops.unshift({ path: `${disc[1]}/${CARDS_VER}`, size: ver.length, parts: [[0, ver]] });
 				state?.cards();
+				postMessage({ saved: Date.now() });
 			}
 			const rec = front.put(ops);
 			writer.port.postMessage({ rec }, [rec.buffer]);
