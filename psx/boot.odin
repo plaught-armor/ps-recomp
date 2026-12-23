@@ -160,6 +160,7 @@ run :: proc(b: Boot) -> bool {
 	// interpreter and the code converted from the disc run (cpu/hook.odin).
 	cpu.hook_unseen = standalone && b.hooks != nil
 	if b.hooks != nil {b.hooks() or_return}
+	if core.env("HOOK_LIST") == "1" {cpu.hook_list()}
 	if b.vblank != nil {
 		port_vblank, boot_vblank = host.vblank_hook, b.vblank
 		host.vblank_hook = vblank_chain

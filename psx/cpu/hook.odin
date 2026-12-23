@@ -29,6 +29,8 @@
 // it (interp_flat.odin flat_fn_target).
 package psx_cpu
 
+import "core:fmt"
+
 // Whether hook and hook_overlay take a function that is in no table. Set
 // before the port's hooks step, and only for a game whose code is not
 // compiled in, where an address no code was recompiled for is an error.
@@ -162,6 +164,13 @@ hook_word :: #force_inline proc(addr: u32) -> bool {
 @(private)
 hook_overlay_at :: proc(addr: u32) -> bool {
 	return is_ram_addr(addr) && hook_word(addr) && resolve_overlay(addr) != nil
+}
+
+// Print the functions hooked so, a line each: `hook <addr> <slot> <id>`,
+// slot and id 0 for the executable's (PS_HOOK_LIST=1, psx/boot.odin). A
+// port's test holds them against its funcs file.
+hook_list :: proc() {
+	for s in hook_sites {fmt.eprintfln("hook %08x %08x %d", s.addr, s.slot, s.id)}
 }
 
 // Whether a hook of these stands at addr, for tests.
