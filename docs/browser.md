@@ -46,13 +46,14 @@ the page is uploaded.
 
 ## On a phone or tablet
 
-The play page has a page of its own for a touch screen.
+The play page has a page of its own for a touch screen, the
+[launcher](launcher.md) itself.
 
 - **Insert a disc** picks an image, and **Play** starts it. The disc is
   copied into the browser and made ready once, each with its progress; keep
   the page open. Later it is a case in the library. Tap a case to select it,
   tap it again or **Play** to go on from where you were, if that is kept.
-  **Continue** (or **Play again**) under the cases is the last one played.
+  **Continue** under the cases goes on with the last one played.
 - **Options** (or a long press on a case) has **Start over**, which starts
   the game anew, **Remove this disc**, and help. **Saves** shows your place
   in the game and how many saves its memory cards hold.

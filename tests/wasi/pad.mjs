@@ -2,7 +2,14 @@
 // go on a range of screens, what a finger holds, and how far a stick leans.
 //
 //   node tests/wasi/pad.mjs
-import { B, buttonBits, DEFAULTS, dpadBits, padLayout, stickTilt, TARGET_MIN } from "../../web/pad.js";
+import { registerHooks } from "node:module";
+
+// web/build.sh writes TRY at the top of own.js.
+registerHooks({ load: (url, context, next) => {
+	const got = next(url, context);
+	return url.endsWith("/web/own.js") ? { ...got, source: `const TRY = null;\n${got.source}` } : got;
+} });
+const { B, buttonBits, DEFAULTS, dpadBits, padLayout, stickTilt, TARGET_MIN } = await import("../../web/pad.js");
 
 let failed = 0, checks = 0;
 const check = (ok, what) => {

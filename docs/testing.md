@@ -809,6 +809,22 @@ worker of the other as it was, also after Remove, Forget and an update of
 either. It ends without a network. `node tests/wasi/try.mjs <normal dir>
 <test dir> out-try [<port dir>]`, with save.mjs's disc as out-try/save.iso.
 
+`tests/wasi/launcher.mjs` uses the page as the launcher draws it (launcher.wasm,
+[launcher-module.md](launcher-module.md)) on a phone's screen both ways up and
+in a desktop window. It writes down each call the page makes of the module, has
+`tests/launcher/replay` make them of the same launcher built natively, and
+compares that picture with the page's screenshot, every point. It also tries
+the list of buttons a screen reader gets, the tab key, the file picker, a disc
+played and gone on from, every touch control, a start without a network, and a
+module that is missing or breaks:
+
+```sh
+odin build tests/launcher/replay -collection:ps=. -out:replay
+PLAYWRIGHT=<playwright's directory> node tests/wasi/launcher.mjs <a WEB_TRY and WEB_FREE build> ./replay out-launcher
+```
+
+The other tests of the phone's page use its HTML library, by `launcher=0`.
+
 `tests/wasi/state.mjs` checks the states Continue goes on from: a run that
 went on from one is the same machine, byte for byte on a PS1 disc, as one
 that never stopped. In the page, `play.html?keep=<seconds>` keeps one that
