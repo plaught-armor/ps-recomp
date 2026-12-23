@@ -162,6 +162,15 @@ software. Netplay works only between two pages on one machine, through
 the test server's signalling (`tests/wasi/serve.py --net`); the public
 page has no signalling server.
 
+With a finger as the main pointer (`?phone=1` or `0` says so for a test) the
+page is `web/phone.js`'s: a start screen, the play stage and a menu. Its
+touch pad (`web/pad.js`) is one more gamepad: each touch event writes the
+buttons and sticks into the control buffer's first pad slot, which a real
+gamepad takes when there is one. A picked disc is copied into the store by
+`web/disc-worker.js` before it runs, so it is converted before its first run
+too. Paused or hidden, the page sets `CONTROL.PAUSE_WORD`, and the Worker
+waits in its next `SDL_PollEvent`.
+
 Tested: headless Brave and Firefox on Linux (`tests/wasi/serve.py --play`,
 see [testing](testing.md)). Other browsers and phones are untested. Some
 games run slowly in the page.

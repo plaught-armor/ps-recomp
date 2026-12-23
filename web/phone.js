@@ -105,6 +105,8 @@ export class Phone {
 		this.files = null; // the pick waiting for Play
 		this.contexts = null; // made on a tap, not used yet
 		this.context = null; // the game's AudioContext
+		this.discs = 0; // how many are stored
+		this.stores = false; // discs can be kept here
 		this.copied = false; // the disc was copied in this load of the page
 		this.drew = false; // the game has shown a picture
 		this.quiet = 0; // when the game's sound was first seen stopped, ms
@@ -168,10 +170,11 @@ export class Phone {
 			this.hint();
 		});
 		// The menu opens on the lift, not on a click: no click comes while
-		// the other thumb is down.
+		// the other thumb is down. A finger that slid off does not open it.
 		$("menu-open").addEventListener("touchend", (e) => {
 			e.preventDefault();
-			this.pause();
+			const { clientX: x, clientY: y } = e.changedTouches[0], r = $("menu-open").getBoundingClientRect();
+			if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) this.pause();
 		});
 		tap("menu-open", () => this.pause());
 		this.wireOptions(tap);
@@ -265,14 +268,20 @@ export class Phone {
 		$("install").hidden = !this.install;
 		$("hint-title").textContent = IOS ? "Add to Home Screen" : "Install as an app";
 		$("hint-text").textContent = IOS ?
-			"It then opens full screen, without the browser's bars. Tap Share, then Add to Home Screen. Do this before you add discs: the app keeps its own." :
+			`It then opens full screen, without the browser's bars. Tap Share, then Add to Home Screen. ${this.discs ? "The app keeps its own discs, so add yours again there." : "Do this before you add discs: the app keeps its own."}` :
 			"It then opens full screen from the home screen, with the discs you added here.";
 	}
 
 	async home() {
 		this.show("home");
 		let names = [];
-		if (this.host.canStore) names = await storedNames().catch(() => []);
+		// A private tab has no store, or one that refuses.
+		this.stores = this.host.canStore;
+		if (this.stores) names = await storedNames().catch(() => ((this.stores = false), []));
+		// Discs come first once there are some.
+		this.discs = names.length;
+		$(this.discs ? "pick" : "refused").after($("hint"));
+		this.hint();
 		const info = load(DISCS, {});
 		const played = (n) => info[n]?.played ?? 0;
 		names.sort((a, b) => played(b) - played(a));
@@ -400,8 +409,9 @@ export class Phone {
 		const size = files.reduce((n, f) => n + f.size, 0);
 		$("chosen").hidden = false;
 		$("chosen").querySelector("h2").textContent = title(img.name);
-		$("chosen").querySelector("p").textContent = this.host.canStore ?
-			`${gigs(size)}. It is copied into this browser first, so next time it starts from here.` : gigs(size);
+		$("chosen").querySelector("p").textContent = this.stores ?
+			`${gigs(size)}. It is copied into this browser first, so next time it starts from here.` :
+			`${gigs(size)}. This tab cannot keep discs or saves (is it a private tab?). The disc plays from its file, this time only.`;
 		$("pick").hidden = true;
 		$("chosen").scrollIntoView({ block: "center" });
 	}
@@ -424,7 +434,7 @@ export class Phone {
 			}
 		}
 		if (this.settings.full) this.fullscreen(true);
-		if (this.host.canStore) navigator.storage.persist?.().catch(() => {});
+		if (this.stores) navigator.storage.persist?.().catch(() => {});
 		if (history.state?.play !== 1) history.pushState({ play: 1 }, "");
 		this.wake(true);
 	}
@@ -439,7 +449,7 @@ export class Phone {
 			this.working({ title: title(img.name), step: "Starting the game" });
 			this.host.playFiles(files);
 		}];
-		if (!this.host.canStore) return direct[1]();
+		if (!this.stores) return direct[1]();
 		const est = await navigator.storage.estimate?.().catch(() => null);
 		const free = est?.quota ? est.quota - est.usage : Infinity;
 		if (size > free) {

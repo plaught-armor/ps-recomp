@@ -31,6 +31,29 @@ the page is uploaded.
 - The first time you open the page, it reloads once. It needs a browser
   feature that only works on an "isolated" page, and sets that up itself.
 
+## On a phone or tablet
+
+The play page has a page of its own for a touch screen.
+
+- **Add a disc**, then **Play**. The disc is copied into the browser and made
+  ready once, each with its progress; keep the page open. Later it is a tile
+  on the start screen, and **Continue** starts the last one played.
+- On Android, **Install** adds the page as an app, with the discs you already
+  added. On an iPhone or iPad, tap Share, then **Add to Home Screen**, before
+  you add discs: the app there keeps its own.
+- The touch pad has every button and both sticks. A stick's middle is where
+  your thumb lands. The face buttons are T, C, X and S (Triangle, Circle,
+  Cross, Square). A finger slides from one button to the next, and one
+  between two face buttons holds both.
+- The three dots open the menu, which pauses the game: move, size, hide or
+  fade the controls, the sticks' dead zone, vibration, full screen and which
+  way up the screen stays (each only where the browser allows it), and Quit.
+- A game controller hides the touch pad while it is connected.
+- Leaving the page pauses the game until you tap Resume. **Quit game** stores
+  the settings and saves, as when a game stops.
+- No sound on an iPhone? Silent mode silences web pages too. The menu can
+  turn that off where the browser allows it.
+
 ## Reports and game data
 
 - **Save a report** opens a new GitHub issue with the run's state filled
@@ -47,5 +70,7 @@ the page is uploaded.
 
 - Brave and Firefox on Linux, run without a visible window.
 - PS2 games draw in software in the browser. Some games may be slow.
-- Not tried: other browsers, and phones.
+- The phone page in Chromium's touch emulation, and in WebKitGTK (Safari's
+  engine) on Linux.
+- Not tried: other browsers, and real phones.
 - Not yet on the public page: playing over the network.

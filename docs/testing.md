@@ -567,7 +567,8 @@ exits 1 if any does; `--only s|c|e|domain` runs one part.
 `play.wasm` with the same SDL imports, so it needs no disc. It draws a
 fixed pattern every frame (exact in 8-bit arithmetic, so the captured
 frame is the same bytes in every browser), queues a 440 Hz square wave,
-prints each controller and key event, and exits after 6 seconds.
+prints each controller and key event, and exits after 6 seconds
+(`HOST_SECONDS` in its environment changes that).
 `tests/wasi/serve.py --play` serves the page in its test mode, which
 presses A on a fake gamepad and the Z key once the first frame is drawn,
 and writes the page's report to the result file:
@@ -638,6 +639,28 @@ python3 tests/wasi/serve.py <out dir> run/result.json --play play.wasm game.cue 
 Save states made by the wasm build (FLAT) do not load on a desktop build,
 nor the other way round: a snapshot records which model saved it, and a
 mismatched load is fatal.
+
+### The phone's page
+
+`tests/wasi/pad.mjs` checks the touch pad's layout on 16 screens (every
+control in the safe area, 48 px or more, none over another or, upright, over
+the picture) and its sums, under Node alone. `tests/wasi/touch.mjs` drives
+the page in Chromium's touch emulation (an iPhone 15 Pro's, an iPad's and a
+small Android's screen, both ways up) with host.wasm in place of play.wasm:
+several fingers at once, slides, the sticks' range, what reaches the control
+buffer and the module, the menu, the editor and a hidden page. Given a
+homebrew disc, it also goes through the start screen: refused files, copy,
+convert, play, Quit and Continue. `ONLY=<part of a device's name>` and
+`PART=start` run less. `tests/wasi/touch-webkit.mjs` runs a shorter check in
+WebKitGTK, through WebKitWebDriver, whose session is private and stores
+nothing. None of them is a phone: Safari's own bars and gestures, silent
+mode, interruptions and real touch latency need one.
+
+```sh
+node tests/wasi/pad.mjs
+PLAYWRIGHT=<playwright's directory> node tests/wasi/touch.mjs <out dir> <shots dir> homebrew.iso
+xvfb-run -a node tests/wasi/touch-webkit.mjs <out dir> <shots dir>
+```
 
 ## The wasm player under Node
 

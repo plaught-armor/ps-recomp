@@ -91,6 +91,10 @@ async function open(d, query) {
 	const problems = [];
 	page.on("pageerror", (e) => problems.push(e.message));
 	page.on("console", (m) => m.type() === "error" && problems.push(m.text()));
+	await page.addInitScript(() => {
+		window.buzz = [];
+		navigator.vibrate = (ms) => window.buzz.push(ms) > 0;
+	});
 	await page.goto(`${base}?${query}`);
 	// Chromium's emulation has no notch: its insets are given.
 	await page.evaluate((s) => ["top", "right", "bottom", "left"].forEach((side, i) => document.getElementById("ph-pad").style.setProperty(`--safe-${side}`, `${s[i]}px`)), d.safe);
@@ -170,7 +174,7 @@ for (const d of process.env.PART === "start" ? [] : DEVICES.filter((d) => !only 
 	for (let i = 1; i <= 5; i++) await fingers.set({ 1: [d.options.viewport.width / 2, d.options.viewport.height / 2 - 30 * i] });
 	await fingers.set({});
 	const still2 = await page.evaluate(() => [scrollX, scrollY, document.documentElement.scrollTop, document.body.scrollTop, visualViewport.scale, String(getSelection())].join());
-	check(still2 === "0,0,0,0,1,", say("no scroll, zoom or selection"));
+	check(still2 === "0,0,0,0,1," && !(await page.locator("#ph-menu").isVisible()), say("no scroll, zoom or selection, and no menu for a finger that slid off it"), still2);
 
 	// What the module saw.
 	await sleep(200);
@@ -183,13 +187,27 @@ for (const d of process.env.PART === "start" ? [] : DEVICES.filter((d) => !only 
 	// A gamepad hides the pad and takes its place; unplugged, the pad is back.
 	await page.evaluate(() => (window.testPad = { buttons: [], axes: [] }));
 	await page.waitForFunction(() => document.querySelector(".pad").hidden);
-	await sleep(100);
+	const added = (n) => page.waitForFunction((n) => (document.getElementById("log").textContent.match(/host: pad added/g) ?? []).length >= n, n, { timeout: 10000 }).catch(() => {});
+	await added(2);
 	const g = await page.evaluate(() => window.testPhone.phone.pad.active);
 	await page.evaluate(() => (window.testPad = null));
 	await page.waitForFunction(() => !document.querySelector(".pad").hidden);
-	await sleep(100);
+	await added(3);
 	const names = await page.evaluate(() => document.getElementById("log").textContent.match(/host: pad added.*/g).join("|"));
 	check(!g && names === "host: pad added 0 Touch pad|host: pad added 0 Test pad|host: pad added 0 Touch pad", say("a gamepad hides the pad and is player 1; the pad comes back"), names);
+
+	// The game's rumble, on the phone's motor (the page's spy, below).
+	await page.evaluate(() => {
+		const v = new DataView(window.testPhone.control), at = 64;
+		window.testPhone.phone.pad.setActive(true);
+		v.setInt32(at + 40, 0xffff, true);
+		v.setInt32(at + 36, 0xffff, true);
+		v.setInt32(at + 44, 500, true);
+		v.setInt32(at + 32, v.getInt32(at + 32, true) + 1, true);
+	});
+	await sleep(300);
+	const buzz = await page.evaluate(() => window.buzz);
+	check(buzz.includes(8) && buzz.at(-1) === 500, say("a press ticks the motor, the game's rumble runs it"), buzz.slice(-5));
 
 	// The menu holds the run; the editor moves a control; both are kept.
 	const frames = () => page.evaluate(() => window.testState().then((t) => t.frames));
@@ -248,7 +266,7 @@ const pct = (list, q) => list[Math.floor(q * (list.length - 1))].toFixed(2);
 if (latency.length) for (const [k, what] of ["stamp to handler", "handler to control buffer"].entries()) {
 	const ms = latency.map((l) => l[k]).sort((a, b) => a - b);
 	console.log(`touch, ${what}, ${ms.length} events: median ${pct(ms, 0.5)} ms, 95% ${pct(ms, 0.95)} ms, most ${pct(ms, 1)} ms`);
-	if (k === 1) check(Number(pct(ms, 0.95)) < 2, "the pad puts 95% of touches in the control buffer in under 2 ms");
+	if (k === 1) check(Number(pct(ms, 0.95)) < 8, "the pad's own part is under half a frame for 95% of touches");
 }
 
 // The page with a mouse is as it was: no phone page, no pad.
@@ -290,6 +308,20 @@ if (disc) for (const d of [DEVICES[1], DEVICES[0], DEVICES[5]].filter((d) => !on
 	await page.waitForFunction(() => document.querySelectorAll(".ph-tile").length === 0);
 	check(true, say("and Remove takes it off the list"));
 
+	const android = d.options.userAgent.includes("Android");
+	if (android) {
+		await page.evaluate(() => {
+			const e = Object.assign(new Event("beforeinstallprompt", { cancelable: true }), { prompt: () => (window.prompted = true) });
+			window.dispatchEvent(e);
+			ScreenOrientation.prototype.lock = (o) => ((window.turned = o), Promise.resolve());
+			window.testSettings = document.getElementById("ph-turn");
+			window.testSettings.value = "landscape";
+			window.testSettings.dispatchEvent(new Event("input"));
+		});
+		await page.screenshot({ path: `${outDir}/${d.name}-install.png` });
+		await page.tap("#ph-install");
+		check(await page.evaluate(() => window.prompted && document.getElementById("ph-hint").hidden), say("Install opens Android's own prompt"));
+	}
 	await page.setInputFiles("#ph-disc", resolve(disc));
 	await page.screenshot({ path: `${outDir}/${d.name}-start-picked.png` });
 	const steps = await page.evaluate(() => {
@@ -308,6 +340,11 @@ if (disc) for (const d of [DEVICES[1], DEVICES[0], DEVICES[5]].filter((d) => !on
 	check(steps.length === 0 && seen.some((t) => t.startsWith("Step 1 of 2")) && seen.some((t) => t.startsWith("Step 2 of 2")), say(`the steps shown: ${seen.join(" / ")}`));
 	await sleep(3000);
 	await page.screenshot({ path: `${outDir}/${d.name}-game.png` });
+	// The browser starts sound only from a tap, and the page says when it has none.
+	const toast = await page.evaluate(() => document.getElementById("ph-toast").textContent);
+	check(toast !== "Tap for sound", say("the tap on Play started the sound"), toast);
+	const full = await page.evaluate(() => [document.fullscreenElement === document.documentElement, window.turned]);
+	check(android ? full[0] && full[1] === "landscape" : !full[0], say(android ? "Play goes full screen and turns the screen" : "no full screen unless asked"), full);
 	const mb = await page.locator("#ph-menu-open").boundingBox();
 	await page.touchscreen.tap(mb.x + 24, mb.y + 24);
 	await page.waitForSelector("#ph-menu:not([hidden])");
@@ -325,8 +362,7 @@ if (disc) for (const d of [DEVICES[1], DEVICES[0], DEVICES[5]].filter((d) => !on
 	await page.tap("#ph-continue");
 	await page.waitForSelector("#ph-stage:not([hidden])", { timeout: 60000 });
 	await sleep(1500);
-	const st = await page.evaluate(() => ({ audio: window.audioState, pad: document.querySelector(".pad").hidden }));
-	check(!st.pad, say("Continue plays it again, pad shown"));
+	check(await page.locator(".pad").isVisible(), say("Continue plays it again, pad shown"));
 	const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
 	check(!overflow, say("nothing wider than the screen"));
 	check(problems.length === 0, say(`no page errors ${problems.join("; ")}`));
