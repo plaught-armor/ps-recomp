@@ -703,9 +703,9 @@ async function startAudio(rate) {
 
 let worker = null;
 let present = null;
-// ?gpu=1: the WebGPU GS draws PS2 games where the browser has it. A test
-// version's own switch says when the address does not.
-const gpuWanted = (resume) => params.get("gpu") ?? (phone && !test ? tryGpu(resume, phone.system) : null);
+// ?gpu=1: the WebGPU GS draws PS2 games where the browser has it, from their
+// first frame. A test version uses it by itself (web/try.js).
+const gpuWanted = params.get("gpu");
 let gpu = null; // web/gs-gpu-page.js's, for the run
 let done = null;
 let startedAt = 0; // performance.now() at start()
@@ -1038,8 +1038,9 @@ function start(msg) {
 	$("start").disabled = true;
 	$("log").textContent = "";
 	const canvas = $("screen");
-	const wanted = gpuWanted(msg.resume);
-	if (wanted === "1" || wanted === "exact") gpu = gsGpuStart({ screen: canvas, opts: test ? JSON.parse(params.get("gpuopts") ?? "{}") : {}, waitMs: test ? Number(params.get("gpuwait") ?? 30000) : undefined, log });
+	const gpuLater = gpuWanted === null && phone !== null && !test && netRoom === null;
+	if (gpuLater) gpu = tryGpu({ screen: canvas, control: shared.control, system: phone.system, log });
+	else if (gpuWanted === "1") gpu = gsGpuStart({ screen: canvas, opts: test ? JSON.parse(params.get("gpuopts") ?? "{}") : {}, waitMs: test ? Number(params.get("gpuwait") ?? 30000) : undefined, log });
 	present = new Present(canvas, shared.present);
 	canvas.focus();
 	phone?.started(canvas, gpu?.picture);
@@ -1051,7 +1052,7 @@ function start(msg) {
 	$("report").disabled = false;
 	const say = new MessageChannel();
 	say.port1.onmessage = onMessage;
-	worker.postMessage({ ...msg, ...shared, memoryMax, stateMs: KEEP_MS, page: say.port2, gpu: gpu?.port }, [say.port2, ...(gpu ? [gpu.port] : [])]);
+	worker.postMessage({ ...msg, ...shared, memoryMax, stateMs: KEEP_MS, page: say.port2, gpu: gpu?.port, gpuLater }, [say.port2, ...(gpu ? [gpu.port] : [])]);
 	showStates();
 	for (const b of $("stored").querySelectorAll("button")) b.disabled = true;
 }
@@ -1290,7 +1291,7 @@ async function main() {
 		image, canStore, saveReport, sendDialog, padType,
 		hasGamedata: () => gamedata !== null,
 		log: () => $("log").textContent,
-		capture: () => present?.capture(),
+		capture: async () => (await gpu?.capture()) ?? present?.capture(),
 		redraw: () => (present = new Present($("screen"), shared.present)),
 	});
 	$("disc").addEventListener("change", (e) => pick(e.target.files));

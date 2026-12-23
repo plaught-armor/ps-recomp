@@ -219,7 +219,7 @@ export class Phone {
 		// Help and the options of the build are panels of their own there.
 		$("about").querySelector(".ph-sheet > div").append(...$("help").querySelectorAll("p"), $("built"));
 		$("extra").querySelector(".ph-sheet > div").append($("more"));
-		$("extra").querySelector("h2").textContent = PORT ? "Game options" : "New graphics";
+		$("extra").querySelector("h2").textContent = PORT ? "Game options" : "Graphics";
 		$("app").querySelector(".ph-sheet > div").append($("hint-text"), $("install"));
 		$("app").querySelector("h2").textContent = $("hint-title").textContent;
 		for (const id of ["about", "extra", "app"]) $(`${id}-close`).addEventListener("click", () => this.shut());
@@ -286,7 +286,7 @@ export class Phone {
 		if (PORT) f.send("heading", PORT.name);
 		f.send("version", $("version").hidden ? "" : $("version").textContent);
 		const rows = [["Help", "", () => this.open("about", $("about-close"))]];
-		if ($("more").childElementCount) rows.unshift([PORT ? "Game options" : "New graphics", "", () => this.open("extra", $("extra-close"))]);
+		if ($("more").childElementCount) rows.unshift([PORT ? "Game options" : "Graphics", "", () => this.open("extra", $("extra-close"))]);
 		if (!$("hint").hidden) rows.push([$("hint-title").textContent, "", () => this.open("app", $("app-close"))]);
 		f.options(rows);
 		const kept = !last.hidden && this.states.has(last.dataset.name);
@@ -896,7 +896,7 @@ export class Phone {
 	async takePicture() {
 		if (!this.disc || !this.drew) return;
 		try {
-			const shot = this.host.capture();
+			const shot = await this.host.capture();
 			if (!shot) return;
 			const full = new OffscreenCanvas(shot.w, shot.h);
 			full.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(shot.pixels.buffer), shot.w, shot.h), 0, 0);

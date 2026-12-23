@@ -182,12 +182,13 @@ for (const size of Object.keys(SIZES)) {
 
 	await tap(page, "Options");
 	await same(page, size, "options");
-	await tap(page, "New graphics");
-	check(await shows(page, "New graphics for PS2 discs: Off"), `${size}: a panel of the page's own`, await words(page));
-	await tap(page, "New graphics for PS2 discs");
-	check(await shows(page, "New graphics for PS2 discs: On") || !await page.evaluate(() => !!navigator.gpu), `${size}: its switch turns`, await words(page));
+	const chip = "Graphics chip draws PS2 discs", has = await page.evaluate(() => !!navigator.gpu);
+	await tap(page, "Graphics");
+	check(await shows(page, `${chip}: ${has ? "Automatic" : "Off"}`), `${size}: a panel of the page's own`, await words(page));
+	await tap(page, chip);
+	check(await shows(page, `${chip}: On`) || !has, `${size}: its switch turns`, await words(page));
 	await same(page, size, "graphics");
-	if (await shows(page, "New graphics for PS2 discs: On", 100)) await tap(page, "New graphics for PS2 discs");
+	for (const now of ["On", "Off"]) if (has && (await shows(page, `${chip}: ${now}`, 100))) await tap(page, chip);
 	await tap(page, "Back");
 	check(await shows(page, "Your games"), `${size}: and closes`, await words(page));
 	await tap(page, "Options");
