@@ -81,6 +81,7 @@ SDL_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {
 	status := 0
 	if len(args) > 1 || !check_resume() {status = run(args)}
 	if status == 0 && android_disc != "" {
+		if !check_playing {core.playing_begin(android_disc)}
 		status = run({args[0], android_disc})
 	}
 	core.exit_hook = nil

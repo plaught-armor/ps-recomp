@@ -72,6 +72,11 @@ launcher :: proc(exe: string) -> int {
 		return 1
 	}
 	defer sdl.Quit()
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		if left := core.playing_left(context.temp_allocator); left != "" && launcher_reload(&l, left) {
+			launcher_toast(&l, "The phone closed this game. Its memory card is kept.")
+		}
+	}
 	w: Window
 	w.win = sdl.CreateWindow("ps-recomp", sdl.WINDOWPOS_CENTERED, sdl.WINDOWPOS_CENTERED, WINDOW_W, WINDOW_H, {.RESIZABLE})
 	if w.win == nil {

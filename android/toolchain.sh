@@ -24,8 +24,10 @@ D=$(mkdir -p "$1" && cd "$1" && pwd)
 API=29
 TAG=android-15.0.0_r9
 KEY=4340D13570EF945E83810964E8AD3F819AB10E78
-JAR=15-robolectric-14663667-2
-JAR_SHA1=e4b76351ee233c6c41b00fa3bc86d78bb3b9c0ed
+# Android 13's, whose resource table Ubuntu's aapt2 can read (15's is packed
+# another way). The app uses no newer class or attribute.
+JAR=13-robolectric-9030017
+JAR_SHA1=6f1de3639fb19379abaa68b9f29d10cd6653047f
 R8=8.7.18
 R8_SHA256=badba8e0fd96dc9f41f53a0686f20fc08f1172a9816461fec13b6635b7c883fa
 LLVM=/usr/lib/llvm-18
@@ -60,9 +62,9 @@ if [ ! -e "$DL/hdr/usr/include/KHR" ]; then
 fi
 [ -e "$DL/r8.jar" ] || curl -sSf -o "$DL/r8.jar" "https://storage.googleapis.com/r8-releases/raw/$R8/r8.jar"
 echo "$R8_SHA256  $DL/r8.jar" | sha256sum -c --quiet
-[ -e "$DL/android-all.jar" ] || curl -sSf -o "$DL/android-all.jar" \
+[ -e "$DL/android-all-$JAR.jar" ] || curl -sSf -o "$DL/android-all-$JAR.jar" \
 	"https://repo1.maven.org/maven2/org/robolectric/android-all/$JAR/android-all-$JAR.jar"
-echo "$JAR_SHA1  $DL/android-all.jar" | sha1sum -c --quiet
+echo "$JAR_SHA1  $DL/android-all-$JAR.jar" | sha1sum -c --quiet
 
 # The NDK's shape.
 T=$D/ndk/toolchains/llvm/prebuilt/linux-x86_64
@@ -150,7 +152,7 @@ $LLVM/bin/llvm-ar rcs "$RES/lib/linux/libclang_rt.builtins-aarch64-android.a" "$
 # The SDK's shape.
 BT=$D/sdk/build-tools/35.0.1
 mkdir -p "$BT" "$D/sdk/platforms/android-35"
-ln -sf "$DL/android-all.jar" "$D/sdk/platforms/android-35/android.jar"
+ln -sf "$DL/android-all-$JAR.jar" "$D/sdk/platforms/android-35/android.jar"
 printf '#!/bin/sh\nexec java -cp "%s" com.android.tools.r8.D8 "$@"\n' "$DL/r8.jar" >"$BT/d8"
 chmod +x "$BT/d8"
 for t in aapt2 zipalign apksigner; do ln -sf "$(command -v $t)" "$BT/$t"; done
