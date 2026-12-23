@@ -12,12 +12,12 @@
 // settings, two kinds of memory card and save states as play does, waits a
 // random time, then sends SIGKILL to the page's process, or every third
 // time to the whole browser. The reopened page's store must then hold: each
-// file whole, of one round; nothing older than what was written a second
-// before the kill; no state offered but a whole one that agrees with the
-// cards; and, once one was kept, a whole state always. Every other time the
-// run goes on from the state. It exits 1 at the first failure, leaving the
-// profile. SIGKILL does not cut the power: what the system holds unwritten
-// survives it, so this says nothing about a dead battery.
+// file whole, of one round; every write made before the kill; no state
+// offered but a whole one that agrees with the cards; and, once one was
+// kept, a whole state always. Every other time the run goes on from the
+// state. It exits 1 at the first failure, leaving the profile. SIGKILL does
+// not cut the power: what the system holds unwritten survives it, so this
+// says nothing about a dead battery.
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -34,7 +34,9 @@ if (pageDir === undefined) {
 	exit(2);
 }
 const KILLS = Number(killsArg);
-const DURABLE_MS = 1000;
+// A write older than this at the kill has to be there: every one, as the game
+// goes on only once the system has it (web/store.js Front).
+const DURABLE_MS = 0;
 
 let seed = Number(seedArg) >>> 0;
 const random = () => {
@@ -73,7 +75,7 @@ window.ready = true;
 // contents known.
 const CHECK_JS = `
 import { dataFiles, recover, stateOpen, statesList } from "./store.js";
-const BLOCK = 8192, STATE_SIZE = 48 << 20, PART = 64 << 10, HEAD = 4096;
+const BLOCK = 8448, STATE_SIZE = 48 << 20, PART = 64 << 10, HEAD = 4096;
 const word = (n, i) => {
 	let x = (Math.imul(n, 0x9e3779b1) + Math.imul(i, 0x85ebca6b)) >>> 0;
 	x = Math.imul(x ^ (x >>> 15), 0x2c1b3c6d) >>> 0;
@@ -107,14 +109,14 @@ try {
 	}
 	const card = files.get("discs/kill/cards/slot1.mcd");
 	if (card) out.card = card.length === 131072 ? roundOf(card) : "torn: " + card.length + " bytes";
-	const image = files.get("discs/kill/cards/mc0.ps2");
+	const image = files.get("discs/kill/cards/memcard0.ps2");
 	if (image) {
 		out.image = [];
 		if (image.length !== 1024 * BLOCK) out.image = "torn: " + image.length + " bytes";
-		// Zero blocks were never written.
+		// Erased blocks were never written.
 		else for (let b = 0; b < 1024; b++) {
 			const s = image.subarray(b * BLOCK, (b + 1) * BLOCK);
-			out.image.push(s.every((x) => x === 0) ? 0 : roundOf(s));
+			out.image.push(s.every((x) => x === 0xff) ? 0 : roundOf(s));
 		}
 	}
 	out.list = await statesList();
@@ -195,6 +197,8 @@ function browserProcesses() {
 
 let context = null;
 let page = null;
+// What a save of each kind took of the thread the game runs on, in us.
+const took = { card: [], image: [] };
 const seen = { wrote: [], states: [], kept: 0, loaded: [], log: [] };
 
 async function open() {
@@ -212,8 +216,12 @@ async function open() {
 		if (v.kept) seen.kept++;
 		if (v.error || v.unkept || v.continued?.ok === false) seen.log.push(text);
 		for (const line of (v.log ?? "").split("\n")) {
-			const [what, n, t] = line.split(" ");
-			if (what === "wrote") seen.wrote.push([Number(n), Number(t)]);
+			const [what, n, t, card, image] = line.split(" ");
+			if (what === "wrote") {
+				seen.wrote.push([Number(n), Number(t)]);
+				took.card.push(Number(card));
+				took.image.push(Number(image));
+			}
 			else if (what === "state") seen.states.push(Number(n));
 			else if (what === "loaded") seen.loaded.push(t === "true");
 			else if (line !== "") seen.log.push(line);
@@ -226,7 +234,7 @@ async function open() {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function fail(why, got) {
-	console.error(`FAIL: ${why}\n${JSON.stringify(got, (k, v) => (k === "image" ? undefined : v))}\n${seen.log.join("\n")}\nprofile: ${profile}`);
+	console.error(`FAIL: ${why}\n${JSON.stringify(got, (k, v) => (k === "image" && Array.isArray(v) ? undefined : v))}\n${seen.log.join("\n")}\nprofile: ${profile}`);
 	for (const [pid] of browserProcesses()) try { kill(pid, "SIGKILL"); } catch {}
 	exit(1);
 }
@@ -298,7 +306,7 @@ for (let k = 1; k <= KILLS; k++) {
 	if (got.tmp.length > 0) fail("a temporary file is stored", got);
 	if (settings < card || card < m || m < settings - 1) fail("the files are not of one moment", got);
 	const due = wrote.findLast(([, t]) => t <= at - DURABLE_MS)?.[0] ?? from;
-	if (m < due) fail(`round ${due} was written over ${DURABLE_MS} ms before the kill; the store has ${m}`, got);
+	if (m < due) fail(`round ${due} was written ${at - wrote.find(([n]) => n === due)[1]} ms before the kill; the store has ${m}`, got);
 	const lost = wrote.filter(([n]) => n > m);
 	if (lost.length > 0) {
 		total.lost++;
@@ -327,5 +335,10 @@ for (let k = 1; k <= KILLS; k++) {
 await context.close();
 server.close();
 rmSync(profile, { recursive: true, force: true });
-console.log(`ok: ${KILLS} kills (${total.pages} of the page's process, ${total.browsers} of the browser), ${total.rounds} rounds written, none lost that was ${DURABLE_MS} ms old, the oldest lost ${total.lostMs} ms; ${total.recovered} changes made again from the journal; ${total.kept} states kept, ${total.cutStates} cut short and passed over, ${total.resumed} continued`);
+console.log(`ok: ${KILLS} kills (${total.pages} of the page's process, ${total.browsers} of the browser), ${total.rounds} rounds written, none written before the kill lost; ${total.recovered} changes made again from the journal; ${total.kept} states kept, ${total.cutStates} cut short and passed over, ${total.resumed} continued`);
+for (const [what, us] of Object.entries(took)) {
+	us.sort((a, b) => a - b);
+	const at = (p) => (us[Math.floor((us.length - 1) * p)] / 1000).toFixed(2);
+	console.log(`a save to the ${what} took the game's thread ${at(0.5)} ms (median), ${at(0.99)} ms (99%), ${at(1)} ms (most) of ${us.length}`);
+}
 exit(0);

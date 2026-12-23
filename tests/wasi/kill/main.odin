@@ -4,12 +4,13 @@
 //
 //   settings.tsv               core.write_file_atomic, one line
 //   cards/slot1.mcd            core.write_file_atomic, 128 KiB (a PS1 card)
-//   cards/mc0.ps2              blocks of an 8 MiB image written in place,
-//                              then os.sync (ps2/iop/mcraw.odin)
+//   cards/memcard0.ps2         ps2/iop/mcraw.odin's raw PS2 card: erase
+//                              blocks written, then its vblank's flush
 //   a state                    core/state_host.odin's imports, STATE_SIZE
 //
-// Round n writes each with n (fill, image_blocks), prints "wrote <n> <ms>" once
-// the last sync returned, and rests; every REST_EVERY rounds it rests long
+// Round n writes each with n (fill, write_image), prints "wrote <n> <ms> <card
+// us> <image us>" once the last flush returned, with the time the two cards
+// took of the thread the game runs on, and rests; every REST_EVERY rounds it rests long
 // enough for a state to be kept.
 package kill
 
@@ -19,6 +20,7 @@ import "core:strconv"
 import "core:time"
 
 import "ps:core"
+import iop "ps:ps2/iop"
 
 foreign import ps_state "system:ps_state"
 
@@ -40,8 +42,6 @@ foreign ps_state {
 
 DIR :: "/data/discs/kill"
 CARD_SIZE :: 128 << 10
-BLOCK :: 8 << 10
-IMAGE_BLOCKS :: 1024
 ROUND_BLOCKS :: 6
 STATE_SIZE :: 48 << 20
 REST_EVERY :: 12
@@ -78,24 +78,19 @@ check :: proc(what: string, err: os.Error) {
 }
 
 write_image :: proc(n: u32) {
-	path :: DIR + "/cards/mc0.ps2"
-	block: [BLOCK]u8
-	if !os.exists(path) {
-		img := make([]u8, BLOCK * IMAGE_BLOCKS)
-		check("image", core.write_file_atomic(path, img))
-		delete(img)
-	}
-	f, err := os.open(path, {.Write})
-	check("image open", err)
+	block: [iop.MCRAW_BLOCK]u8
 	fill(block[:], n)
 	// Block 0, then the round's others: kill.mjs works out which.
 	for k in 0 ..< u32(ROUND_BLOCKS) {
-		b := 0 if k == 0 else 1 + word(n, k) % (IMAGE_BLOCKS - 1)
-		_, werr := os.write_at(f, block[:], i64(b) * BLOCK)
-		check("image write", werr)
+		b := 0 if k == 0 else 1 + word(n, k) % (iop.MCRAW_BLOCKS - 1)
+		for p in 0 ..< u32(iop.MCRAW_PPB) {
+			if !iop.mcraw_write(0, b * iop.MCRAW_PPB + p, block[p * iop.MCRAW_PAGE:][:iop.MCRAW_PAGE]) {
+				fmt.eprintln("kill: no raw card in port 0")
+				os.exit(1)
+			}
+		}
 	}
-	check("image sync", os.sync(f))
-	check("image close", os.close(f))
+	iop.mcraw_flush_all()
 }
 
 main :: proc() {
@@ -105,15 +100,21 @@ main :: proc() {
 		n = u32(v)
 	}
 	if err := core.make_dir_all(DIR + "/cards"); err != .Exist {check("cards", err)}
+	core.snap_init(16 << 20)
+	iop.mc_root = DIR + "/cards"
+	iop.mcraw_init()
 	card := make([]u8, CARD_SIZE)
 	state := make([]u8, STATE_SIZE)
 	for {
 		n += 1
 		fill(card, n)
 		check("settings", core.write_file_atomic("/data/settings.tsv", transmute([]u8)fmt.tprintf("round\t%d\t%d\n", n, word(n, 1))))
+		t := time.tick_now()
 		check("card", core.write_file_atomic(DIR + "/cards/slot1.mcd", card))
+		card_us := time.duration_microseconds(time.tick_lap_time(&t))
 		write_image(n)
-		fmt.printfln("wrote %d %d", n, time.to_unix_nanoseconds(time.now()) / 1e6)
+		image_us := time.duration_microseconds(time.tick_lap_time(&t))
+		fmt.printfln("wrote %d %d %d %d", n, time.to_unix_nanoseconds(time.now()) / 1e6, int(card_us), int(image_us))
 		free_all(context.temp_allocator)
 		rest := 120 if n % REST_EVERY != 0 else 3000
 		for _ in 0 ..< rest / 15 {

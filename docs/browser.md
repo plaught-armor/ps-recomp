@@ -26,8 +26,19 @@ the page is uploaded.
   this site, so a disc can be played again without picking it. **Forget**
   removes it.
 - The pages themselves are kept too, so a stored disc plays offline.
-- Settings and memory cards are written back **when the game stops**.
-  Closing the tab while a game runs loses what changed in that session.
+- Settings and memory cards are stored as the game writes them, not when it
+  stops: a save is there if the tab closes right after it. Where a browser
+  lacks what this needs (a file's sync access handle), the page says so and
+  stores them when the game stops, as before.
+- Where you were in the game is kept each minute and when you leave the
+  page or switch away from it. **Continue** goes on from there. Two are
+  kept, so one cut short leaves the one before. It is offered only while it
+  agrees with the memory card: after a newer save in the game, start the
+  game and load that save. A new version of the page cannot use the old
+  one's. When a game's state cannot be kept, the page says why.
+- A disc is copied only when it fits, with the progress shown; **Play
+  without storing it**, or too little space, reads the file you picked
+  directly, and you pick it again next time.
 - The first time you open the page, it reloads once. It needs a browser
   feature that only works on an "isolated" page, and sets that up itself.
 

@@ -693,6 +693,33 @@ run for its EE. tests/play checks it on built-in discs (`midlearn`,
 temporary file; with `PS_MIDLOAD_FAIL=1` the child exits 1, the run
 counts the failure and goes on.
 
+### What the page keeps
+
+A game's save has to be there when the page's process ends within a few
+frames of it. `tests/wasi/save.mjs` checks the whole way with a PS1 program
+that saves through the BIOS (tests/wasi/save; it needs mipsel-linux-gnu-gcc,
+genisoimage and playwright): it plays it in the real page, ends the process
+0 to 4 frames after the save, opens the page again and reads what the
+program loads, in a profile of its own each run. `tests/wasi/kill.mjs` ends
+a writer of settings, both kinds of card image and save states at random
+moments, and checks every byte of the store after each. Its head has the
+command that builds the writer. It prints what a save took of the thread
+the game runs on.
+
+```sh
+PLAYWRIGHT=<playwright's directory> node tests/wasi/save.mjs <page dir> out-save 10
+PLAYWRIGHT=<playwright's directory> node tests/wasi/kill.mjs <page dir> 120
+```
+
+`tests/wasi/state.mjs` checks the states Continue goes on from: a run that
+went on from one is the same machine, byte for byte on a PS1 disc, as one
+that never stopped. In the page, `play.html?keep=<seconds>` keeps one that
+often, and `?memory=<MiB>` starts at a smaller reservation of memory, as a
+phone that refuses the usual one gets.
+
+SIGKILL is not a power cut, and Chromium on Linux is not a phone: neither is
+tested.
+
 A headless PS2 game never presents, so its present count stays 0. To count
 presents, run it with `PS_HEADLESS=0 node tests/wasi/play.mjs ...`: slower,
 and the hashes are the same.
