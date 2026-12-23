@@ -1,0 +1,1425 @@
+// The GS on WebGPU: runs the command stream ps2/gs writes (STATE, CLUT,
+// DRAW, UPLOAD, COPY, READBACK, SCANOUT) with local memory in a storage
+// buffer, every word as the software GS leaves it (ps2/gs/draw.odin).
+//
+// How a frame runs, for a GPU that draws in tiles and starts slowly:
+// - Primitives gather in a batch, across state changes, while none reads or
+//   writes a word another of the batch writes other than at its own pixel
+//   (Batch, `hazards` below). A batch is one compute dispatch.
+// - The CPU bins a batch to 16x16 tiles, each a workgroup that loads its
+//   pixels, runs its primitives in order and stores the pixels once
+//   (gs-gpu-raster.wgsl).
+// - Uploads that miss the open batch's pages run ahead of it, so a texture
+//   streamed between draws does not end the batch.
+// - A batch's pipeline has every field its states agree on compiled in
+//   (SPEC); it is compiled in the background while the generic pipeline
+//   draws, with the same result.
+// - Everything goes to the GPU in one submit a frame, or before a readback.
+//
+// Core WebGPU at its default limits: 5 bindings, 4 storage buffers.
+
+export const OP = { PAD: 0, STATE: 1, CLUT: 2, DRAW: 3, UPLOAD: 4, READBACK: 5, SCANOUT: 6, FRAME: 7, COPY: 8 };
+export const VRAM_WORDS = 1 << 20;
+export const SCREEN_W = 640;
+export const SCREEN_H = 512;
+const PAGES = 512;
+const STATE_WORDS = 64;
+const TILE = 16;
+
+const SHADERS = ["core", "pixel", "raster", "serial", "mem", "probe", "show"];
+
+// The state's fields a pipeline may have compiled in: word (0: gA, 1: gB),
+// shift and width. gs-gpu-pixel.wgsl reads each as F_<name>().
+const SPEC = {
+	FPSM: [0, 0, 3], // 0 32-bit, 1 24, 2 16, 3 16S; + 4 for a Z format
+	ZPSM: [0, 3, 3], // 0 Z32, 1 Z24, 2 Z16, 3 Z16S, 4 none
+	ZTST: [0, 6, 2], // 0 no test, 1 GEQUAL, 2 GREATER
+	ZWR: [0, 8, 1],
+	ATE: [0, 9, 1],
+	ATST: [0, 10, 3],
+	AFAIL: [0, 13, 2],
+	DATE: [0, 15, 1],
+	DATM: [0, 16, 1],
+	ABE: [0, 17, 1],
+	PABE: [0, 18, 1],
+	FBA: [0, 19, 1],
+	CLAMP: [0, 20, 1],
+	FMSK: [0, 21, 1],
+	BA: [0, 22, 2],
+	BB: [0, 24, 2],
+	BC: [0, 26, 2],
+	BD: [0, 28, 2],
+	TME: [1, 0, 1],
+	TPSM: [1, 1, 4], // CT32 CT24 CT16 CT16S T8 T4 T8H T4HL T4HH, 9 others
+	TFX: [1, 5, 2],
+	TCC: [1, 7, 1],
+	CPSM: [1, 8, 1],
+	AEM: [1, 9, 1],
+	WMS: [1, 10, 2],
+	WMT: [1, 12, 2],
+	FST: [1, 14, 1],
+	FLAT: [1, 15, 1],
+	BILINEAR: [1, 16, 1],
+	MMIN: [1, 17, 3],
+	LCM: [1, 20, 1],
+	FGE: [1, 21, 1],
+	SCAN: [1, 22, 2],
+};
+const ZPSM_SHIFT = 3;
+const Z_NONE = 4;
+const TPSM_CLASS = { 0x00: 0, 0x01: 1, 0x02: 2, 0x0a: 3, 0x13: 4, 0x14: 5, 0x1b: 6, 0x24: 7, 0x2c: 8 };
+const FPSM_CLASS = { 0x00: 0, 0x01: 1, 0x02: 2, 0x0a: 3, 0x30: 4, 0x31: 5, 0x32: 6, 0x3a: 7 };
+const ZPSM_CLASS = { 0x30: 0, 0x31: 1, 0x32: 2, 0x3a: 3 };
+
+// STATE words (S[i]) and flags this file reads by name.
+const F_IIP = 1, F_TME = 2, F_FGE = 4, F_ABE = 8, F_FST = 16, F_ATE = 32, F_DATE = 64, F_DATM = 128;
+const F_PABE = 1 << 10, F_FBA = 1 << 11, F_COLCLAMP = 1 << 12, F_DST_READ = 1 << 13, F_Z_READ = 1 << 14, F_Z_WRITE = 1 << 15;
+const F_TCC = 1 << 16, F_BILINEAR = 1 << 17, F_FLAT = 1 << 18, F_AEM = 1 << 19, F_LCM = 1 << 20;
+
+const P_TRI = 1, P_SPRITE = 2, P_FLAT = 4, P_Z0 = 8;
+const TRI_WORDS = 40, SPRITE_WORDS = 20, POINT_WORDS = 12;
+
+// The bits of a 32-bit word a format holds: 1 the low 24, 2 the high 8.
+// A T8H texture in a 24-bit buffer's spare byte is no hazard.
+const LOW = 1, HIGH = 2;
+function channels(psm) {
+	if (psm === 0x1b || psm === 0x24 || psm === 0x2c) return HIGH;
+	if (psm === 0x01 || psm === 0x31) return LOW;
+	return LOW | HIGH;
+}
+
+// ---------------------------------------------------- blocks of a rectangle
+
+const bit = (v, i, j) => ((v >> i) & 1) << j;
+
+// A format's block size in pixels (log2), pages across per bw unit, and a
+// block's number in its page from its place there.
+function layout(psm) {
+	const z = (psm & 0x30) === 0x30 ? 24 : 0;
+	switch (psm) {
+		case 0x02: case 0x32:
+			return { bx: 4, by: 3, px: 6, py: 6, half: 0, num: (x, y) => (bit(y, 0, 0) | bit(x, 0, 1) | bit(y, 1, 2) | bit(x, 1, 3) | bit(y, 2, 4)) ^ z };
+		case 0x0a: case 0x3a:
+			return { bx: 4, by: 3, px: 6, py: 6, half: 0, num: (x, y) => (bit(y, 0, 0) | bit(x, 0, 1) | bit(y, 2, 2) | bit(y, 1, 3) | bit(x, 1, 4)) ^ z };
+		case 0x13:
+			return { bx: 4, by: 4, px: 7, py: 6, half: 1, num: (x, y) => bit(x, 0, 0) | bit(y, 0, 1) | bit(x, 1, 2) | bit(y, 1, 3) | bit(x, 2, 4) };
+		case 0x14:
+			return { bx: 5, by: 4, px: 7, py: 7, half: 1, num: (x, y) => bit(y, 0, 0) | bit(x, 0, 1) | bit(y, 1, 2) | bit(x, 1, 3) | bit(y, 2, 4) };
+	}
+	return { bx: 3, by: 3, px: 6, py: 5, half: 0, num: (x, y) => (bit(x, 0, 0) | bit(y, 0, 1) | bit(x, 1, 2) | bit(y, 1, 3) | bit(x, 2, 4)) ^ z };
+}
+const LAYOUTS = new Map([0x00, 0x01, 0x02, 0x0a, 0x13, 0x14, 0x1b, 0x24, 0x2c, 0x30, 0x31, 0x32, 0x3a].map((p) => [p, layout(p)]));
+
+// Sets the bits (a word a page) of the blocks holding pixels x0..x1, y0..y1
+// inclusive of a buffer. Blocks past local memory's end wrap.
+function rectBlocks(bits, psm, bp, bw, x0, y0, x1, y1) {
+	const l = LAYOUTS.get(psm);
+	if (!l) return;
+	const cx = (1 << (l.px - l.bx)) - 1, cy = (1 << (l.py - l.by)) - 1;
+	const w = bw >> l.half;
+	for (let y = y0 >> l.by; y <= y1 >> l.by; y++) {
+		const row = bp + (y >> (l.py - l.by)) * w * 32;
+		for (let x = x0 >> l.bx; x <= x1 >> l.bx; x++) {
+			const b = (row + (x >> (l.px - l.bx)) * 32 + l.num(x & cx, y & cy)) & 16383;
+			bits[b >> 5] |= 1 << (b & 31);
+		}
+	}
+}
+
+// The texels an axis's wrap can reach from lo..hi (before the wrap) at
+// level n, as [first, last]: gs-gpu-pixel.wgsl's wrap.
+function wrapSpan(mode, size, mn, mx, n, lo, hi) {
+	const s = Math.max(size >> n, 1);
+	switch (mode) {
+		case 0: return lo >= 0 && hi < s ? [lo, hi] : [0, s - 1];
+		case 1: return [Math.min(Math.max(lo, 0), s - 1), Math.min(Math.max(hi, 0), s - 1)];
+		case 2: {
+			const a = mn >> n, b = mx >> n;
+			return [Math.min(Math.max(lo, a), b), Math.min(Math.max(hi, a), b)];
+		}
+	}
+	return [mx, mx | mn];
+}
+
+// ------------------------------------------------------------------- state
+
+const f64 = new Float64Array(1);
+const f64w = new Uint32Array(f64.buffer);
+const fround = Math.fround;
+
+// A STATE slot: the producer's words with the packed fields in words 62 and
+// 63, and what the batching asks of it.
+class State {
+	constructor() {
+		this.s = new Uint32Array(STATE_WORDS);
+		this.i = new Int32Array(this.s.buffer);
+		this.epoch = -1; // the submission whose arena holds it, at `at`
+		this.at = 0;
+		this.batch = -1; // the batch its texture is registered in
+	}
+
+	set(words, at) {
+		const s = this.s;
+		s.set(words.subarray(at, at + STATE_WORDS));
+		this.epoch = -1;
+		this.batch = -1;
+		const f = s[0];
+		this.flags = f;
+		this.fbp = s[1];
+		this.fbw = s[2];
+		this.zbp = s[6];
+		const fc = FPSM_CLASS[s[3]];
+		const fb24 = fc === 1 || fc === 5;
+		const zte = (f & 256) !== 0;
+		const ztst = zte && s[15] >= 2 ? s[15] - 1 : 0;
+		const zwr = zte && (f & F_Z_WRITE) !== 0;
+		const zc = ztst !== 0 || zwr ? ZPSM_CLASS[s[7]] ?? Z_NONE : Z_NONE;
+		this.usesZ = ztst !== 0 || zwr;
+		this.zWrite = zwr && zc !== Z_NONE;
+		this.odd = fc === undefined || (this.usesZ && zc === Z_NONE) || (s[1] & 31) !== 0 || (s[6] & 31) !== 0;
+		const fmsk = fb24 ? s[5] & 0xffffff : (fc & 2) !== 0 ? s[5] & 0xffff : s[5];
+		const ate = (f & F_ATE) !== 0 && s[12] !== 1;
+		const sel = (v) => Math.min(v, 2);
+		let abe = (f & F_ABE) !== 0;
+		const [ba, bb, bc, bd] = [sel(s[16]), sel(s[17]), sel(s[18]), sel(s[19])];
+		if (ba === bb && bd === 0) abe = false; // Cs as it is
+		const v = {
+			FPSM: fc ?? 2,
+			ZPSM: zc,
+			ZTST: ztst,
+			ZWR: +zwr,
+			ATE: +ate,
+			ATST: ate ? s[12] : 0,
+			AFAIL: ate ? s[14] : 0,
+			DATE: +((f & F_DATE) !== 0),
+			DATM: +((f & F_DATE) !== 0 && (f & F_DATM) !== 0),
+			ABE: +abe,
+			PABE: +(abe && (f & F_PABE) !== 0),
+			FBA: +((f & F_FBA) !== 0 && !fb24),
+			CLAMP: +(!abe || (f & F_COLCLAMP) !== 0),
+			FMSK: +(fmsk !== 0),
+			BA: abe ? ba : 0,
+			BB: abe ? bb : 0,
+			BC: abe ? bc : 0,
+			BD: abe ? bd : 0,
+			FGE: +((f & F_FGE) !== 0),
+			SCAN: s[21] >= 2 ? s[21] : 0,
+		};
+		this.tme = (f & F_TME) !== 0;
+		this.needF = fb24 || v.FMSK !== 0 || (f & F_DST_READ) !== 0;
+		// The channels a frame write changes.
+		this.fchan = fb24 ? LOW : fc === 0 || fc === 4 ? (s[5] >>> 24 !== 0xff ? HIGH : 0) | ((s[5] & 0xffffff) !== 0xffffff ? LOW : 0) : LOW | HIGH;
+		this.zchan = !this.zWrite ? 0 : zc === 1 ? LOW : LOW | HIGH;
+		this.fine = this.tme && s[61] !== 0;
+		if (this.tme) {
+			const tc = TPSM_CLASS[s[24]] ?? 9;
+			const c16 = tc >= 4 && s[28] !== 0;
+			const flat = (f & F_FLAT) !== 0;
+			this.indexed = tc >= 4;
+			this.levels = flat || s[39] < 2 || s[39] > 5 ? 0 : s[38];
+			this.tchan = channels(s[24]);
+			this.texKey = undefined;
+			Object.assign(v, {
+				TME: 1,
+				TPSM: tc,
+				TFX: s[27],
+				TCC: +((f & F_TCC) !== 0),
+				CPSM: +c16,
+				AEM: +((f & F_AEM) !== 0 && (c16 || (tc >= 1 && tc <= 3))),
+				WMS: s[30],
+				WMT: s[31],
+				FST: +((f & F_FST) !== 0),
+				FLAT: +flat,
+				BILINEAR: +((f & F_BILINEAR) !== 0),
+				MMIN: flat ? 0 : s[39],
+				LCM: +(!flat && (f & F_LCM) !== 0),
+			});
+		}
+		const w = [0, 0];
+		for (const k in v) w[SPEC[k][0]] |= v[k] << SPEC[k][1];
+		s[62] = w[0];
+		s[63] = w[1];
+		this.a = w[0];
+		this.b = w[1];
+	}
+}
+
+// ---------------------------------------------------------------- pipelines
+
+// The WGSL prelude of a batch's fields: `diff` has the bits its states
+// disagree on. A field that differs is read from the state.
+function prelude(k) {
+	const out = [
+		`const SOFT = ${k.soft};`,
+		`const BIGTRI = ${k.big};`,
+		`const HAS_TRI = ${k.tri};`,
+		`const SNAP = ${k.snap};`,
+	];
+	for (const name in SPEC) {
+		const [w, sh, n] = SPEC[name];
+		const m = (1 << n) - 1;
+		const batchwide = name === "FPSM" || name === "ZPSM";
+		const src = batchwide ? "U.a" : w ? "gB" : "gA";
+		const v = [k.a, k.b][w], d = [k.da, k.db][w];
+		const e = k.generic || ((d >> sh) & m) !== 0 ? `(${src} >> ${sh}u) & ${m}u` : `${(v >> sh) & m}u`;
+		out.push(`fn F_${name}() -> u32 {return ${e};}`);
+	}
+	out.push(`fn F_FB32() -> u32 {return u32((F_FPSM() & 2u) == 0u);}`);
+	out.push(`fn F_FB24() -> u32 {return u32((F_FPSM() & 3u) == 1u);}`);
+	out.push(`fn NEEDF() -> bool {return ${k.generic ? "(U.b & 1u) != 0u" : k.needF};}`);
+	out.push(`fn NEEDZ() -> bool {return ${k.generic ? "(U.b & 2u) != 0u" : k.needZ};}`);
+	return out.join("\n") + "\n";
+}
+
+const GENERIC = { generic: true, big: true, tri: true };
+
+// ------------------------------------------------------------------- GsGpu
+
+const ARENA_WORDS = 1 << 22; // 16 MiB: a submission's records, at most
+const ARENA_SLACK = 1 << 17; // room a primitive and a flush can take
+const MAX_TARGETS = 8;
+const UNIFORM_STEP = 256;
+const UNIFORMS = 4096; // dispatches a submission, at most
+// Pixels a serial dispatch draws, at most, so none runs long.
+const SERIAL_PIXELS = 1 << 14;
+// A pipeline is compiled once its key has drawn this many batches.
+const WARM = 3;
+const MAX_PIPELINES = 256;
+const MAX_COMPILING = 2;
+
+export class GsGpu {
+	// opts: device (else one is requested), base (where the .wgsl files lie,
+	// a URL) or shaders ({name: text}), canvas (an OffscreenCanvas to show
+	// SCANOUTs on), specialize ("async", "sync" or "off"), soft (true:
+	// integer f32 arithmetic whatever the probe says), feedback ("exact", or
+	// "fast": a primitive over fastPixels that samples its own writes takes
+	// what they replaced), onError.
+	static async make(opts = {}) {
+		let device = opts.device;
+		let info = opts.info;
+		if (!device) {
+			const adapter = await globalThis.navigator?.gpu?.requestAdapter({ powerPreference: "high-performance" });
+			if (!adapter) throw new Error("WebGPU is not available");
+			info = adapter.info;
+			const timestamps = opts.timestamps && adapter.features.has("timestamp-query");
+			device = await adapter.requestDevice({ requiredFeatures: timestamps ? ["timestamp-query"] : [] });
+		}
+		const l = device.limits;
+		if (l.maxComputeInvocationsPerWorkgroup < 256 || l.maxComputeWorkgroupSizeX < 64 || l.maxStorageBuffersPerShaderStage < 4) {
+			throw new Error("WebGPU: this device's limits are below the GS's needs");
+		}
+		const shaders = opts.shaders ?? Object.fromEntries(await Promise.all(SHADERS.map(async (n) => {
+			const r = await fetch(new URL(`gs-gpu-${n}.wgsl`, opts.base ?? import.meta.url));
+			if (!r.ok) throw new Error(`gs-gpu-${n}.wgsl: HTTP ${r.status}`);
+			return [n, await r.text()];
+		})));
+		const g = new GsGpu(device, shaders, opts);
+		g.info = info;
+		await g.init();
+		return g;
+	}
+
+	constructor(device, shaders, opts) {
+		this.device = device;
+		this.shaders = shaders;
+		this.opts = opts;
+		this.lost = false;
+		this.error = null;
+		const die = (e) => {
+			this.error ??= e;
+			opts.onError?.(e);
+		};
+		device.lost.then((i) => {
+			this.lost = true;
+			if (i.reason !== "destroyed") die(new Error(`WebGPU device lost: ${i.message}`));
+		});
+		device.addEventListener("uncapturederror", (e) => die(new Error(`WebGPU: ${e.error.message}`)));
+
+		// The arena: every record of a submission, written whole at submit.
+		this.words = new Uint32Array(ARENA_WORDS);
+		this.ints = new Int32Array(this.words.buffer);
+		this.floats = new Float32Array(this.words.buffer);
+		this.at = 0;
+		this.epoch = 0;
+		this.uniforms = new Uint32Array((UNIFORMS * UNIFORM_STEP) / 4);
+		this.nUniform = 0;
+		this.cmds = [];
+
+		this.states = Array.from({ length: 64 }, () => new State());
+		this.cluts = Array.from({ length: 16 }, () => ({ w: new Uint32Array(512), epoch: -1, at: 0 }));
+		this.v = new Int32Array(30); // a primitive's vertices, as the stream's words
+		this.vf = new Float32Array(this.v.buffer);
+		this.vu = new Uint32Array(this.v.buffer);
+
+		// The open batch.
+		this.batchNo = 0;
+		this.pageId = new Int32Array(PAGES); // who draws in a page (pageIds)
+		this.pageW = new Uint8Array(PAGES); // channels written
+		this.readBits = new Uint32Array(PAGES); // blocks sampled, a word a page
+		this.readChan = new Uint8Array(PAGES);
+		this.fineBits = new Uint32Array(PAGES);
+		this.targets = [];
+		this.nPrims = 0;
+		this.pairs = new Uint32Array(1 << 16); // tile, primitive
+		this.nPairs = 0;
+		this.tileCount = new Int32Array(MAX_TARGETS << 14);
+		this.tilesUsed = new Uint32Array(MAX_TARGETS << 14);
+		this.uploads = []; // the arena offsets of blocks to store ahead of it
+		this.uploadGroups = [];
+		this.uploadBits = new Uint32Array(PAGES);
+		this.serialList = [];
+		this.serialPixels = 0;
+		this.batchReset();
+
+		this.texSets = new Map();
+		this.pipes = new Map();
+		this.compiling = 0;
+		this.screenAt = 0; // which half of `screen` holds the last picture
+		this.shown = null;
+		this.unknownOps = new Set();
+		this.stats = { batches: 0, prims: 0, pairs: 0, dispatches: 0, serial: 0, snaps: 0, uploads: 0, submits: 0, special: 0, own: 0 };
+	}
+
+	async init() {
+		const d = this.device;
+		const S = GPUBufferUsage.STORAGE, D = GPUBufferUsage.COPY_DST, C = GPUBufferUsage.COPY_SRC;
+		this.vram = d.createBuffer({ size: VRAM_WORDS * 4, usage: S | D | C });
+		this.snap = d.createBuffer({ size: VRAM_WORDS * 4, usage: S | D });
+		this.arena = d.createBuffer({ size: ARENA_WORDS * 4, usage: S | D });
+		this.uniform = d.createBuffer({ size: this.uniforms.byteLength, usage: GPUBufferUsage.UNIFORM | D });
+		this.screen = d.createBuffer({ size: SCREEN_W * SCREEN_H * 4 * 2, usage: S | D | C });
+		const entry = (binding, type, extra) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type, ...extra } });
+		this.layout = d.createBindGroupLayout({
+			entries: [
+				entry(0, "storage"), entry(1, "read-only-storage"), entry(2, "uniform", { hasDynamicOffset: true, minBindingSize: 96 }),
+				entry(3, "storage"), entry(4, "read-only-storage"),
+			],
+		});
+		this.pipeLayout = d.createPipelineLayout({ bindGroupLayouts: [this.layout] });
+		this.group = d.createBindGroup({
+			layout: this.layout,
+			entries: [
+				{ binding: 0, resource: { buffer: this.vram } },
+				{ binding: 1, resource: { buffer: this.arena } },
+				{ binding: 2, resource: { buffer: this.uniform, size: 96 } },
+				{ binding: 3, resource: { buffer: this.screen } },
+				{ binding: 4, resource: { buffer: this.snap } },
+			],
+		});
+		this.soft = false;
+		await this.probe();
+		if (this.opts.soft) this.soft = true;
+		const mem = this.module(`const SOFT = false;\n${this.shaders.core}${this.shaders.mem}`);
+		const [upload, copy, scanout, raster, snap, serial] = await Promise.all([
+			this.pipeline(mem, "upload"), this.pipeline(mem, "copy"), this.pipeline(mem, "scanout"),
+			this.compile({ ...GENERIC, soft: this.soft, snap: false }, "raster"),
+			this.compile({ ...GENERIC, soft: this.soft, snap: true }, "raster"),
+			this.compile({ ...GENERIC, soft: this.soft, snap: false }, "serial"),
+		]);
+		this.fixed = { upload, copy, scanout, raster, snap, serial };
+		if (this.opts.canvas) await this.attach(this.opts.canvas);
+	}
+
+	module(code) {
+		return this.device.createShaderModule({ code });
+	}
+
+	pipeline(module, entryPoint) {
+		return this.device.createComputePipelineAsync({ layout: this.pipeLayout, compute: { module, entryPoint } });
+	}
+
+	compile(key, entry) {
+		const s = this.shaders;
+		return this.pipeline(this.module(prelude(key) + s.core + s.pixel + s[entry]), entry);
+	}
+
+	// Checks the device's f32 products, sums and the corrected quotient
+	// against JavaScript's, which round as the software GS's do. Any
+	// difference turns the integer versions on; those failing too is an
+	// error, as nothing then draws what the software GS does.
+	async probe() {
+		const n = 4096;
+		const w = this.words, f = this.floats;
+		let seed = 0x12345678;
+		const rnd = () => {
+			seed ^= seed << 13;
+			seed ^= seed >>> 17;
+			seed ^= seed << 5;
+			return seed >>> 0;
+		};
+		for (let i = 0; i < n * 3; i++) {
+			// Magnitudes from 2^-16 to 2^15, a quarter of them few-bit numbers.
+			w[i] = (rnd() & 0x807fffff) | ((111 + (rnd() % 32)) << 23);
+			if (rnd() % 4 === 0) w[i] &= 0xfff80000;
+		}
+		const want = new Float32Array(n * 8);
+		for (let i = 0; i < n; i++) {
+			const a = f[i * 3], b = f[i * 3 + 1], c = f[i * 3 + 2];
+			const p = fround(a * b);
+			want.set([p, a + c, a / b, p + c, p, a + c, Math.floor(fround(a - b)), p + c], i * 8);
+		}
+		const pipe = await this.pipeline(this.module(`const SOFT = false;\n${this.shaders.core}${this.shaders.probe}`), "probe");
+		this.at = n * 3;
+		this.dispatch(pipe, n / 64, 0, n);
+		const got = await this.read(this.screen, 0, n * 32, () => this.submit());
+		const g = new Uint32Array(got), x = new Uint32Array(want.buffer);
+		const bad = new Array(8).fill(0);
+		for (let i = 0; i < g.length; i++) bad[i & 7] += +(g[i] !== x[i]);
+		this.probed = { pairs: n, mul: bad[0], add: bad[1], div: bad[2], muladd: bad[3], softMul: bad[4], softAdd: bad[5], floor: bad[6], softMulAdd: bad[7] };
+		this.soft = bad[0] + bad[1] + bad[3] !== 0;
+		if (bad[2] + bad[6] + (this.soft ? bad[4] + bad[5] + bad[7] : 0) !== 0) {
+			throw new Error(`WebGPU: this device's arithmetic is not the GS's: ${JSON.stringify(this.probed)}`);
+		}
+	}
+
+	// ------------------------------------------------------------- recording
+
+	// Records a dispatch of n workgroups: U.first, U.count, U.a, U.b, and v.
+	dispatch(pipe, n, first, count, a = 0, b = 0, y0 = 0, y1 = 0, v = null, ny = 1) {
+		const o = (this.nUniform * UNIFORM_STEP) / 4;
+		const u = this.uniforms;
+		u[o] = first;
+		u[o + 1] = count;
+		u[o + 2] = 0;
+		u[o + 3] = y0;
+		u[o + 4] = y1;
+		u[o + 5] = a;
+		u[o + 6] = b;
+		if (v) u.set(v, o + 8);
+		this.cmds.push(pipe, n, ny, this.nUniform * UNIFORM_STEP);
+		this.nUniform++;
+		this.stats.dispatches++;
+	}
+
+	// Sends everything recorded to the GPU. extra(encoder): commands to
+	// follow it.
+	submit(extra) {
+		this.flush();
+		const d = this.device;
+		if (this.cmds.length === 0 && !extra) return;
+		const q = d.queue;
+		if (this.at > 0) q.writeBuffer(this.arena, 0, this.words, 0, this.at);
+		if (this.nUniform > 0) q.writeBuffer(this.uniform, 0, this.uniforms, 0, (this.nUniform * UNIFORM_STEP) / 4);
+		const enc = d.createCommandEncoder();
+		let pass = null;
+		let last = null;
+		const c = this.cmds;
+		for (let i = 0; i < c.length; i += 4) {
+			if (c[i] === null) { // pages to the snapshot
+				pass?.end();
+				pass = last = null;
+				for (const [from, n] of c[i + 1]) enc.copyBufferToBuffer(this.vram, from * 8192, this.snap, from * 8192, n * 8192);
+				continue;
+			}
+			if (!pass) {
+				pass = enc.beginComputePass(this.passTimes?.());
+			}
+			if (c[i] !== last) pass.setPipeline((last = c[i]));
+			pass.setBindGroup(0, this.group, [c[i + 3]]);
+			pass.dispatchWorkgroups(c[i + 1], c[i + 2]);
+		}
+		pass?.end();
+		extra?.(enc);
+		q.submit([enc.finish()]);
+		this.stats.submits++;
+		this.cmds.length = 0;
+		this.nUniform = 0;
+		this.at = 0;
+		this.epoch++;
+	}
+
+	// The room one more primitive or record needs, plus the lists of a flush.
+	room(words) {
+		if (this.at + this.nPairs * 5 + this.uploads.length + words + ARENA_SLACK > ARENA_WORDS || this.nUniform > UNIFORMS - 256) this.submit();
+	}
+
+	batchReset() {
+		this.batchNo++;
+		this.pageId.fill(0);
+		this.pageW.fill(0);
+		this.readBits.fill(0);
+		this.readChan.fill(0);
+		this.targets.length = 0;
+		this.nPrims = 0;
+		this.nPairs = 0;
+		this.a = this.b = this.da = this.db = 0;
+		this.fclass = this.zclass = -1;
+		this.needF = this.needZ = this.big = this.tri = false;
+		this.useSnap = false;
+	}
+
+	// Ends the open batch: its uploads, then its primitives, each tile's in
+	// their order.
+	flush() {
+		if (this.uploads.length > 0) {
+			this.uploadGroups.push(this.uploads.length);
+			let from = 0;
+			for (const to of this.uploadGroups) {
+				const first = this.at;
+				for (let i = from; i < to; i++) this.words[this.at++] = this.uploads[i];
+				if (to > from) this.dispatch(this.fixed.upload, to - from, first, to - from);
+				from = to;
+			}
+			this.uploads.length = this.uploadGroups.length = 0;
+			this.uploadBits.fill(0);
+		}
+		this.flushSerial();
+		if (this.nPrims === 0) return;
+		const { words: w, tileCount: count, tilesUsed: used, pairs } = this;
+		const np = this.nPairs;
+		let n = 0;
+		for (let i = 0; i < np; i += 2) {
+			const t = pairs[i];
+			if (count[t]++ === 0) used[n++] = t;
+		}
+		const first = this.at;
+		let list = first + n * 4;
+		for (let i = 0; i < n; i++) {
+			const t = used[i];
+			const r = first + i * 4;
+			const g = this.targets[t >> 14];
+			w[r] = (t & 127) | (((t >> 7) & 127) << 16);
+			w[r + 1] = list;
+			w[r + 2] = count[t];
+			w[r + 3] = (g.fbp >> 5) | ((Math.max(g.zbp, 0) >> 5) << 9) | (g.fbw << 18);
+			const c = count[t];
+			count[t] = list; // where its next primitive goes
+			list += c;
+		}
+		for (let i = 0; i < np; i += 2) w[count[pairs[i]]++] = pairs[i + 1];
+		for (let i = 0; i < n; i++) count[used[i]] = 0;
+		this.at = list;
+		const zc = this.zclass < 0 ? Z_NONE : this.zclass;
+		const a = (this.a & ~(7 << ZPSM_SHIFT)) | (zc << ZPSM_SHIFT);
+		const key = {
+			generic: false, a, b: this.b, da: this.da & ~0x3f, db: this.db,
+			big: this.big, tri: this.tri, snap: this.useSnap, soft: this.soft, needF: this.needF, needZ: this.needZ,
+		};
+		this.dispatch(this.pick(key), n, first, n, a, +this.needF | (+this.needZ << 1));
+		this.stats.batches++;
+		this.stats.prims += this.nPrims;
+		this.stats.pairs += np / 2;
+		this.batchReset();
+	}
+
+	// The batch's pipeline: its own when compiled, else the generic one.
+	pick(k) {
+		const fallback = k.snap ? this.fixed.snap : this.fixed.raster;
+		const mode = this.opts.specialize ?? "async";
+		if (mode === "off") return fallback;
+		const s = [k.a & ~k.da, k.b & ~k.db, k.da, k.db, +k.big | (+k.tri << 1) | (+k.snap << 2) | (+k.needF << 3) | (+k.needZ << 4)].join();
+		let e = this.pipes.get(s);
+		if (!e) {
+			if (this.pipes.size >= MAX_PIPELINES * 4) this.pipes.clear();
+			this.pipes.set(s, (e = { uses: 0, pipe: null, state: 0 }));
+		}
+		e.uses++;
+		if (e.pipe) {
+			this.stats.special++;
+			return e.pipe;
+		}
+		if (mode === "sync") {
+			const m = this.shaders;
+			e.pipe = this.device.createComputePipeline({
+				layout: this.pipeLayout,
+				compute: { module: this.module(prelude(k) + m.core + m.pixel + m.raster), entryPoint: "raster" },
+			});
+			this.stats.special++;
+			return e.pipe;
+		}
+		if (e.state === 0 && e.uses >= WARM && this.compiling < MAX_COMPILING) {
+			e.state = 1;
+			this.compiling++;
+			this.compile(k, "raster").then((p) => (e.pipe = p), () => (e.state = 2)).finally(() => this.compiling--);
+		}
+		return fallback;
+	}
+
+	flushSerial() {
+		const l = this.serialList;
+		if (l.length === 0) return;
+		this.serialList = [];
+		this.serialPixels = 0;
+		let first = this.at;
+		for (const s of l) this.words[this.at++] = s.p;
+		if (l.length > 1) {
+			this.dispatch(this.fixed.serial, 1, first, l.length, l[0].a, 0, 0, 2047);
+			return;
+		}
+		const { p, a, x0, x1, y0, y1 } = l[0];
+		const rows = Math.max(1, Math.floor(SERIAL_PIXELS / (x1 - x0 + 1)));
+		for (let y = y0; y <= y1; y += rows) {
+			if (this.nUniform > UNIFORMS - 16) { // too long for one submission: go on in the next
+				const w = this.words;
+				const keep = w.slice(p, p + TRI_WORDS), st = w.slice(keep[1], keep[1] + STATE_WORDS), clut = w.slice(keep[4], keep[4] + 512);
+				this.submit();
+				w.set(st, 0);
+				w.set(clut, STATE_WORDS);
+				keep[1] = 0;
+				keep[4] = STATE_WORDS;
+				w.set(keep, STATE_WORDS + 512);
+				first = STATE_WORDS + 512 + TRI_WORDS;
+				w[first] = STATE_WORDS + 512;
+				this.at = first + 1;
+			}
+			this.dispatch(this.fixed.serial, 1, first, 1, a, 0, y, Math.min(y + rows - 1, y1));
+		}
+	}
+
+	stateAt(st) {
+		if (st.epoch !== this.epoch) {
+			st.epoch = this.epoch;
+			st.at = this.at;
+			this.words.set(st.s, this.at);
+			this.at += STATE_WORDS;
+		}
+		return st.at;
+	}
+
+	clutAt(c) {
+		if (c.epoch !== this.epoch) {
+			c.epoch = this.epoch;
+			c.at = this.at;
+			this.words.set(c.w, this.at);
+			this.at += 512;
+		}
+		return c.at;
+	}
+
+	// ------------------------------------------------------------ the stream
+
+	// Runs records w[from, to). Stops after a record of a kind in `stop`
+	// (a Set of ops) and returns where it stopped.
+	exec(w, from = 0, to = w.length, stop = null) {
+		let at = from;
+		while (at < to) {
+			const h = w[at];
+			const op = h & 255, n = h >>> 8;
+			if (n === 0 || at + n > to) throw new Error(`gs stream: record of ${n} words at ${at}`);
+			switch (op) {
+				case OP.PAD: break;
+				case OP.STATE: this.states[w[at + 1] & 63].set(w, at + 2); break;
+				case OP.CLUT: {
+					const c = this.cluts[w[at + 1] & 15];
+					c.w.set(w.subarray(at + 2, at + 514));
+					c.epoch = -1;
+					break;
+				}
+				case OP.DRAW: this.draw(w, at); break;
+				case OP.UPLOAD: this.upload(w, at); break;
+				case OP.COPY: this.copy(w, at); break;
+				case OP.SCANOUT: this.scanout(w, at); break;
+				case OP.READBACK: case OP.FRAME: break; // the caller's, through `stop`
+				default:
+					if (!this.unknownOps.has(op)) {
+						this.unknownOps.add(op);
+						console.warn(`gs stream: unknown op ${op}`);
+					}
+			}
+			at += n;
+			if (stop?.has(op)) break;
+		}
+		return at;
+	}
+
+	upload(w, at) {
+		const n = w[at + 1];
+		this.room(n * 130);
+		let r = at + 2;
+		for (let i = 0; i < n; i++, r += 129) {
+			const b = w[r] & 16383;
+			const p = b >> 5, m = 1 << (b & 31);
+			// It runs ahead of the open batch, unless that draws in the block's
+			// page or samples the block.
+			if (this.pageId[p] !== 0 || (this.readBits[p] & m) !== 0 || this.serialList.length > 0) this.flush();
+			if ((this.uploadBits[p] & m) !== 0) {
+				this.uploadGroups.push(this.uploads.length);
+				this.uploadBits.fill(0);
+			}
+			this.uploadBits[p] |= m;
+			this.uploads.push(this.at);
+			this.words.set(w.subarray(r, r + 129), this.at);
+			this.at += 129;
+		}
+		this.stats.uploads += n;
+	}
+
+	copy(w, at) {
+		this.flush();
+		this.room(0);
+		const [sbp, sbw, spsm, dbp, dbw, dpsm, sx, sy, dx, dy, cw, ch] = w.subarray(at + 1, at + 13);
+		const l = LAYOUTS.get(dpsm);
+		if (!l || cw === 0 || ch === 0) return;
+		const bw = 1 << l.bx, bh = 1 << l.by;
+		const nx = Math.min(Math.ceil(((dx % bw) + cw) / bw), 2048 / bw);
+		const ny = Math.min(Math.ceil(((dy % bh) + ch) / bh), 2048 / bh);
+		this.dispatch(this.fixed.copy, nx, 0, 0, 0, 0, 0, 0,
+			[sbp, sbw, spsm, sx | (sy << 16), dbp, dbw, dpsm, dx | (dy << 16), cw, ch, bw, bh], ny);
+	}
+
+	scanout(w, at) {
+		this.flush();
+		this.room(0);
+		const flags = w[at + 1];
+		if ((flags & 1) === 0) {
+			this.shown = null;
+			return;
+		}
+		const wd = Math.min(w[at + 7], SCREEN_W), h = Math.min(w[at + 8], SCREEN_H);
+		this.screenAt ^= 1;
+		const same = this.shown && this.shown.w === wd && this.shown.h === h;
+		this.shown = { w: wd, h, blend: (flags & 2) !== 0 && same, frame: w[at + 9] };
+		if (wd === 0 || h === 0) return;
+		this.dispatch(this.fixed.scanout, Math.ceil(wd / 8), 0, 0, this.screenAt * SCREEN_W * SCREEN_H, 0, 0, 0,
+			[w[at + 2], w[at + 3], w[at + 4], 0, w[at + 5], w[at + 6], wd, h], Math.ceil(h / 8));
+	}
+
+	// ------------------------------------------------------------ primitives
+
+	draw(w, at) {
+		const kind = w[at + 1];
+		const st = this.states[w[at + 2] & 63];
+		const clut = st.tme && st.indexed ? this.cluts[w[at + 3] & 15] : null;
+		const n = w[at + 4];
+		const per = kind === 0 ? 1 : kind === 3 ? 3 : 2;
+		const v = this.v;
+		let r = at + 5;
+		for (let i = 0; i + per <= n; i += per) {
+			for (let k = 0; k < per * 10; k++) v[k] = w[r + k];
+			r += per * 10;
+			if (kind === 1) {
+				this.line(st, clut);
+				continue;
+			}
+			this.room(0);
+			const s = this.stateAt(st);
+			const c = clut ? this.clutAt(clut) : 0;
+			if (kind === 3) this.triangle(st, s, c);
+			else if (kind === 6) this.sprite(st, s, c);
+			else this.point(st, s, c, v[0] >> 4, v[1] >> 4);
+		}
+	}
+
+	triangle(st, s, c) {
+		const { v, vu, vf: f, words: w, ints: iw, at: p } = this;
+		const ax = v[0], ay = v[1];
+		let b = 10, d = 20;
+		let area = (v[10] - ax) * (v[21] - ay) - (v[11] - ay) * (v[20] - ax);
+		if (area === 0) return;
+		if (area < 0) {
+			b = 20;
+			d = 10;
+			area = -area;
+		}
+		const bx = v[b], by = v[b + 1], dx = v[d], dy = v[d + 1];
+		const S = st.s;
+		const x0 = Math.max((Math.min(ax, bx, dx) + 15) >> 4, S[8]), x1 = Math.min(Math.max(ax, bx, dx) >> 4, S[9]);
+		const y0 = Math.max((Math.min(ay, by, dy) + 15) >> 4, S[10]), y1 = Math.min(Math.max(ay, by, dy) >> 4, S[11]);
+		if (x0 > x1 || y0 > y1) return;
+		w[p + 1] = s;
+		w[p + 2] = x0 | (y0 << 16);
+		w[p + 3] = x1 | (y1 << 16);
+		w[p + 4] = c;
+		const big = area >= 4294967296;
+		// The edge from (px, py) to (qx, qy): 16 (ex y - ey x) + k at pixel
+		// (x, y), inside from 0, or from 1 unless it is a top or left edge.
+		this.edge(0, p, bx, by, dx, dy);
+		this.edge(1, p, dx, dy, ax, ay);
+		this.edge(2, p, ax, ay, bx, by);
+		f64[0] = 1 / (area / 256);
+		w[p + 17] = (f64w[1] & 0xfffff) | 0x100000;
+		w[p + 18] = f64w[0];
+		iw[p + 19] = ((f64w[1] >>> 20) & 0x7ff) - 1075 - 8;
+		const za = vu[2], zb = vu[b + 2], zd = vu[d + 2];
+		const z0 = !st.usesZ || (za | zb | zd) === 0;
+		w[p + 20] = za;
+		w[p + 21] = zb;
+		w[p + 22] = zd;
+		const ca = v[3], cb = v[b + 3], cd = v[d + 3];
+		const flat = (st.flags & F_IIP) === 0 || (ca === cb && cb === cd);
+		w[p + 23] = flat ? v[23] : ca;
+		w[p + 24] = cb;
+		w[p + 25] = cd;
+		if (st.tme) {
+			const o = (st.flags & F_FST) !== 0 ? 7 : 4;
+			w[p + 26] = v[o];
+			w[p + 27] = v[o + 1];
+			w[p + 28] = v[b + o];
+			w[p + 29] = v[b + o + 1];
+			w[p + 30] = v[d + o];
+			w[p + 31] = v[d + o + 1];
+			w[p + 32] = v[6];
+			w[p + 33] = v[b + 6];
+			w[p + 34] = v[d + 6];
+		} else if ((st.flags & F_FGE) !== 0) {
+			w.fill(0, p + 26, p + 35); // only the fog beside them is used
+		}
+		w[p + 35] = f[9] | (f[b + 9] << 8) | (f[d + 9] << 16);
+		w[p] = P_TRI | (flat ? P_FLAT : 0) | (z0 ? P_Z0 : 0);
+		this.at = p + TRI_WORDS;
+		if (this.add(st, p, x0, y0, x1, y1, 3)) this.big ||= big;
+	}
+
+	edge(i, p, px, py, qx, qy) {
+		const w = this.ints;
+		const ex = qx - px, ey = qy - py;
+		const k = ey * px - ex * py;
+		const own = ey < 0 || (ey === 0 && ex > 0) ? 0 : 1;
+		w[p + 5 + i] = Math.ceil((own - k) / 16);
+		w[p + 8 + 2 * i] = ex;
+		w[p + 9 + 2 * i] = ey;
+		this.words[p + 14 + i] = k >>> 0;
+		w[p + 36 + i] = Math.floor(k / 4294967296);
+	}
+
+	sprite(st, s, c) {
+		const { v, vf, words: w, floats: f, at: p } = this;
+		const S = st.s;
+		const lx = Math.min(v[0], v[10]), hx = Math.max(v[0], v[10]);
+		const ly = Math.min(v[1], v[11]), hy = Math.max(v[1], v[11]);
+		if (hx <= lx || hy <= ly) return;
+		const x0 = Math.max((lx + 15) >> 4, S[8]), x1 = Math.min(((hx + 15) >> 4) - 1, S[9]);
+		const y0 = Math.max((ly + 15) >> 4, S[10]), y1 = Math.min(((hy + 15) >> 4) - 1, S[11]);
+		if (x0 > x1 || y0 > y1) return;
+		w[p] = P_SPRITE;
+		w[p + 1] = s;
+		w[p + 2] = x0 | (y0 << 16);
+		w[p + 3] = x1 | (y1 << 16);
+		w[p + 4] = c;
+		w[p + 5] = v[12];
+		w[p + 6] = v[13];
+		w[p + 7] = vf[19];
+		f[p + 8] = lx / 16;
+		f[p + 9] = (hx - lx) / 16;
+		f[p + 10] = ly / 16;
+		f[p + 11] = (hy - ly) / 16;
+		const o = (st.flags & F_FST) !== 0 ? 7 : 4;
+		let ua = vf[o], ub = vf[o + 10], va = vf[o + 1], vb = vf[o + 11];
+		if (v[0] > v[10]) [ua, ub] = [ub, ua];
+		if (v[1] > v[11]) [va, vb] = [vb, va];
+		f[p + 12] = ua;
+		f[p + 13] = ub - ua;
+		f[p + 14] = va;
+		f[p + 15] = vb - va;
+		w[p + 16] = v[16];
+		this.at = p + SPRITE_WORDS;
+		this.add(st, p, x0, y0, x1, y1, 2);
+	}
+
+	// v holds the point's attributes; its colour is integral.
+	point(st, s, c, x, y) {
+		const S = st.s;
+		if (x < S[8] || x > S[9] || y < S[10] || y > S[11] || x < 0 || y < 0) return;
+		const { v, vf, words: w, at: p } = this;
+		const o = (st.flags & F_FST) !== 0 ? 7 : 4;
+		w[p] = 0;
+		w[p + 1] = s;
+		w[p + 2] = w[p + 3] = x | (y << 16);
+		w[p + 4] = c;
+		w[p + 5] = v[2];
+		w[p + 6] = v[3];
+		w[p + 7] = vf[9];
+		w[p + 8] = v[o];
+		w[p + 9] = v[o + 1];
+		w[p + 10] = v[6];
+		this.at = p + POINT_WORDS;
+		this.add(st, p, x, y, x, y, 1);
+	}
+
+	// A line is its pixels, each a point: draw_line's arithmetic.
+	line(st, clut) {
+		const { v, vf, vu } = this;
+		const a = vf.slice(0, 10), b = vf.slice(10, 20);
+		const ax = v[0] / 16, ay = v[1] / 16;
+		const dx = v[10] / 16 - ax, dy = v[11] / 16 - ay;
+		const za = vu[2], dz = vu[12] - za;
+		const ca = [0, 8, 16, 24].map((i) => (v[3] >>> i) & 255), cb = [0, 8, 16, 24].map((i) => (v[13] >>> i) & 255);
+		const flat = (st.flags & F_IIP) === 0;
+		const cflat = v[13];
+		const n = Math.trunc(Math.max(Math.abs(dx), Math.abs(dy)));
+		const lerp = (p, q, f) => fround(p + fround(fround(q - p) * f));
+		for (let i = 0; i < n; i++) {
+			const f = fround(i / n);
+			const x = Math.floor(lerp(ax, ax + dx, f)), y = Math.floor(lerp(ay, ay + dy, f));
+			vu[2] = Math.min(za + dz * f, 4294967295);
+			let c = cflat;
+			if (!flat) {
+				c = 0;
+				for (let k = 0; k < 4; k++) c |= Math.trunc(fround(lerp(ca[k], cb[k], f) + 0.00390625)) << (8 * k);
+			}
+			v[3] = c;
+			for (let k = 4; k < 10; k++) vf[k] = lerp(a[k], b[k], f);
+			vf[9] = Math.trunc(vf[9]);
+			this.room(0);
+			this.point(st, this.stateAt(st), clut ? this.clutAt(clut) : 0, x, y);
+		}
+	}
+
+	// --------------------------------------------------------------- hazards
+
+	// Puts the primitive at p, whose pixels lie in x0..x1, y0..y1, in the
+	// open batch, or in one of its own after it. False when it was drawn
+	// serially.
+	add(st, p, x0, y0, x1, y1, kind) {
+		if (!st.odd && this.fits(st, x0, y0, x1, y1, kind)) {
+			this.flushSerial();
+			this.enter(st, p, x0, y0, x1, y1, kind);
+			return true;
+		}
+		if (this.nPrims > 0) {
+			this.flush();
+			if (!st.odd && this.fits(st, x0, y0, x1, y1, kind)) {
+				this.enter(st, p, x0, y0, x1, y1, kind);
+				return true;
+			}
+		}
+		// It samples pages it draws in, or its own buffers overlap.
+		const how = !st.odd && this.conflict === "texture" ? this.feedback(st, p, x0, y0, x1, y1, kind) : "serial";
+		this.batchReset();
+		if (how !== "serial") {
+			this.flush(); // the uploads and serial primitives before it
+			if (how === "snap") this.snapshot(st, kind);
+			this.t = 0;
+			this.targets.push({ fbp: st.fbp, fbw: st.fbw, zbp: st.usesZ ? st.zbp : -1 });
+			this.enter(st, p, x0, y0, x1, y1, kind);
+			this.big = kind === 3;
+			this.useSnap = how === "snap";
+			this.flush();
+			return false;
+		}
+		const px = (x1 - x0 + 1) * (y1 - y0 + 1);
+		const l = this.serialList;
+		// A serial dispatch has one frame class.
+		if (l.length > 0 && (this.serialPixels + px > SERIAL_PIXELS || l.length >= 1024 || ((l[0].a ^ st.a) & 7) !== 0)) this.flushSerial();
+		this.serialList.push({ p, a: st.a, x0, y0, x1, y1 });
+		this.serialPixels += px;
+		this.stats.serial += px;
+		return false;
+	}
+
+	// The target for st's buffers in the open batch, or -1: a new one.
+	target(st) {
+		for (let i = 0; i < this.targets.length; i++) {
+			const t = this.targets[i];
+			if (t.fbp === st.fbp && t.fbw === st.fbw && (!st.usesZ || t.zbp < 0 || t.zbp === st.zbp)) return i;
+		}
+		return -1;
+	}
+
+	// Whether the primitive may join the open batch: the batch's formats are
+	// its own; each page it draws in is the same page of the same buffer to
+	// every other primitive drawing there, so that a word is one pixel's; it
+	// writes no page the batch samples; and it samples no page the batch or
+	// itself writes. Registers what it samples either way: a primitive that
+	// does not fit ends the batch.
+	fits(st, x0, y0, x1, y1, kind) {
+		this.conflict = "";
+		const fc = st.a & 7, zc = (st.a >> ZPSM_SHIFT) & 7;
+		if (this.fclass >= 0 && this.fclass !== fc) return false;
+		if (st.usesZ && this.zclass >= 0 && this.zclass !== zc) return false;
+		let t = this.target(st);
+		if (t < 0) {
+			t = this.targets.length;
+			if (t === MAX_TARGETS) return false;
+		}
+		const { pageW, pageId, readBits, readChan } = this;
+		if (st.tme) {
+			if (!st.fine) {
+				if (st.batch !== this.batchNo) {
+					const set = this.texSet(st);
+					for (let i = 0; i < set.pages.length; i++) {
+						const p = set.pages[i];
+						if ((pageW[p] & st.tchan) !== 0) {
+							this.conflict = "texture";
+							return false;
+						}
+						readBits[p] |= set.bits[i];
+						readChan[p] |= st.tchan;
+					}
+					st.batch = this.batchNo;
+				}
+			} else {
+				const bits = this.fineBits;
+				bits.fill(0);
+				this.sampled(st, bits, kind);
+				for (let p = 0; p < PAGES; p++) {
+					if (bits[p] === 0) continue;
+					if ((pageW[p] & st.tchan) !== 0) {
+						this.conflict = "texture";
+						return false;
+					}
+					readBits[p] |= bits[p];
+					readChan[p] |= st.tchan;
+				}
+			}
+		}
+		if (!this.pagesFit(st.fbp, st.fbw, (fc & 2) !== 0, t * 2, st.fchan, x0, y0, x1, y1)) return false;
+		if (st.usesZ && !this.pagesFit(st.zbp, st.fbw, zc >= 2, t * 2 + 1, st.zchan, x0, y0, x1, y1)) return false;
+		if (t === this.targets.length) this.targets.push({ fbp: st.fbp, fbw: st.fbw, zbp: st.usesZ ? st.zbp : -1 });
+		else if (st.usesZ) this.targets[t].zbp = st.zbp;
+		this.t = t;
+		return true;
+	}
+
+	// Marks the pages of a buffer's pixels as drawn in by `role`, or finds
+	// one drawn in as another page, or sampled.
+	pagesFit(bp, bw, tall, role, chan, x0, y0, x1, y1) {
+		const { pageW, pageId, readBits, readChan } = this;
+		const sh = tall ? 6 : 5;
+		for (let py = y0 >> sh; py <= y1 >> sh; py++) {
+			let p = (bp >> 5) + py * bw + (x0 >> 6);
+			for (let px = x0 >> 6; px <= x1 >> 6; px++, p++) {
+				const q = p & (PAGES - 1);
+				const id = ((role << 12) | (py << 6) | px) + 1;
+				if (pageId[q] === id) {
+					if ((pageW[q] & chan) === chan) continue;
+				} else if (pageId[q] !== 0) {
+					this.conflict = "pages";
+					return false;
+				}
+				if (readBits[q] !== 0 && (readChan[q] & chan) !== 0) {
+					this.conflict = "texture";
+					return false;
+				}
+				pageId[q] = id;
+				pageW[q] |= chan;
+			}
+		}
+		return true;
+	}
+
+	// Adds a primitive that fits to the batch, on each tile it can reach.
+	enter(st, p, x0, y0, x1, y1, kind) {
+		if (this.nPrims++ === 0) {
+			this.a = st.a;
+			this.b = st.b;
+		}
+		this.da |= this.a ^ st.a;
+		this.db |= this.b ^ st.b;
+		this.fclass = st.a & 7;
+		if (st.usesZ) this.zclass = (st.a >> ZPSM_SHIFT) & 7;
+		this.needF ||= st.needF;
+		this.needZ ||= st.usesZ;
+		this.tri ||= kind === 3;
+		const tx0 = x0 >> 4, tx1 = x1 >> 4, ty0 = y0 >> 4, ty1 = y1 >> 4;
+		const most = (tx1 - tx0 + 1) * (ty1 - ty0 + 1) * 2;
+		if (this.nPairs + most > this.pairs.length) {
+			const g = new Uint32Array(Math.max(this.pairs.length * 2, this.nPairs + most));
+			g.set(this.pairs.subarray(0, this.nPairs));
+			this.pairs = g;
+		}
+		const pairs = this.pairs;
+		let n = this.nPairs;
+		const base = (this.t ?? 0) << 14;
+		if (kind !== 3 || most <= 6) {
+			for (let ty = ty0; ty <= ty1; ty++) {
+				for (let tx = tx0; tx <= tx1; tx++) {
+					pairs[n++] = base | (ty << 7) | tx;
+					pairs[n++] = p;
+				}
+			}
+		} else {
+			// A large triangle: only the tiles no edge leaves outside, each
+			// edge tried at the tile's corner furthest inside it.
+			const w = this.ints;
+			const e = p + 8;
+			const ex0 = w[e], ey0 = w[e + 1], ex1 = w[e + 2], ey1 = w[e + 3], ex2 = w[e + 4], ey2 = w[e + 5];
+			const l0 = w[p + 5] - (ex0 > 0 ? ex0 * 15 : 0) + (ey0 < 0 ? ey0 * 15 : 0);
+			const l1 = w[p + 6] - (ex1 > 0 ? ex1 * 15 : 0) + (ey1 < 0 ? ey1 * 15 : 0);
+			const l2 = w[p + 7] - (ex2 > 0 ? ex2 * 15 : 0) + (ey2 < 0 ? ey2 * 15 : 0);
+			for (let ty = ty0; ty <= ty1; ty++) {
+				const y = ty * TILE;
+				for (let tx = tx0; tx <= tx1; tx++) {
+					const x = tx * TILE;
+					if (ex0 * y - ey0 * x < l0 || ex1 * y - ey1 * x < l1 || ex2 * y - ey2 * x < l2) continue;
+					pairs[n++] = base | (ty << 7) | tx;
+					pairs[n++] = p;
+				}
+			}
+		}
+		this.nPairs = n;
+	}
+
+	// The blocks a state's texture can be sampled from, whatever the
+	// coordinates: {pages, bits}, a word of blocks a page.
+	texSet(st) {
+		const s = st.s;
+		st.texKey ??= [s[24], s[25], s[26], st.levels, s[30], s[31],
+			...(s[30] >= 2 ? [s[32], s[33]] : [0, 0]), ...(s[31] >= 2 ? [s[34], s[35]] : [0, 0]),
+			...s.subarray(42, 43 + st.levels), ...s.subarray(49, 50 + st.levels)].join();
+		let set = this.texSets.get(st.texKey);
+		if (!set) {
+			const bits = new Uint32Array(PAGES);
+			this.levelBlocks(st, bits, -Infinity, -Infinity, Infinity, Infinity);
+			const pages = [];
+			for (let p = 0; p < PAGES; p++) if (bits[p] !== 0) pages.push(p);
+			set = { pages, bits: pages.map((p) => bits[p]) };
+			if (this.texSets.size > 4096) this.texSets.clear();
+			this.texSets.set(st.texKey, set);
+		}
+		return set;
+	}
+
+	// The blocks of every level a sample at texels u0..u1, v0..v1 of level
+	// 0 can reach.
+	levelBlocks(st, bits, u0, v0, u1, v1) {
+		const s = st.s;
+		for (let n = 0; n <= st.levels; n++) {
+			const k = 1 / (1 << n);
+			const [a, b] = wrapSpan(s[30], s[25], s[32], s[33], n, Math.floor(u0 * k) - 1, Math.floor(u1 * k) + 1);
+			const [c, d] = wrapSpan(s[31], s[26], s[34], s[35], n, Math.floor(v0 * k) - 1, Math.floor(v1 * k) + 1);
+			rectBlocks(bits, s[24], s[42 + n], s[49 + n], a, c, b, d);
+		}
+	}
+
+	// The blocks the primitive in v, of n vertices, samples, from its
+	// vertices' texel coordinates; every texel its texture has when Q
+	// changes sign over it.
+	sampled(st, bits, n) {
+		const vf = this.vf;
+		let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
+		const fst = (st.flags & F_FST) !== 0;
+		let sign = 0;
+		for (let i = 0; i < n; i++) {
+			let u = vf[i * 10 + 7], w = vf[i * 10 + 8];
+			if (!fst) {
+				const q = vf[(n === 2 ? 1 : i) * 10 + 6];
+				if (q === 0 && n !== 3) {
+					u = vf[i * 10 + 4] * st.s[25];
+					w = vf[i * 10 + 5] * st.s[26];
+				} else {
+					const sg = Math.sign(q);
+					if (sg === 0 || (sign !== 0 && sg !== sign)) return this.levelBlocks(st, bits, -Infinity, -Infinity, Infinity, Infinity);
+					sign = sg;
+					u = (vf[i * 10 + 4] / q) * st.s[25];
+					w = (vf[i * 10 + 5] / q) * st.s[26];
+				}
+			}
+			u0 = Math.min(u0, u);
+			u1 = Math.max(u1, u);
+			v0 = Math.min(v0, w);
+			v1 = Math.max(v1, w);
+		}
+		this.levelBlocks(st, bits, u0, v0, u1, v1);
+	}
+
+	// How to draw a primitive that samples pages it draws in: "live" when no
+	// pixel samples a word another writes, "snap" when none samples a word an
+	// earlier one writes, so that memory as it was serves; else "serial", or
+	// "snap" all the same for a large one under opts.feedback "fast".
+	feedback(st, p, x0, y0, x1, y1, kind) {
+		const tex = new Uint32Array(PAGES), out = new Uint32Array(PAGES);
+		this.sampled(st, tex, kind);
+		rectBlocks(out, st.s[3], st.fbp, st.fbw, x0, y0, x1, y1);
+		if (st.zWrite) rectBlocks(out, st.s[7], st.zbp, st.fbw, x0, y0, x1, y1);
+		let meet = false;
+		for (let i = 0; i < PAGES && !meet; i++) meet = (tex[i] & out[i]) !== 0;
+		if (!meet) {
+			this.stats.own++;
+			return "live";
+		}
+		const s = st.s;
+		const px = (x1 - x0 + 1) * (y1 - y0 + 1);
+		if (kind === 1) return "live"; // it reads before it writes
+		const zMeets = () => {
+			const z = new Uint32Array(PAGES);
+			if (st.zWrite) rectBlocks(z, s[7], st.zbp, st.fbw, x0, y0, x1, y1);
+			return z.some((b, i) => (b & tex[i]) !== 0);
+		};
+		if (kind === 2 && s[42] === st.fbp && s[49] === st.fbw && s[24] === s[3] && st.levels === 0 && !zMeets()) {
+			const how = this.spriteOrder(st, p, x0, y0, x1, y1);
+			if (how) return how;
+		}
+		if (this.opts.feedback === "fast" && px > (this.opts.fastPixels ?? 2048)) return "snap";
+		return "serial";
+	}
+
+	// feedback for a sprite sampling its own frame, texel for pixel: its
+	// columns' and rows' texels each found as the shader finds them.
+	spriteOrder(st, p, x0, y0, x1, y1) {
+		const f = this.floats, s = st.s;
+		const fst = (st.flags & F_FST) !== 0;
+		let q = f[p + 16];
+		if (q === 0) q = 1;
+		// Filters the sample may take: MMAG's, or MMIN's.
+		const mmin = s[39];
+		const flat = (st.flags & F_FLAT) !== 0;
+		const bil = (st.flags & F_BILINEAR) !== 0 || (!flat && (mmin === 1 || mmin >= 4));
+		const near = (st.flags & F_BILINEAR) === 0 || (!flat && !(mmin === 1 || mmin >= 4));
+		// The first and last texel of each pixel of one axis, wrapped.
+		const axis = (from, to, o, a, da, size, mode, mn, mx) => {
+			const lo = [], hi = [];
+			for (let i = from; i <= to; i++) {
+				let u = fround(a + fround(da * fround(fround(i - f[p + o]) / f[p + o + 1])));
+				if (!fst) u = fround(fround(u / q) * size);
+				const taps = [];
+				if (near) taps.push(Math.floor(u));
+				if (bil) {
+					const b = Math.floor(fround(fround(u - 0.5) + 0.001953125));
+					taps.push(b, b + 1);
+				}
+				const t = taps.map((c) => wrapSpan(mode, size, mn, mx, 0, c, c)).map(([l, h], k) => {
+					if (mode === 0) return taps[k] & (size - 1);
+					if (mode === 3) return (taps[k] & mn) | mx;
+					return l;
+				});
+				lo.push(Math.min(...t));
+				hi.push(Math.max(...t));
+			}
+			return { lo, hi };
+		};
+		const us = axis(x0, x1, 8, f[p + 12], f[p + 13], s[25], s[30], s[32], s[33]);
+		const vs = axis(y0, y1, 10, f[p + 14], f[p + 15], s[26], s[31], s[34], s[35]);
+		if (Math.max(...us.hi) >= st.fbw * 64) return null; // texels past a row's end are others
+		const own = (t, from) => t.lo.every((l, i) => l === from + i && t.hi[i] === l);
+		if (own(us, x0) && own(vs, y0)) {
+			this.stats.own++;
+			return "live";
+		}
+		// A pixel's texels lie below it, or on its row from itself on, or off
+		// the rows and columns the sprite draws.
+		const right = us.lo.every((l, i) => l >= x0 + i || us.hi[i] < x0) ;
+		const ok = vs.lo.every((l, i) => {
+			const y = y0 + i;
+			if (l > y || vs.hi[i] < y0) return true;
+			return l === y && right;
+		});
+		if (ok || us.lo.every((l, i) => l > x1 || us.hi[i] < x0)) return "snap";
+		return null;
+	}
+
+	// Copies the pages the primitive samples to the snapshot.
+	snapshot(st, kind) {
+		const bits = new Uint32Array(PAGES);
+		this.sampled(st, bits, kind);
+		const runs = [];
+		for (let i = 0; i < PAGES; i++) {
+			if (bits[i] === 0) continue;
+			const l = runs[runs.length - 1];
+			if (l && l[0] + l[1] === i) l[1]++;
+			else runs.push([i, 1]);
+		}
+		this.cmds.push(null, runs, 0, 0);
+		this.stats.snaps++;
+	}
+
+	// ------------------------------------------------------------ in and out
+
+	writeVram(words) {
+		this.submit();
+		this.device.queue.writeBuffer(this.vram, 0, words);
+	}
+
+	// Bytes [from, from + size) of a buffer once `before` has submitted.
+	async read(buffer, from, size, before = () => this.submit()) {
+		before();
+		const b = this.device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+		const enc = this.device.createCommandEncoder();
+		enc.copyBufferToBuffer(buffer, from, b, 0, size);
+		this.device.queue.submit([enc.finish()]);
+		await b.mapAsync(GPUMapMode.READ);
+		const out = b.getMappedRange().slice(0);
+		b.destroy();
+		return out;
+	}
+
+	async readVram() {
+		return new Uint32Array(await this.read(this.vram, 0, VRAM_WORDS * 4));
+	}
+
+	// The pages of a READBACK's bitmap into `shadow`, a Uint32Array over the
+	// producer's copy of local memory. Resolves when they are there.
+	async readPages(bitmap, shadow) {
+		const runs = [];
+		let n = 0;
+		for (let p = 0; p < PAGES; p++) {
+			if (((bitmap[p >> 5] >>> (p & 31)) & 1) === 0) continue;
+			const l = runs[runs.length - 1];
+			if (l && l.p + l.n === p) l.n++;
+			else runs.push({ p, n: 1, at: n });
+			n++;
+		}
+		if (n === 0) {
+			this.submit();
+			return;
+		}
+		const size = n * 8192;
+		// One buffer kept between readbacks, unless one is still mapped.
+		let b = this.back;
+		this.back = null;
+		if (!b || b.size < size) {
+			b?.destroy();
+			b = this.device.createBuffer({ size: Math.max(size, 1 << 18), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+		}
+		this.submit((enc) => {
+			for (const r of runs) enc.copyBufferToBuffer(this.vram, r.p * 8192, b, r.at * 8192, r.n * 8192);
+		});
+		await b.mapAsync(GPUMapMode.READ, 0, size);
+		const got = new Uint32Array(b.getMappedRange(0, size));
+		for (const r of runs) shadow.set(got.subarray(r.at * 2048, (r.at + r.n) * 2048), r.p * 2048);
+		b.unmap();
+		if (this.back) b.destroy();
+		else this.back = b;
+	}
+
+	// The last SCANOUT's picture, {w, h, data: Uint32Array}.
+	async readScreen() {
+		const s = this.shown;
+		if (!s) return { w: 0, h: 0, data: new Uint32Array(0) };
+		const all = new Uint32Array(await this.read(this.screen, this.screenAt * SCREEN_W * SCREEN_H * 4, SCREEN_W * SCREEN_H * 4));
+		const data = new Uint32Array(s.w * s.h);
+		for (let y = 0; y < s.h; y++) data.set(all.subarray(y * SCREEN_W, y * SCREEN_W + s.w), y * s.w);
+		return { w: s.w, h: s.h, data };
+	}
+
+	// ---------------------------------------------------------------- canvas
+
+	async attach(canvas) {
+		const d = this.device;
+		const ctx = canvas.getContext("webgpu");
+		if (!ctx) throw new Error("WebGPU: no canvas context");
+		const format = navigator.gpu.getPreferredCanvasFormat();
+		ctx.configure({ device: d, format, alphaMode: "opaque" });
+		const module = this.module(this.shaders.show);
+		const uniform = d.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+		const pipe = await d.createRenderPipelineAsync({
+			layout: "auto",
+			vertex: { module, entryPoint: "vs" },
+			fragment: { module, entryPoint: "fs", targets: [{ format }] },
+			primitive: { topology: "triangle-list" },
+		});
+		const group = d.createBindGroup({
+			layout: pipe.getBindGroupLayout(0),
+			entries: [{ binding: 0, resource: { buffer: this.screen } }, { binding: 1, resource: { buffer: uniform } }],
+		});
+		this.view = { canvas, ctx, uniform, pipe, group, aspect: this.opts.aspect ?? 4 / 3, filter: this.opts.filter ?? 1 };
+	}
+
+	// Shows the last SCANOUT and submits. The picture keeps view.aspect
+	// (width / height; 0 fills the canvas).
+	present() {
+		const v = this.view;
+		if (!v) return this.submit();
+		const W = v.canvas.width, H = v.canvas.height;
+		let w = W, h = H;
+		if (v.aspect > 0) {
+			if (W > H * v.aspect) w = Math.round(H * v.aspect);
+			else h = Math.round(W / v.aspect);
+		}
+		const u = new ArrayBuffer(48);
+		new Float32Array(u, 0, 4).set([(W - w) >> 1, (H - h) >> 1, w, h]);
+		const s = this.shown;
+		const half = SCREEN_W * SCREEN_H;
+		new Uint32Array(u, 16, 6).set([s?.w ?? 0, s?.h ?? 0, this.screenAt * half, (this.screenAt ^ 1) * half, +(s?.blend ?? false), v.filter]);
+		this.device.queue.writeBuffer(v.uniform, 0, u);
+		this.submit((enc) => {
+			const pass = enc.beginRenderPass({
+				colorAttachments: [{ view: v.ctx.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }],
+			});
+			pass.setPipeline(v.pipe);
+			pass.setBindGroup(0, v.group);
+			pass.draw(3);
+			pass.end();
+		});
+	}
+}
