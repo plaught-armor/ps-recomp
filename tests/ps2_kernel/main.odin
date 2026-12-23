@@ -43,6 +43,8 @@ import "ps:core"
 ENTRY :: 0x00100000
 IDLER :: ENTRY + 4 // a thread that blocks nobody but exits as the last one runnable
 ALARM :: ENTRY + 8 // its alarm handler, which wakes the main thread
+EXITER :: ENTRY + 16 // a thread that ends as the last one runnable, by ExitThread or by returning
+REVIVER :: ENTRY + 20 // its alarm handler, which starts it again
 EXEC :: ENTRY + 12 // the program that ExecPS2s into itself
 PATCH :: ENTRY + 0x80 // the word of its text it changes
 PARAM :: 0x00200000
@@ -77,6 +79,77 @@ idler :: proc() {
 	sys(0x24) // nothing else is ready, so the kernel idles on this thread
 	fmt.eprintln("fail: ExitDeleteThread returned")
 	os.exit(1)
+}
+
+REVIVES :: 3000 // more than a coroutine's stack has room for, one inside the other
+
+exiter_id: u32
+exiter_returns: bool
+
+exiter :: proc() {
+	r := &cpu.state.r
+	if n := int(cpu.reg(r, 4).d[0]); n != ran {fail("fail: run %d of the exiter got argument %d", ran, n)}
+	if sp := cpu.reg(r, 29).d[0]; sp != STACK + 0x1000 - 16 {fail("fail: run %d of the exiter got sp %x", ran, sp)}
+	ran += 1
+	cpu.reg(r, 29).d[0] -= 0x40 // not the sp a start sets
+	sys(0x29, exiter_id, 90) // ChangeThreadPriority: undone by a start
+	sys(0x18, 1, REVIVER)
+	if exiter_returns {return}
+	sys(0x23)
+	fail("fail: ExitThread returned")
+}
+
+reviver :: proc() {
+	if ran == REVIVES {
+		sys(transmute(u32)i32(-0x34), 1) // iWakeupThread(main)
+	} else if r := sys(transmute(u32)i32(-0x22), exiter_id, u32(ran)); r != i64(exiter_id) {
+		fail("fail: iStartThread of the thread that ended returned %d", r)
+	}
+}
+
+// A thread that ended while no other could run is started again by an
+// interrupt handler, over and over, from its entry with a start's registers;
+// then from another thread. The calls on a dormant thread that retail
+// refuses, a self-suspend that runs on, and handlers in the order asked.
+thread_end_test :: proc() {
+	k := &kernel.k
+	mem.wr32(PARAM + 4, EXITER)
+	mem.wr32(PARAM + 20, 100)
+	for returns in ([2]bool{false, true}) {
+		exiter_returns, ran = returns, 0
+		id := u32(sys(0x20, PARAM))
+		exiter_id = id
+		t := k.threads[id]
+		sys(0x22, id, 0)
+		sys(0x32) // SleepThread: idle on the exiter's stack
+		if ran != REVIVES {fail("fail: the exiter ran %d times, want %d", ran, REVIVES)}
+		if t.status != .Dormant || t.prio != 100 && !returns {fail("fail: the exiter ended %v, priority %d", t.status, t.prio)}
+		for n in ([5]u32{0x25, 0x33, 0x37, 0x39, 0x2d}) {
+			if r := sys(n, id); r != -1 {fail("fail: syscall %x on a dormant thread returned %d", n, r)}
+		}
+		ran = 0
+		if r := sys(0x22, id, 0); r != i64(id) {fail("fail: StartThread after the end returned %d", r)}
+		sys(0x32)
+		if ran != REVIVES {fail("fail: the exiter restarted ran %d times", ran)}
+		if r := sys(0x21, id); r != i64(id) {fail("fail: DeleteThread after the end returned %d", r)}
+	}
+	t := k.current
+	if r := sys(0x37, u32(t.id)); r != i64(t.id) || t.status != .Suspend {fail("fail: SuspendThread of itself returned %d, %v", r, t.status)}
+	if r := sys(0x39, u32(t.id)); r != i64(t.id) || t.status != .Run {fail("fail: ResumeThread of itself returned %d, %v", r, t.status)}
+	if r := sys(0x39, u32(t.id)); r != -1 {fail("fail: ResumeThread of a running thread returned %d", r)}
+
+	saved := k.intc
+	k.intc = nil
+	a := sys(0x10, 2, 0x1000, transmute(u32)i32(-1))
+	b := sys(0x10, 2, 0x1004, 0)
+	c := sys(0x10, 2, 0x1008, u32(a))
+	d := sys(0x10, 2, 0x100c, 999)
+	for want, i in ([4]i64{b, c, a, d}) {
+		if i64(k.intc[i].id) != want {fail("fail: handler %d is %d, want %d", i, k.intc[i].id, want)}
+	}
+	delete(k.intc)
+	k.intc = saved
+	fmt.println("ok threads end, start again and refuse; handler order")
 }
 
 alarm :: proc() {
@@ -695,6 +768,8 @@ main :: proc() {
 	cpu.register(IDLER, idler)
 	cpu.register(ALARM, alarm)
 	cpu.register(EXEC, exec_prog)
+	cpu.register(EXITER, exiter)
+	cpu.register(REVIVER, reviver)
 	cpu.interp_hook = exec_interp
 	kernel.exec_boot()
 	exec_boot_packed()
@@ -745,6 +820,8 @@ main :: proc() {
 		fail("fail: SleepThread with a wakeup pending returned %d (wakeups %d), want %d", r, main_t.wakeups, main_t.id)
 	}
 	fmt.println("ok SleepThread returns the id")
+
+	thread_end_test()
 
 	// _print: the format in a0, then a1-a3 and t0-t3.
 	FMT :: PARAM + 0x100

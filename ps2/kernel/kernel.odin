@@ -53,6 +53,13 @@ Thread :: struct {
 	syscall_pc: u32,
 	regs:       cpu.Cpu,
 	co:         ^core.Coroutine,
+	// Ended by ExitThread: its coroutine is parked in that call for good, so
+	// a restart needs a new one. Unused under FLAT.
+	exited:     bool,
+	// Started again while it was still the current thread: it had ended, and
+	// the machine idled where it stood. regs hold the start's registers,
+	// which the machine has yet to take.
+	restarted:  bool,
 }
 
 Sema :: struct {
@@ -268,9 +275,9 @@ syscall :: proc(pc: u32) {
 		ret = a0 < 16 ? i64(a0) : -1
 	case 0x0d: ret = i64(set_exception_handler(a0, a1, 1, 3)) // SetVTLBRefillHandler
 	case 0x0e: ret = i64(set_exception_handler(a0, a1, 4, EXC_LAST)) // SetVCommonHandler
-	case 0x10: ret = add_handler(&k.intc, a0, a1, a3)
+	case 0x10: ret = add_handler(&k.intc, a0, a1, i32(a2), a3)
 	case 0x11: ret = remove_handler(&k.intc, a0, i32(a1))
-	case 0x12: ret = add_handler(&k.dmac, a0, a1, a3)
+	case 0x12: ret = add_handler(&k.dmac, a0, a1, i32(a2), a3)
 	case 0x13: ret = remove_handler(&k.dmac, a0, i32(a1))
 	case 0x14, 0x1a: // EnableIntc
 		if mem.intc_mask & (1 << a0) == 0 {mem.intc_mask |= 1 << a0; ret = 1}
@@ -597,7 +604,17 @@ thread_main :: proc(arg: rawptr) {
 		cpu.thread_call(t.entry)
 		t.status = .Dormant
 		reschedule()
+		if t.restarted {thread_restart_regs(t)}
 	}
+}
+
+// The current thread was started again as the machine idled at its end: its
+// registers and call records are the start's.
+@(private)
+thread_restart_regs :: proc(t: ^Thread) {
+	t.restarted = false
+	cpu.mod_inner, cpu.interp_top, cpu.learned_top = nil, nil, nil
+	cpu.state_restore(&t.regs)
 }
 
 start_thread :: proc(id: i32, arg: u32) -> i64 {
@@ -618,22 +635,36 @@ start_thread :: proc(id: i32, arg: u32) -> i64 {
 	when core.FLAT {
 		flat_start(t, t.entry, .Thread)
 	} else {
+		if t.exited && t != k.current {
+			core.co_kill(t.co)
+			t.co = nil
+		}
 		if t.co == nil {t.co = core.co_create(thread_main, t)}
 	}
+	t.restarted = t == k.current
+	if t != k.current {t.exited = false}
 	make_ready(t)
 	reschedule()
-	return i64(id)
+	return i64(t.id)
 }
 
 exit_thread :: proc() {
 	t := k.current
 	t.status = .Dormant
-	if t.id == 1 {cpu.fatal("main thread exited")}
+	t.prio = t.init_prio
+	t.exited = true
 	reschedule()
 	// FLAT: the switch commits after the syscall, and a restart begins at
 	// the entry (start_thread).
 	when core.FLAT {return}
-	// Restarted: run the entry again on a fresh frame of thread_main.
+	// Started again while the machine idled here: the run goes on on a new
+	// coroutine, which frees this one (reap).
+	if !t.restarted {cpu.fatal("exited thread %d resumed", t.id)}
+	t.exited = false
+	thread_restart_regs(t)
+	k.exec.dead_co = t.co
+	t.co = core.co_create(thread_main, t)
+	core.co_switch(t.co)
 	cpu.fatal("exited thread %d resumed", t.id)
 }
 
@@ -642,7 +673,6 @@ exit_thread :: proc() {
 // thread runs next frees it (reap).
 exit_delete_thread :: proc() {
 	t := k.current
-	if t.id == 1 {cpu.fatal("main thread exited")}
 	// Every resume point reaps, so a second death cannot find one pending.
 	if k.dead != nil {cpu.fatal("thread %d deleted with thread %d not yet freed", t.id, k.dead.id)}
 	t.status = .Dormant
@@ -672,13 +702,15 @@ reap :: proc() {
 
 terminate_thread :: proc(id: i32) -> i64 {
 	t := thread(id)
-	if t == nil || t == k.current {return KE_ERROR}
+	if t == nil || t == k.current || t.status == .Dormant {return KE_ERROR}
 	unwait(t)
+	t.wait = .None
 	t.status = .Dormant
+	t.prio = t.init_prio
 	// The coroutine is parked inside a syscall; drop it so a restart begins
 	// anew.
 	when !core.FLAT {if t.co != nil {core.co_kill(t.co); t.co = nil}}
-	return i64(id)
+	return i64(t.id)
 }
 
 change_priority :: proc(id: i32, prio: i32) -> i64 {
@@ -739,7 +771,7 @@ sleep_thread :: proc() -> i64 {
 
 wakeup_thread :: proc(id: i32) -> i64 {
 	t := thread(id)
-	if t == nil || t == k.current && !cpu.in_interrupt {return KE_ERROR}
+	if t == nil || t == k.current && !cpu.in_interrupt || t.status == .Dormant {return KE_ERROR}
 	if t.wait == .Sleep {
 		wake(t, t.id) // sleep_thread's result
 		reschedule()
@@ -749,14 +781,18 @@ wakeup_thread :: proc(id: i32) -> i64 {
 	return i64(t.id)
 }
 
+// A thread not suspended yet, and started. The running thread's own suspend
+// takes hold as the kernel next leaves it: until then it runs on, and a wait
+// it blocks in ends the suspension (ps2autotests kernel/ee/thread/suspend:
+// status 08 right after the call, 01 after a wait).
 suspend_thread :: proc(id: i32) -> i64 {
 	t := thread(id)
 	if t == nil {return KE_ERROR}
 	#partial switch t.status {
-	case .Wait:  t.status = .Wait_Suspend
+	case .Wait: t.status = .Wait_Suspend
 	case .Ready, .Run: t.status = .Suspend
+	case: return KE_ERROR
 	}
-	reschedule()
 	return i64(t.id)
 }
 
@@ -766,6 +802,7 @@ resume_thread :: proc(id: i32) -> i64 {
 	#partial switch t.status {
 	case .Wait_Suspend: t.status = .Wait
 	case .Suspend: make_ready(t); reschedule()
+	case: return KE_ERROR
 	}
 	return i64(t.id)
 }
@@ -843,7 +880,7 @@ reschedule :: proc() {
 	for {
 		next := pick_thread()
 		if next != nil {
-			if next != k.current {switch_to(next)}
+			if next != k.current {switch_to(next)} else {next.status = .Run}
 			return
 		}
 		// FLAT: idling runs events, where a snapshot may be loaded, and
@@ -866,7 +903,7 @@ switch_to :: proc(next: ^Thread) {
 		flat_switch(next)
 	} else {
 		cur := k.current
-		cur.regs = cpu.state
+		if !cur.restarted {cur.regs = cpu.state}
 		cpu.mod_inners[cur.id], cpu.mod_inner = cpu.mod_inner, cpu.mod_inners[next.id]
 		cpu.interp_tops[cur.id], cpu.interp_top = cpu.interp_top, cpu.interp_tops[next.id]
 		cpu.learned_tops[cur.id], cpu.learned_top = cpu.learned_top, cpu.learned_tops[next.id]
@@ -941,12 +978,16 @@ create_sema :: proc(param: u32) -> i64 {
 delete_sema :: proc(id: i32) -> i64 {
 	s := sema(id)
 	if s == nil {return KE_UNKNOWN_SEMID}
+	woken := false
 	for t in k.threads[:k.thread_end] {
-		if t != nil && t.wait == .Sema && t.wait_id == id {wake(t, KE_ERROR)}
+		if t != nil && t.wait == .Sema && t.wait_id == id {
+			wake(t, KE_ERROR)
+			woken = true
+		}
 	}
 	k.semas[id] = nil
 	if len(k.sema_spare) < SEMA_SPARE_MAX {append(&k.sema_spare, s)} else {free(s)}
-	reschedule()
+	if woken {reschedule()}
 	return i64(id)
 }
 
@@ -1010,10 +1051,24 @@ refer_sema :: proc(id: i32, info: u32) -> i64 {
 
 // --------------------------------------------- interrupts and the clock
 
-add_handler :: proc(list: ^[dynamic]Handler, cause, fn, arg: u32) -> i64 {
+// AddIntcHandler, AddDmacHandler: a cause's handlers run in list order, and
+// the new one goes at the end for next -1, first for 0, else before the
+// handler with that id (at the end when none has it).
+add_handler :: proc(list: ^[dynamic]Handler, cause, fn: u32, next: i32, arg: u32) -> i64 {
 	id := k.next_handler
 	k.next_handler += 1
-	append(list, Handler{id = id, cause = cause, fn = fn, arg = arg, gp = u32(cpu.reg(&cpu.state.r, 28).d[0]), enabled = true})
+	at := len(list)
+	if next == 0 {
+		at = 0
+	} else if next != -1 {
+		for h, n in list {
+			if h.id == next && h.cause == cause {
+				at = n
+				break
+			}
+		}
+	}
+	inject_at(list, at, Handler{id = id, cause = cause, fn = fn, arg = arg, gp = u32(cpu.reg(&cpu.state.r, 28).d[0]), enabled = true})
 	return i64(id)
 }
 

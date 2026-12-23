@@ -833,6 +833,8 @@ fileio_legacy :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 		if f.rom == nil {sif.call_hold = CD_READ_EE}
 	case 3: // WRITE {fd, buffer, size, unaligned size, data}
 		result = fileio_write(w[0], w[1], w[2], w[3], buf, 0x10)
+		// The caller waits an RPC's round trip, as it does on the console.
+		sif.call_hold = CD_ST_READ_EE
 	case 4: // LSEEK {fd, offset, whence}
 		result = fileio_seek(w[0], i32(w[1]), w[2])
 	case 12: // GETSTAT {EE stat buffer, name}
