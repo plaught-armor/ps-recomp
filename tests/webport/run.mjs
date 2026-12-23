@@ -69,6 +69,7 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const URL_ = `http://127.0.0.1:${server.address().port}/`;
 
 let failed = 0;
+let skipped = 0;
 function check(ok, what) {
 	console.log(`${ok ? "ok  " : "FAIL"} ${what}`);
 	if (!ok) failed++;
@@ -213,6 +214,16 @@ async function drive(name, b) {
 	await b.pick(DISC);
 	await start();
 	await until("the option reaches the port", has("webport: run 1, extra 2000"));
+	if ((await log()).includes("The disc is not stored")) {
+		// No synchronous file handles (WebKitGTK 2.52 on Linux has none that
+		// work): nowhere to keep converted code, so the run is interpreted.
+		await until("the hooks hold, interpreted", has("webport: ok 360"));
+		await clean("no wrong result, interpreted");
+		await b.shot(join(out, `${name}-interpreted.png`));
+		skipped++;
+		console.log(`skip ${name}: it cannot store a disc here, so converted code, the mid-run load and what is kept are not checked`);
+		return;
+	}
 	await until("the executable's hooks run converted code", async () => /Add through converted[^]*Loop through converted/.test(await log()));
 	// Left out of a wasm32 blob, as it switches threads (recomp/r3000
 	// switch.odin): hooked all the same, in the interpreter.
@@ -255,5 +266,5 @@ for (const [name, open] of Object.entries({ chromium, webkit })) {
 	}
 }
 server.close();
-console.log(failed ? `webport: ${failed} failed` : "webport: all ok");
+console.log(failed ? `webport: ${failed} failed` : skipped ? "webport: ok, with checks skipped" : "webport: all ok");
 process.exit(failed ? 1 : 0);
