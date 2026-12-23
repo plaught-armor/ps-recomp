@@ -3,10 +3,11 @@
 // runs it on web/gs-gpu.js and answers readbacks and frames. The canvas is
 // an OffscreenCanvas, so no picture passes through the page.
 //
-// Messages in: {start: {memory, control, canvas, opts}}: the module's
-// SharedArrayBuffer (or WebAssembly.Memory), the control block's byte
-// address, the canvas; {size: {w, h}}: the canvas's size in device pixels;
-// {view: {aspect, filter}}; {stop}. Out: {ready: info}, {failed: message}
+// Messages in: {make: {canvas, opts}}, then {run: {memory, control}} once the
+// module asks for a consumer: its memory and the control block's byte address
+// (web/gs-gpu-page.js); {start: {memory, control, canvas, opts}}: both at
+// once; {size: {w, h}}: the canvas's size in device pixels;
+// {view: {aspect, filter}}; {stop}; {lose}, for tests. Out: {ready: info}, {failed: message}
 // (WebGPU missing or lost: the producer is told through the control block and
 // goes back to the software GS), {stats} each STATS_MS, {stopped}.
 import { GsGpu, OP, VRAM_WORDS } from "./gs-gpu.js";
@@ -45,7 +46,7 @@ function die(e) {
 	dead = true;
 	if (ctl) {
 		Atomics.store(ctl, C.CONSUMER, LOST);
-		for (const w of [C.TAIL, C.READBACK, C.FRAME]) Atomics.notify(ctl, w);
+		for (const w of [C.TAIL, C.READBACK, C.FRAME, C.CONSUMER]) Atomics.notify(ctl, w);
 	}
 	postMessage({ failed: String(e?.stack ?? e?.message ?? e) });
 }
@@ -70,13 +71,20 @@ async function more(head) {
 async function run(sab, control) {
 	ctl = new Int32Array(sab, control, 32);
 	if (ctl[C.MAGIC] !== MAGIC || ctl[C.VERSION] !== VERSION || ctl[C.VRAM_WORDS] !== VRAM_WORDS) throw new Error("gs stream: not a control block of version 1");
+	if (dead) { // the device went before the module asked
+		Atomics.store(ctl, C.CONSUMER, LOST);
+		Atomics.notify(ctl, C.CONSUMER);
+		return;
+	}
 	const size = ctl[C.SIZE] >>> 0;
 	const ring = new Uint32Array(sab, ctl[C.RING] >>> 0, size);
 	const shadow = new Uint32Array(sab, ctl[C.SHADOW] >>> 0, VRAM_WORDS);
 	const stop = new Set([OP.READBACK, OP.SCANOUT, OP.FRAME]);
 	let tail = Atomics.load(ctl, C.TAIL) >>> 0;
-	let frames = 0, busy = 0, since = performance.now();
+	let frames = 0, shown = 0, busy = 0, since = performance.now();
 	Atomics.store(ctl, C.CONSUMER, ATTACHED);
+	Atomics.notify(ctl, C.CONSUMER);
+	postMessage({ attached: true });
 	while (!stopping && !dead) {
 		const head = Atomics.load(ctl, C.HEAD) >>> 0;
 		if (head === tail) {
@@ -103,6 +111,8 @@ async function run(sab, control) {
 			reply(C.READBACK, seq);
 		} else if (op === OP.SCANOUT) {
 			gs.present();
+			if (shown === 0) postMessage({ shown: true });
+			shown++;
 			busy += performance.now() - t;
 			await turn();
 			continue;
@@ -125,20 +135,33 @@ async function run(sab, control) {
 	}
 }
 
+const shared = (memory) => (memory instanceof SharedArrayBuffer ? memory : memory.buffer);
+
+async function make(canvas, opts) {
+	gs = await GsGpu.make({ feedback: "fast", ...opts, canvas, onError: die });
+	if (dead) return;
+	const i = gs.info;
+	postMessage({ ready: { info: [i?.vendor, i?.architecture].filter(Boolean).join(" "), probed: gs.probed, soft: gs.soft } });
+}
+
 onmessage = async ({ data }) => {
 	try {
-		if (data.start) {
+		if (data.make) {
+			await make(data.make.canvas, data.make.opts);
+		} else if (data.run) {
+			await run(shared(data.run.memory), data.run.control);
+		} else if (data.start) {
 			const { memory, control, canvas, opts } = data.start;
-			const sab = memory instanceof SharedArrayBuffer ? memory : memory.buffer;
-			ctl = new Int32Array(sab, control, 32); // for die, before run checks it
-			gs = await GsGpu.make({ feedback: "fast", ...opts, canvas, onError: die });
-			postMessage({ ready: { info: String(gs.info?.vendor ?? ""), probed: gs.probed, soft: gs.soft } });
-			await run(sab, control);
+			ctl = new Int32Array(shared(memory), control, 32); // for die, before run checks it
+			await make(canvas, opts);
+			await run(shared(memory), control);
 		} else if (data.size && gs?.view) {
 			gs.view.canvas.width = data.size.w;
 			gs.view.canvas.height = data.size.h;
 		} else if (data.view && gs?.view) {
 			Object.assign(gs.view, data.view);
+		} else if (data.lose) { // for tests: as a lost device
+			die(new Error("lost on request"));
 		} else if (data.stop) {
 			stopping = true;
 		}
