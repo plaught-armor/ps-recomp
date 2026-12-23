@@ -1112,6 +1112,18 @@ Color :: enum u32 {
 	Card      = 0x24262c, // a stand-in case (draw_card)
 	Spine_PS1 = 0xb0b2ba, // its spine: PS1 grey
 	Spine_PS2 = 0x1e3c9c, // PS2 blue
+	// The footer's button prompts (launcher_prompts.odin).
+	Key_Face      = 0x2a2e36, // a keycap
+	Pad_Face      = 0x262a32, // a PlayStation face button, a shoulder, the d-pad
+	PS_Cross      = 0x7c9ce0,
+	PS_Circle     = 0xe0606c,
+	PS_Square     = 0xd890c8,
+	PS_Triangle   = 0x48c8a0,
+	Xbox_A        = 0x5cb848,
+	Xbox_B        = 0xd84838,
+	Xbox_X        = 0x3c7ce0,
+	Xbox_Y        = 0xe8c030,
+	Nintendo_Face = 0x9aa0a8,
 }
 
 // The header's left lines, in characters: "Library: 999 games". The
@@ -1194,20 +1206,18 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 				x, y := cell(lo, i - first)
 				draw_block(l, px, i, x, y)
 			}
-			keys := "Enter/A play  Tab/X settings  X/Y export  Del/Y remove"
-			if len(l.games[l.game].discs) > 1 {
-				// The narrowest window's width: the one key Y has here.
-				keys = "Enter/A play  [ ]/L1 R1 disc  Tab/X settings  Del/Y remove" if d.missing else "Enter/A play  [ ]/L1 R1 disc  Tab/X settings  X/Y export"
-			}
+			buf: [8]Hint
+			hints := list_hints(d, len(l.games[l.game].discs), buf[:])
 			// A phone is played by touch until a pad is used: a tap picks a
 			// game, a double-tap plays it (MOUSEBUTTONDOWN clicks >= 2) and
 			// a long press opens its action list (Popup).
 			when ODIN_PLATFORM_SUBTARGET == .Android {
 				if core.input_device() == .Keyboard {
-					keys = "Double-tap a game to play  Hold it for more"
+					buf[0], buf[1] = {label = "Double-tap a game to play"}, {label = "Hold it for more"}
+					hints = buf[:2]
 				}
 			}
-			label_right(px, lo, lo.footer_y, hints_fit(keys, lo.wide_w / (core.FONT_GLYPH * s)), .White, s)
+			draw_hints(px, lo, hints, lo.wide_w / (core.FONT_GLYPH * s), .White, true)
 		case .Settings:
 			fill(px, lo.w, 0, 0, lo.w, lo.h, .Back)
 			g := l.games[l.game]
@@ -1233,13 +1243,15 @@ launcher_draw :: proc(l: ^Launcher, px: []u32) {
 				text(px, lo, m + s + LABEL_W * core.FONT_GLYPH * s, ry, launcher_fit(t, vc), .Dim if locked else .Text, vc)
 			}
 			other := "this disc" if l.scope == .Global else "all discs"
-			keys := fmt.tprintf("Left/Right set  Del/Y clear  Tab/X %s  Esc/B back", other)
+			buf: [4]Hint
+			hints := settings_hints(other, buf[:])
 			when ODIN_PLATFORM_SUBTARGET == .Android {
 				if core.input_device() == .Keyboard {
-					keys = "Double-tap a setting to change it  Hold it for more"
+					buf[0], buf[1] = {label = "Double-tap a setting to change it"}, {label = "Hold it for more"}
+					hints = buf[:2]
 				}
 			}
-			text(px, lo, m, lo.footer_y, keys, .Dim, lo.w / (core.FONT_GLYPH * s) - 2)
+			draw_hints(px, lo, hints, lo.w / (core.FONT_GLYPH * s) - 2, .Dim, false)
 		}
 	}
 	if l.toast != "" {
@@ -1567,23 +1579,41 @@ label_right :: proc(px: []u32, lo: Layout, y: int, str: string, c: Color, k: int
 	label(px, lo, lo.w - lo.margin - n * step, y, str, c, n, k)
 }
 
-// The leading hints of keys (hints split by two spaces, ASCII) that fit in
-// most characters, so a narrow window drops whole hints rather than cutting
-// one; the first hint alone when even it does not fit.
-hints_fit :: proc(keys: string, most: int) -> string {
-	if len(keys) <= most {
-		return keys
-	}
-	end := 0
-	for i := strings.index(keys, "  "); i >= 0 && i <= most; {
-		end = i
-		next := strings.index(keys[i + 2:], "  ")
-		if next < 0 {
-			break
+// Draw on the footer line the leading hints that fit in most glyph cells
+// (hints_fit), each with the buttons of the device in use: on the list
+// (shadow) ending at the right margin over their shadow, in settings from
+// the left margin. A hint with no button on that device is left out.
+@(private = "file")
+draw_hints :: proc(px: []u32, lo: Layout, all: []Hint, most: int, c: Color, shadow: bool) {
+	dev := core.input_device()
+	buf: [8]Hint
+	shown := hints_for(all, dev, buf[:])
+	n, cells := hints_fit(shown, dev, most)
+	s := lo.scale
+	cell := core.FONT_GLYPH * s
+	at := lo.w - lo.margin - cells * cell if shadow else lo.margin
+	for h, i in shown[:n] {
+		if i > 0 {
+			at += 2 * cell
 		}
-		i += 2 + next
+		b := h.key if dev == .Keyboard else h.pad
+		for p in b {
+			if p != .None {
+				w := prompt_cells(p) * cell
+				draw_prompt(px, lo, p, dev, at, lo.footer_y - s, w)
+				at += w
+			}
+		}
+		if b[0] != .None {
+			at += cell
+		}
+		if shadow {
+			label(px, lo, at, lo.footer_y, h.label, c, len(h.label), s)
+		} else {
+			text(px, lo, at, lo.footer_y, h.label, c, len(h.label))
+		}
+		at += len(h.label) * cell
 	}
-	return keys[:end] if end > 0 else keys
 }
 
 // Fill the rectangle (x, y, w, h) of a picture stride pixels wide, clipped.

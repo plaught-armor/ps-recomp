@@ -72,6 +72,9 @@ launcher :: proc(exe: string) -> int {
 		return 1
 	}
 	defer sdl.Quit()
+	// The controller database's mappings, and DEVICE= pinning the footer's
+	// prompts, as in a game.
+	core.input_init(false)
 	w: Window
 	w.win = sdl.CreateWindow("ps-recomp", sdl.WINDOWPOS_CENTERED, sdl.WINDOWPOS_CENTERED, WINDOW_W, WINDOW_H, {.RESIZABLE})
 	if w.win == nil {
