@@ -119,9 +119,9 @@ async function pickProblem(files, img) {
 // any page has, and a standard controller's buttons (web/pad.js B).
 const KEYS = {
 	ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
-	Enter: "cross", Space: "cross", KeyZ: "cross", Escape: "circle", Backspace: "circle", KeyX: "circle", KeyS: "triangle", KeyA: "square",
+	Enter: "cross", Space: "cross", KeyZ: "cross", Escape: "circle", Backspace: "circle", KeyX: "circle", KeyS: "triangle", KeyA: "square", PageUp: "last", PageDown: "next",
 };
-const PAD_ACTS = [[B.SOUTH, "cross"], [B.EAST, "circle"], [B.WEST, "square"], [B.NORTH, "triangle"], [B.UP, "up"], [B.DOWN, "down"], [B.LEFT, "left"], [B.RIGHT, "right"], [16, "menu"]];
+const PAD_ACTS = [[B.SOUTH, "cross"], [B.EAST, "circle"], [B.WEST, "square"], [B.NORTH, "triangle"], [B.UP, "up"], [B.DOWN, "down"], [B.LEFT, "left"], [B.RIGHT, "right"], [B.L2, "last"], [B.R2, "next"], [16, "menu"]];
 
 // What the foot's three buttons are on each device: the shapes of cross,
 // triangle and square, letters by their place, or keys.
@@ -225,6 +225,8 @@ export class Phone {
 		this.wireDrop();
 		this.used(this.touch ? "touch" : "keys");
 		document.addEventListener("touchstart", () => this.used("touch"), { passive: true, capture: true });
+		document.addEventListener("pointerdown", () => this.state === "home" && this.rest(), { passive: true, capture: true });
+		$("page").addEventListener("click", () => this.page(1));
 		new ResizeObserver(() => this.fit()).observe($("scroll"));
 		$("disc").addEventListener("focus", () => this.select(INSERT));
 		document.addEventListener("keydown", (e) => this.key(e));
@@ -390,7 +392,7 @@ export class Phone {
 		// The free games not stored yet are on offer beside the stored discs.
 		const free = (TRY?.free ?? []).map((g) => g.disc).filter((n) => !names.includes(n));
 		this.items = [...names, ...free].map((name) => ({ key: name, name, stored: names.includes(name) })).concat({ key: INSERT, name: null });
-		$("count").textContent = names.length === 1 ? "1 disc" : `${names.length} discs`;
+		this.count();
 		$("discs").replaceChildren(...this.items.slice(0, -1).map((i) => this.tile(i, info[i.name])), $("insert"));
 		this.fit();
 		this.select(this.items.some((i) => i.key === this.sel) ? this.sel : this.items[0].key);
@@ -402,6 +404,7 @@ export class Phone {
 			const at = this.items.findIndex((i) => i.name === name);
 			if (this.state !== "home" || at < 0) return;
 			$("discs").children[at].replaceWith(this.tile(this.items[at], this.about(name)));
+			this.count();
 			if (this.sel === name) this.select(name);
 		}
 	}
@@ -417,13 +420,67 @@ export class Phone {
 		keep(DISCS, all);
 	}
 
-	// A wide window's cases get smaller, until three rows of them fit.
+	systemOf(name) {
+		return freeGame(name)?.system ?? this.about(name).system ?? null;
+	}
+
+	// "7 PS2 discs", "4 PS2, 3 PS1" or, with a disc of neither, "3 discs".
+	count() {
+		const all = this.items.slice(0, -1).map((i) => this.systemOf(i.name)), n = all.length;
+		const ps2 = all.filter((s) => s === "ps2").length, ps1 = all.filter((s) => s === "ps1").length;
+		const kind = ps2 === n ? "PS2 " : ps1 === n ? "PS1 " : "";
+		$("count").textContent = n > 0 && ps1 > 0 && ps2 > 0 && ps1 + ps2 === n ? `${ps2} PS2, ${ps1} PS1` : `${n} ${n ? kind : ""}disc${n === 1 ? "" : "s"}`;
+	}
+
+	// The selected case swings. After a minute with nothing pressed it stops
+	// where it next faces front.
+	rest() {
+		clearTimeout(this.resting);
+		const swing = () => $("discs").querySelector(".on .case")?.getAnimations()[0];
+		swing()?.play();
+		this.resting = setTimeout(() => {
+			const a = swing();
+			if (a) this.resting = setTimeout(() => a.pause(), (9000 - (a.currentTime % 6000)) % 6000);
+		}, 60000);
+	}
+
+	// The grid's sizes, as the launcher works them out (launcher_resize): cases
+	// get smaller to show more rows of a library that needs them. In points
+	// (docs/look.md); a small window's are the browser's own.
 	fit() {
-		// A larger window's points are larger (docs/look.md); a smaller one's
-		// are the browser's own.
-		$("home").parentNode.style.setProperty("--zoom", String(this.touch ? 1 : Math.max(1, Math.min(innerWidth / 1366, innerHeight / 768))));
-		const h = $("scroll").clientHeight, rows = Math.ceil(this.items.length / 5);
-		if (h) $("discs").style.setProperty("--fit", String(Math.min(1, Math.max(0.5, (h - 24) / (Math.min(rows, 3) * 232)))));
+		const z = this.touch ? 1 : Math.max(1, Math.min(innerWidth / 1366, innerHeight / 768));
+		const w = innerWidth / z, h = innerHeight / z, narrow = w < 600, large = !narrow && h >= 560;
+		const root = $("home").parentNode.style, discs = $("discs").style;
+		root.setProperty("--zoom", large ? String(z) : "1");
+		const cols = narrow ? 3 : 5, gap = large ? 32 : 12, CELL = 400 / 3;
+		const pitch = narrow ? (w - 20) / cols : Math.min((w - (large ? 112 : 44)) / cols, large ? 192 : 170);
+		const base = Math.min(large ? 1.5 : 1, pitch / 124), room = $("scroll").clientHeight - 24 + gap;
+		if (room <= gap) return; // not shown
+		const want = Math.min(Math.ceil(this.items.length / cols), large ? 3 : Infinity);
+		let k = base, rows = Math.max(1, Math.floor(room / (CELL * k + gap)));
+		while (rows < want) {
+			const less = (room / (rows + 1) - gap) / CELL;
+			if (less < 0.68 * base) break;
+			[k, rows] = [Math.min(k, less), rows + 1];
+		}
+		k = Math.max(0.25, Math.min(k, (room - gap) / CELL));
+		for (const [name, v] of [["--k", k], ["--cell", `${CELL * k}px`], ["--gap", `${gap}px`], ["--pitch", `${pitch}px`]]) discs.setProperty(name, String(v));
+		this.more();
+	}
+
+	// More rows than fit: Page, where there is no finger to drag them with.
+	more() {
+		$("page").hidden = this.device === "touch" || $("discs").offsetHeight + 24 <= $("scroll").clientHeight;
+	}
+
+	page(way) {
+		const cols = getComputedStyle($("discs")).gridTemplateColumns.split(" ").length, item = $("insert").offsetHeight;
+		const rows = Math.max(1, Math.floor($("scroll").clientHeight / (item + 12)));
+		const at = this.items.findIndex((i) => i.key === this.sel), n = this.items.length;
+		if (way > 0 && at + cols * rows >= n) this.select(this.items[at === n - 1 ? 0 : n - 1].key);
+		else this.select(this.items[Math.max(0, at + way * cols * rows)].key);
+		this.current()?.focus({ preventScroll: true });
+		this.current()?.closest(".ph-item, #ph-continue").scrollIntoView({ block: "nearest" });
 	}
 
 	// The first run's words, until a disc is here.
@@ -484,9 +541,13 @@ export class Phone {
 			if (li.dataset.key) li.firstChild.setAttribute("aria-current", String(on));
 		}
 		$("continue").classList.toggle("on", key === CONTINUE);
+		this.rest();
 		const box = $("sel"), free = freeGame(name), info = name ? this.about(name) : {};
-		box.querySelector("h2").textContent = name ? title(name) : "Insert a disc";
-		box.querySelector("p").textContent = name ? [SYSTEM[free?.system ?? info.system] ?? "Disc", free?.serial ?? info.serial, free ? "free" : ""].filter(Boolean).join("  ") : "PS1 or PS2 disc";
+		const head = box.querySelector("h2");
+		head.textContent = name ? title(name) : "Insert a disc";
+		head.className = "";
+		if (head.scrollHeight > head.clientHeight + 4) head.className = "long";
+		box.querySelector("p").textContent = name ? [SYSTEM[free?.system ?? info.system] ?? "Disc", free?.serial ?? info.serial, free ? "free" : ""].filter(Boolean).join("  ") : "a .cue, .iso or .bin file";
 		// Insert a disc has nothing but itself at the foot.
 		$("go").querySelector("span").textContent = name === null ? "Insert a disc" : "Play";
 		$("opts-open").hidden = $("saves-open").hidden = name === null && this.items.length > 1;
@@ -552,7 +613,9 @@ export class Phone {
 			PORT ? "Not kept for this game: save in it, on its memory card" : "None yet. It is kept as you play";
 		for (const id of ["save-card1", "save-card2"]) $(id).textContent = dir ? "" : "No saves yet";
 		if (dir) cardSaves(dir).then((n) => n.forEach((k, i) => ($(`save-card${i + 1}`).textContent = k === 0 ? "No saves yet" : `${k === 1 ? "1 save" : `${k} saves`}${n[1 - i] === 0 ? `, last written ${when(saved)}` : ""}`)));
-		this.picture($("saves").querySelector("canvas"), name ?? "");
+		const canvas = $("saves").querySelector("canvas");
+		canvas.hidden = true;
+		this.picture(canvas, name ?? "").then((has) => (canvas.hidden = !has));
 		this.open("saves", $("saves-close"));
 	}
 
@@ -628,6 +691,11 @@ export class Phone {
 			cap.replaceChildren(device === "touch" ? shape(SHAPES[k]) : CAPS[device][k]);
 			if (device === "xbox") cap.classList.add(`x${CAPS.xbox[k]}`);
 		}
+		const cap = $("page").querySelector("kbd");
+		cap.className = device;
+		cap.textContent = { keys: "PgDn", xbox: "RT", nintendo: "ZR" }[device] ?? "R2";
+		$("home").parentNode.classList.toggle("keys", device === "keys");
+		this.more();
 	}
 
 	// what: a direction, or the button a console's own screens use for it.
@@ -639,11 +707,13 @@ export class Phone {
 		if (what === "cross") this.sel === CONTINUE ? $("continue").click() : this.play();
 		else if (what === "triangle") this.options();
 		else if (what === "square") this.saves();
+		else if (what === "next" || what === "last") this.page(what === "next" ? 1 : -1);
 		else if (what !== "circle" && what !== "menu") this.go(what);
 	}
 
 	// In a panel a direction goes to the next control.
 	actIn(panel, what) {
+		if (what === "next" || what === "last") return;
 		if (what === "circle" || what === "menu") return panel === $("menu") ? $("resume").click() : this.shut();
 		const all = [...panel.querySelectorAll("button, input, select, summary")].filter((e) => !e.disabled && e.checkVisibility());
 		const at = all.indexOf(document.activeElement);
@@ -686,9 +756,11 @@ export class Phone {
 		g.fillRect(0, 0, 320, 240);
 		try {
 			const hit = await (await caches.open(THUMBS)).match(this.thumb(name));
-			if (hit) g.drawImage(await createImageBitmap(await hit.blob()), 0, 0, 320, 240);
+			if (!hit) return false;
+			g.drawImage(await createImageBitmap(await hit.blob()), 0, 0, 320, 240);
+			return true;
 		} catch {
-			// No Cache Storage: it stays dark.
+			return false; // no Cache Storage: it stays dark
 		}
 	}
 

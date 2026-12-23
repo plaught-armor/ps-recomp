@@ -155,7 +155,9 @@ try {
 	let page = await openTry();
 	check(await worker(page, "/ps-recomp/try/"), "the test version's first load ends with its own service worker");
 	check(/^Test version [0-9a-f]{7}\b/.test(await page.locator("#ph-version").textContent()), "it says it is a test version, and its commit", await page.locator("#ph-version").textContent());
-	check((await page.locator("#ph-count").textContent()) === "0 discs", "it sees none of the normal player's discs", await tiles(page));
+	const own = async (p) => new Set(Object.keys((await kept(p)).try).map((k) => /^opfs try\/discs\/([^/]+)/.exec(k)?.[1]).filter(Boolean)).size;
+	check((await own(page)) === 0 && !(await tiles(page)).includes("save.iso"), "it sees none of the normal player's discs", await tiles(page));
+	check((await page.locator("#ph-count").textContent()) === "1 PS2, 1 PS1", "and offers the two free ones", await page.locator("#ph-count").textContent());
 	await page.waitForTimeout(1500); // the shell's fetches
 	await page.reload();
 	await ready(page);
@@ -169,7 +171,7 @@ try {
 	check(true, `one tap plays ${free}`);
 	await page.waitForTimeout(3000);
 	await quit(page);
-	check((await tiles(page)).includes(free) && (await page.locator("#ph-count").textContent()) === "1 disc", "and it is stored");
+	check((await tiles(page)).includes(free) && (await own(page)) === 1, "and it is stored", await own(page));
 	await page.tap(`[data-key="${free1}"] .ph-tile`);
 	await page.tap(`[data-key="${free1}"] .ph-tile`);
 	await playing(page);
@@ -294,7 +296,7 @@ try {
 	server.closeAllConnections();
 	await new Promise((resolve) => server.close(resolve));
 	page = await openTry();
-	check((await page.locator("#ph-count").textContent()) === "2 discs", "with no network the test version starts, its discs there", await page.locator("#ph-count").textContent());
+	check((await own(page)) === 2 && (await page.locator("#ph-count").textContent()) === "1 PS2, 1 PS1", "with no network the test version starts, its discs there", await page.locator("#ph-count").textContent());
 	check(await page.evaluate(async () => {
 		const i = new Image();
 		i.src = "free/cover-ps2.jpg";
@@ -309,7 +311,7 @@ try {
 	// The library by keyboard, then by a controller.
 	const at = (p) => p.evaluate(() => document.querySelector(".ph-item.on")?.dataset.key ?? "disc");
 	const front = (p) => p.evaluate(() => ["opts", "saves", "remove"].find((id) => !document.getElementById(`ph-${id}`).hidden) ?? "");
-	const caps = (p) => p.evaluate(() => [...document.querySelectorAll("#ph-foot kbd")].map((e) => e.textContent || e.querySelector("svg").getAttribute("class")).join(" "));
+	const caps = (p) => p.evaluate(() => [...document.querySelectorAll("#ph-foot button:not([hidden]) kbd")].map((e) => e.textContent || e.querySelector("svg").getAttribute("class")).join(" "));
 	const lib = await context.newPage();
 	await lib.addInitScript(() => {
 		window.pads = [];

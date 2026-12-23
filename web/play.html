@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#454543">
+<meta name="theme-color" content="#5a5a55">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -75,18 +75,19 @@ test version's page on every device. -->
 <div id="ph-refused" class="ph-card ph-bad" role="alert" hidden></div>
 <ul id="ph-discs" aria-label="Your games"><li id="ph-insert" class="ph-item"><label id="ph-pick"><input id="ph-disc" type="file" multiple aria-label="Insert a disc"><i class="ph-cd"></i><span>Insert a disc</span></label></li></ul>
 <button id="ph-continue" type="button" hidden><canvas width="320" height="240"></canvas><span><b></b><i></i><small></small></span></button>
-<p id="ph-first" class="ph-card" hidden></p>
 <div id="ph-hint" class="ph-card" hidden>
 <h2 id="ph-hint-title"></h2>
 <p id="ph-hint-text"></p>
 <div class="ph-row"><button id="ph-install" type="button" class="ph-main" hidden>Install</button>
 <button id="ph-hint-no" type="button">Not now</button></div>
 </div>
+<p id="ph-first" class="ph-card" hidden></p>
 </div>
 <footer id="ph-foot">
 <button id="ph-go" type="button" aria-keyshortcuts="Enter"><kbd aria-hidden="true"></kbd><span>Play</span></button>
 <button id="ph-opts-open" type="button" aria-keyshortcuts="S"><kbd aria-hidden="true"></kbd><span>Options</span></button>
 <button id="ph-saves-open" type="button" aria-keyshortcuts="A"><kbd aria-hidden="true"></kbd><span>Saves</span></button>
+<button id="ph-page" type="button" aria-keyshortcuts="PageDown" hidden><kbd aria-hidden="true"></kbd><span>Page</span></button>
 <p id="ph-version" hidden></p>
 </footer>
 </section>
@@ -165,7 +166,7 @@ switch on its side, or Silent Mode in Control Centre. The game&rsquo;s menu
 can turn that off.</p>
 </details>
 <p id="ph-built"></p>
-<button id="ph-opts-close" type="button">Back</button>
+<button id="ph-opts-close" type="button">Back<kbd class="keys" aria-hidden="true">Esc</kbd></button>
 </div>
 </section>
 <section id="ph-remove" class="ph-over" role="alertdialog" aria-label="Remove this disc?" hidden>
@@ -182,9 +183,9 @@ can turn that off.</p>
 <h2>Saves</h2>
 <h3></h3>
 <div class="ph-save"><canvas width="320" height="240"></canvas><p>Place in the game<span id="ph-save-place"></span></p></div>
-<div class="ph-save"><i class="ph-memcard" aria-hidden="true"></i><p>Memory card 1<span id="ph-save-card1"></span></p></div>
-<div class="ph-save"><i class="ph-memcard" aria-hidden="true"></i><p>Memory card 2<span id="ph-save-card2"></span></p></div>
-<button id="ph-saves-close" type="button">Back</button>
+<p class="ph-value">Memory card 1<span id="ph-save-card1"></span></p>
+<p class="ph-value">Memory card 2<span id="ph-save-card2"></span></p>
+<button id="ph-saves-close" type="button">Back<kbd class="keys" aria-hidden="true">Esc</kbd></button>
 </div>
 </section>
 <section id="ph-chosen" class="ph-over" role="dialog" aria-label="The disc you picked" hidden>
