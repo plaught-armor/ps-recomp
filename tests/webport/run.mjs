@@ -7,8 +7,8 @@
 //
 // Needs a tree with no changes (a build with changes takes no converted
 // code), clang, ld.lld, llvm-objcopy, genisoimage, and for chromium
-// playwright, for webkit WebKitGTK's WebKitWebDriver and MiniBrowser on a
-// display (xvfb-run). --built takes the page and discs already in the work
+// playwright, for webkit WebKitGTK's MiniBrowser on a display (xvfb-run; its
+// screenshots want ImageMagick's import). --built takes the page and discs already in the work
 // dir. WEB_OPT is web/build.sh's.
 //
 // Each browser: the port's name, text and options are on the page; the
@@ -21,7 +21,7 @@
 // all is the FLAT build's of the port (docs/testing.md).
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,15 +48,22 @@ const WAIT = Number(process.env.WAIT ?? 240) * 1000;
 
 // A static host, with the headers a page needs to be isolated.
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".txt": "text/plain" };
+const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" };
+// webkit()'s own paths while it runs: name -> (req, res).
+const drives = new Map();
 const server = createServer((req, res) => {
 	const name = new URL(req.url, "http://x").pathname.slice(1) || "index.html";
+	const drive = drives.get(name) ?? (/^cmd-\d+\.js$/.test(name) ? drives.get("cmd-") : undefined);
+	if (drive) {
+		if (name.endsWith(".js")) res.setHeader("Content-Type", "text/javascript");
+		for (const [k, v] of Object.entries(ISOLATED)) res.setHeader(k, v);
+		return drive(req, res);
+	}
 	const path = join(site, name);
 	if (!/^[\w.-]+$/.test(name) || !existsSync(path)) return res.writeHead(404).end();
-	res.writeHead(200, {
-		"Content-Type": TYPES[extname(name)] ?? "application/octet-stream",
-		"Cross-Origin-Opener-Policy": "same-origin",
-		"Cross-Origin-Embedder-Policy": "require-corp",
-	}).end(readFileSync(path));
+	let body = readFileSync(path);
+	if (drives.size && name === "index.html") body = String(body).replace("</body>", '<script type="module" src="drive.js"></script></body>');
+	res.writeHead(200, { "Content-Type": TYPES[extname(name)] ?? "application/octet-stream", ...ISOLATED }).end(body);
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const URL_ = `http://127.0.0.1:${server.address().port}/`;
@@ -88,31 +95,89 @@ async function chromium() {
 		close: () => browser.close(),
 	};
 }
+// A WebKitWebDriver session is private and has no storage, so this is a
+// MiniBrowser with a profile of its own, driven by a script this server adds
+// to the page: it asks for /cmd, runs it as a module (the page's CSP allows
+// no eval) and posts what it gave.
 async function webkit() {
-	const port = 4400 + (process.pid % 500);
-	// WebKitGTK gives a page no SharedArrayBuffer without this.
-	const driver = spawn("WebKitWebDriver", [`--port=${port}`], { stdio: "ignore", env: { ...process.env, JSC_useSharedArrayBuffer: "1" } });
-	await sleep(1500);
-	const rq = async (method, path, body) => {
-		const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, body: body && JSON.stringify(body), headers: { "Content-Type": "application/json" } });
-		const { value } = await r.json();
-		if (!r.ok) throw new Error(`${path}: ${JSON.stringify(value).slice(0, 300)}`);
-		return value;
+	const home = join(out, "webkit-home");
+	rmSync(home, { recursive: true, force: true });
+	mkdirSync(home);
+	let asked = null; // the page's open /cmd request
+	let next = null; // the command for it: {id, body}
+	let waiting = null; // its {id, resolve, reject}
+	let ids = 0;
+	let loads = 0;
+	const hand = () => {
+		if (!asked || !next) return;
+		asked.writeHead(200, { "Content-Type": "text/plain", ...ISOLATED }).end(String(next.id));
+		asked = null;
 	};
+	drives.set("drive.js", (req, res) => {
+		loads++;
+		res.end(`for (;;) {
+			const id = await (await fetch("cmd", { cache: "no-store" })).text();
+			let r;
+			try { r = { value: await (await import("./cmd-" + id + ".js")).default() }; } catch (e) { r = { error: String(e) }; }
+			await fetch("did", { method: "POST", body: JSON.stringify({ id: Number(id), ...r }) });
+		}`);
+	});
+	drives.set("cmd", (req, res) => {
+		asked = res;
+		hand();
+	});
+	drives.set("cmd-", (req, res) => {
+		const { body } = next;
+		next = null;
+		res.end(`export default async () => { ${body} }`);
+	});
+	drives.set("disc.bin", (req, res) => res.end(readFileSync(picked)));
+	drives.set("did", (req, res) => {
+		let text = "";
+		req.on("data", (d) => (text += d)).on("end", () => {
+			res.end();
+			const r = JSON.parse(text);
+			if (r.id !== waiting?.id) return;
+			if (r.error) waiting.reject(new Error(r.error));
+			else waiting.resolve(r.value);
+		});
+	});
+	let picked = null;
+	const js = (body) => new Promise((resolve, reject) => {
+		const id = ++ids;
+		waiting = { id, resolve, reject };
+		next = { id, body };
+		setTimeout(() => reject(new Error("the page does not answer")), 60000).unref();
+		hand();
+	});
 	const binary = process.env.MINIBROWSER ?? "/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser";
-	const { sessionId } = await rq("POST", "/session", { capabilities: { alwaysMatch: { "webkitgtk:browserOptions": { binary, args: ["--automation"] } } } });
-	const s = `/session/${sessionId}`;
+	// WebKitGTK gives a page no SharedArrayBuffer without JSC's option.
+	const env = { ...process.env, JSC_useSharedArrayBuffer: "1", HOME: home, XDG_DATA_HOME: `${home}/d`, XDG_CACHE_HOME: `${home}/c`, XDG_CONFIG_HOME: `${home}/g` };
+	const features = "--features=+FileSystem,+StorageAPI,+StorageAPIEstimate,+FileSystemWritableStream,+AccessHandle";
+	let browser = null;
 	return {
-		go: () => rq("POST", `${s}/url`, { url: URL_ }),
-		js: (body) => rq("POST", `${s}/execute/sync`, { script: body, args: [] }),
-		pick: async (path) => {
-			const el = Object.values(await rq("POST", `${s}/element`, { using: "css selector", value: "#disc" }))[0];
-			await rq("POST", `${s}/element/${el}/value`, { text: path });
+		go: async () => {
+			const n = loads;
+			if (browser) {
+				js("setTimeout(() => location.reload(), 100)").catch(() => {});
+			} else {
+				browser = spawn(binary, [features, URL_], { stdio: "ignore", env });
+			}
+			for (const end = Date.now() + 60000; loads === n; await sleep(100)) if (Date.now() > end) throw new Error("the page does not load");
 		},
-		shot: async (path) => writeFileSync(path, Buffer.from(await rq("GET", `${s}/screenshot`), "base64")),
+		js,
+		pick: (path) => {
+			picked = path;
+			return js(`const b = await (await fetch("disc.bin", { cache: "no-store" })).blob();
+				const t = new DataTransfer(); t.items.add(new File([b], ${JSON.stringify(path.split("/").at(-1))}));
+				const i = document.getElementById("disc"); i.files = t.files; i.dispatchEvent(new Event("change", { bubbles: true }));`);
+		},
+		shot: async (path) => {
+			spawnSync("import", ["-window", "root", path], { stdio: "ignore" });
+		},
 		close: async () => {
-			await rq("DELETE", s).catch(() => {});
-			driver.kill();
+			browser?.kill();
+			drives.clear();
 		},
 	};
 }
