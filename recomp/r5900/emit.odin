@@ -73,13 +73,12 @@ vu0_ctrl :: proc(n: u8, read: bool) -> string {
 		return read ? fmt.tprintf("u32(vu.vu0.vi[%d])", n) : fmt.tprintf("vu.vu0_ctrl_write(%d, %%s)", n)
 	case 16:     return read ? "vu.vu0_ctrl_read(16)" : "vu.vu0_ctrl_write(16, %s)" // stale bits (vu0_status_stale)
 	case 17:     return read ? "vu.vu0.mac" : ""
-	case 18:     return read ? "vu.vu0.clip" : "vu.vu0.clip = %s"
+	case 18:     return read ? "vu.vu0.clip" : "vu.vu0.clip = %s & 0xffffff"
 	case 20:     return read ? "vu.vu0.r" : "vu.vu0.r = %s & 0x7fffff"
 	case 21:     return read ? "transmute(u32)vu.vu0.i" : "vu.vu0.i = transmute(f32)%s"
 	case 22:     return read ? "transmute(u32)vu.vu0.q" : "vu.vu0.q = transmute(f32)%s"
-	case 26:     return read ? "vu.vu0.tpc" : ""
-	case 27:     return read ? "vu.vu0.cmsar" : "vu.vu0.cmsar = %s"
-	case 28:     return read ? "vu.vu0.fbrst" : "vu.vu0.fbrst = %s"
+	case 26:     return read ? "vu.vu0.tpc >> 3" : ""
+	case 27:     return read ? "vu.vu0.cmsar" : "vu.vu0.cmsar = %s & 0xffff"
 	case 29:     return read ? "u32(vu.vu0_parked)" : "" // VPU-STAT
 	case 31:     return read ? "vu.vu1.cmsar" : ""
 	}

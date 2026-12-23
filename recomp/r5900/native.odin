@@ -823,6 +823,7 @@ inline_op :: proc(a: ^native.Asm, i: Insn) -> bool {
 			native.call(a, "vu.ctrl_read", .A)
 		} else if f, ok := vu0_ctrl(rd, true); ok {
 			native.imp_load(a, .A, f)
+			if rd == 26 {native.alu_imm(a, .Shr, .A, 3)}
 		} else {
 			native.mov_imm(a, .A, 0)
 		}
@@ -837,7 +838,11 @@ inline_op :: proc(a: ^native.Asm, i: Insn) -> bool {
 			native.call(a, "vu.ctrl_write", .A, .B)
 		} else if f, ok := vu0_ctrl(rd, false); ok {
 			get(a, .A, rt)
-			if rd == 20 {native.alu_imm(a, .And, .A, 0x7fffff)}
+			switch rd {
+			case 18: native.alu_imm(a, .And, .A, 0xffffff)
+			case 20: native.alu_imm(a, .And, .A, 0x7fffff)
+			case 27: native.alu_imm(a, .And, .A, 0xffff)
+			}
 			native.imp_store(a, f, .A)
 		}
 	case .LQC2, .SQC2:
@@ -1609,8 +1614,9 @@ fpu_compare :: proc(a: ^native.Asm, c: native.Cond, fs, ft: u32) {
 
 // The import holding VU0 control register n (16 up) as vu.vu0_ctrl_read
 // reads it (read) or vu0_ctrl_write writes it, else false: the read-only
-// ones on a write, and those that read as 0. A write to R keeps its low
-// 23 bits; CMSAR1's is the caller's.
+// ones on a write, and those that read as 0. The caller masks a write to
+// the bits the register has and shifts TPC down to pairs; a write to
+// CMSAR1 is its own.
 @(private = "file")
 vu0_ctrl :: proc(n: u8, read: bool) -> (string, bool) {
 	switch n {
@@ -1622,7 +1628,6 @@ vu0_ctrl :: proc(n: u8, read: bool) -> (string, bool) {
 	case 22: return "vu.q", true
 	case 26: return "vu.tpc", read
 	case 27: return "vu.cmsar", true
-	case 28: return "vu.fbrst", true
 	case 31: return "vu.cmsar1", read
 	}
 	return "", false

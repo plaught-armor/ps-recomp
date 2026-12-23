@@ -811,7 +811,8 @@ stalls :: proc() {
 // before Q and P landed at their cycles). A mismatch prints the table.
 @(private = "file")
 qp_faithful :: proc() {
-	// Hashes from main 20a209f, which ticked q_wait/p_wait down each pair.
+	// Hashes from main 20a209f, which ticked q_wait/p_wait down each pair;
+	// the 28th and 29th, ESIN's, since it is summed as the console does.
 	WANT := []u64{
 		0xa2d807d0139a427f, 0xbce94e42b91bc5cb, 0xbce94e42b91bc5cb, 0xbce94e42b91bc5cb,
 		0x030ed270c9b8fdab, 0x030ed270c9b8fdab, 0x030ed270c9b8fdab, 0x030ed270c9b8fdab,
@@ -819,8 +820,8 @@ qp_faithful :: proc() {
 		0xad49feb95095e90b, 0xad49feb95095e90b, 0xad49feb95095e90b, 0xad49feb95095e90b,
 		0xad49feb95095e90b, 0xad49feb95095e90b, 0xad49feb95095e90b, 0xad49feb95095e90b,
 		0xad49feb95095e90b, 0xad49feb95095e90b, 0xad49feb95095e90b, 0xad49feb95095e90b,
-		0xad49feb95095e90b, 0xad49feb95095e90b, 0xaaaba556bdf88762, 0xef56e2d8d78ae1db,
-		0xf37c3769fba1431f, 0x2ec1d6ea53e88762, 0xb23c51f890688762, 0x2ec1d6ea53e88762,
+		0xad49feb95095e90b, 0xad49feb95095e90b, 0xaaaba556bdf88762, 0xc4aab8c8525f5e11,
+		0x1ae7ea17f3b91125, 0x2ec1d6ea53e88762, 0xb23c51f890688762, 0x2ec1d6ea53e88762,
 		0xb23c51f890688762, 0x2ec1d6ea53e88762, 0xb23c51f890688762, 0x2ec1d6ea53e88762,
 		0xb23c51f890688762, 0x2ec1d6ea53e88762, 0xb23c51f890688762, 0x2ec1d6ea53e88762,
 		0xb23c51f890688762, 0x2ec1d6ea53e88762, 0xb23c51f890688762, 0x2ec1d6ea53e88762,
@@ -1663,6 +1664,58 @@ mfifo_hold :: proc() {
 	if gs.state.regs[0x40] != 0x6666 || gif_chcr^ & 0x100 != 0 || mem.dmac_stat & (1 << mem.DMA_GIF) == 0 {
 		fail("mfifo hold: MSKPATH3 off: GS 40 %x, CHCR %08x, stat %08x, want 6666, STR clear, GIF done", gs.state.regs[0x40], gif_chcr^, mem.dmac_stat)
 	}
+}
+
+// The EFU's series against the console's results in ps2autotests
+// vu/lower/efu: within 16 units of the last place, which the libm functions
+// they are not (EEXP(pi) comes out 0.0432) miss.
+@(private = "file")
+efu_series :: proc() {
+	Case :: struct {key: u32, x, want: u32}
+	for c in ([?]Case {
+		{0x7d, 0x3f800000, 0x3f490fda}, {0x7d, 0x3fc90fdb, 0x3f807f4c}, {0x7d, 0x40490fdb, 0x3fa19dc4}, {0x7d, 0x7f7fffff, 0x3fc90fd9},
+		{0x7c, 0, 0}, {0x7c, 0x3f800000, 0x3f576aa4}, {0x7c, 0xbf800000, 0xbf576aa4}, {0x7c, 0x3fc90fdb, 0x3f800000},
+		{0x7e, 0, 0x3f800000}, {0x7e, 0x3f800000, 0x3ebc5abf}, {0x7e, 0xbf800000, 0x402df0aa}, {0x7e, 0x40490fdb, 0x3d310121}, {0x7e, 0x7f7fffff, 0},
+	}) {
+		got := transmute(u32)vu.vu_series(c.key, transmute(f32)c.x)
+		if abs(i64(got) - i64(c.want)) > 16 {fail("efu %02x of %08x: %08x, the console's %08x", c.key, c.x, got, c.want)}
+	}
+}
+
+// VCLIP's judgment, from its words: exponent 255 is a large number, not a
+// NaN that compares with nothing, and exponent 0 a zero.
+@(private = "file")
+clip_bits :: proc() {
+	Case :: struct {s: [4]u32, w, want: u32}
+	for c in ([?]Case {
+		{{0x7fffffff, 0x7fffffff, 0x7fffffff, 0}, 0xbf800000, 0x15},
+		{{0xffffffff, 0xffffffff, 0xffffffff, 0}, 0x3f800000, 0x2a},
+		{{0x3f800001, 0xbf800001, 0x3f800000, 0}, 0xbf800000, 0x09},
+		{{0x007fffff, 0x807fffff, 0x00000001, 0}, 0, 0},
+		{{0x00800000, 0x80800000, 0, 0}, 0x007fffff, 0x09},
+		{{0x7fffffff, 0xffffffff, 0x7f800000, 0}, 0x7fffffff, 0},
+	}) {
+		if got := vu.vu_clip(c.s, c.w); got != c.want {fail("clip %08x by %08x: %02x, want %02x", c.s, c.w, got, c.want)}
+	}
+}
+
+// The bits CTC2 reaches of VU0's control registers, and TPC in pairs.
+@(private = "file")
+vu0_ctrl_bits :: proc() {
+	v := &vu.vu0
+	saved := v.status
+	v.status = 0x03f
+	vu.vu0_ctrl_write(16, 0xfffff540)
+	if got := vu.vu0_ctrl_read(16); got != 0x57f {fail("CTC2 status: %x, want its low six bits kept", got)}
+	v.status = saved
+	for c in ([?][2]u32{{18, 0xffffff}, {20, 0x7fffff}, {27, 0xffff}, {17, 0x111}, {28, 0}}) {
+		v.mac = 0x111
+		vu.vu0_ctrl_write(u8(c[0]), 0xffffffff)
+		// R reads back with its fixed exponent.
+		if got := vu.vu0_ctrl_read(u8(c[0])); got & 0x7fffff != c[1] & 0x7fffff || c[0] != 20 && got != c[1] {fail("CTC2 %d: %x, want %x", c[0], got, c[1])}
+	}
+	v.tpc, v.clip, v.cmsar = 0x2a8, 0, 0
+	if got := vu.vu0_ctrl_read(26); got != 0x55 {fail("CFC2 TPC: %x, want 55", got)}
 }
 
 // VU0's window onto VU1's registers: a VU0 LQ or SQ at a quadword address
@@ -2775,6 +2828,9 @@ main :: proc() {
 	mfifo()
 	mfifo_hold()
 	window()
+	efu_series()
+	clip_bits()
+	vu0_ctrl_bits()
 	kick_latch()
 	wide_batch()
 	lazy_flags()
