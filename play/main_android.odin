@@ -34,6 +34,10 @@ ANDROID_FORGET :: 0x8001
 // the console quit (core/back.odin).
 ANDROID_RELAUNCH :: 0x8002
 
+// The message that has the activity do what Back does (PlayActivity.MENU):
+// the touch pad's MENU button.
+ANDROID_MENU :: 0x8010
+
 @(export)
 SDL_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {
 	context = runtime.default_context()
@@ -75,6 +79,7 @@ SDL_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {
 	// dialog comes from there too.
 	core.exit_hook = game_failed
 	core.back_relaunch_hook = relaunch
+	core.touch_menu = menu
 	status := run(args)
 	if status == 0 && android_disc != "" {
 		status = run({args[0], android_disc})
@@ -107,6 +112,17 @@ game_failed_box :: proc(text: cstring) {
 	if sdl.ShowSimpleMessageBox({.ERROR}, "ps-recomp", text, nil) != 0 {
 		fmt.eprintln("android: SDL_ShowSimpleMessageBox:", sdl.GetError())
 	}
+}
+
+// Ask the player whether to leave the game, as Back does. Called on the
+// game's thread, from any stack.
+@(private = "file")
+menu :: proc() {
+	core.on_host_stack(proc(_: rawptr) {
+		if sdl.AndroidSendMessage(ANDROID_MENU, 0) != 0 {
+			fmt.eprintln("android: no menu:", sdl.GetError())
+		}
+	})
 }
 
 // Ask the activity to start the app again once this process ends, and wait

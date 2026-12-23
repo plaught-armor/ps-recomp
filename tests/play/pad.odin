@@ -100,11 +100,17 @@ places_check :: proc(name, what: string, p: ui.Pad_Places, w, h: f32, inset: [4]
 }
 
 @(private = "file")
+menus: int
+
+@(private = "file")
 test_pad_touch :: proc() {
 	name :: "pad_touch"
 	was := core.touch_sticks
 	core.touch_sticks = true
 	defer core.touch_sticks = was
+	check(name, core.pad_layout(1080, 2340).menu == {}, "no MENU where nothing is behind it")
+	core.touch_menu = proc() {menus += 1}
+	defer core.touch_menu = nil
 	now: u64
 	put :: proc(kind: core.Finger_Kind, id: i64, p: [2]f32, w, h: i32, now: ^u64) {
 		core.finger_put(kind, id, p / {f32(w), f32(h)}, u32(now^ * 17))
@@ -125,6 +131,29 @@ test_pad_touch :: proc() {
 			check(name, core.touch_held() == {k.button}, fmt.tprintf("%d x %d: %v holds %v", w, h, k.button, core.touch_held()))
 			put(.Up, 1, {k.cx, k.cy}, w, h, &now)
 		}
+		// MENU: 44 points for a finger, on its lift, with no button held and no
+		// stick leaned; slid off it, nothing.
+		m := l.menu
+		u := f32(min(w, h)) / 393
+		menus = 0
+		for off in ([?][2]f32{{}, {0, min(22 * u, m[3] + l.slack) - 1}, {22 * u, 0}, {-22 * u, 0}}) {
+			at := m.xy + off
+			if core.pad_button_bits(l, at.x, at.y) != {} {
+				continue
+			}
+			was := menus
+			put(.Down, 3, at, w, h, &now)
+			check(name, core.touch_held() == {} && menus == was, fmt.tprintf("%d x %d: MENU waits for the lift", w, h))
+			put(.Up, 3, at, w, h, &now)
+			check(name, menus == was + 1, fmt.tprintf("%d x %d: MENU at %v", w, h, off))
+		}
+		check(name, menus >= 3, fmt.tprintf("%d x %d: MENU answered %d times", w, h, menus))
+		was := menus
+		put(.Down, 3, m.xy, w, h, &now)
+		put(.Move, 3, {f32(w) / 2, f32(h) / 2}, w, h, &now)
+		left, right := core.touch_tilts()
+		put(.Up, 3, {f32(w) / 2, f32(h) / 2}, w, h, &now)
+		check(name, menus == was && left == {} && right == {}, fmt.tprintf("%d x %d: slid off MENU", w, h))
 		// A stick from its middle, its edge and well beside it, both at once,
 		// while a button is held.
 		put(.Down, 9, {l.face[2].cx, l.face[2].cy}, w, h, &now)

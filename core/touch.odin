@@ -95,6 +95,8 @@ Touch_Finger :: struct {
 	at:       u32,
 	// The port's own: a swipe's axis, once it has set off.
 	axis:     u8,
+	// Put down on the menu's button, which acts once it is lifted there.
+	menu:     bool,
 	// Its screen is gone (touch_flush): it does nothing more until lifted.
 	spent:    bool,
 }
@@ -118,6 +120,10 @@ Touch_Call :: enum u8 {
 // A port's own touch controls: told of each finger the pad does not take,
 // and of each press. Nil, the pad is all.
 touch_port: proc(call: Touch_Call, l: Pad_Layout, f: ^Touch_Finger, p: [2]f32) -> bool
+
+// Open what the player leaves the game by, for the pad's MENU button. Nil,
+// there is no such button. Called on the game's thread.
+touch_menu: proc()
 
 // A touch screen's controls are shown and take its fingers.
 touch_ui: bool
@@ -171,6 +177,9 @@ Pad_Layout :: struct {
 	// The sticks at rest, left and right, their rings' middle and radius; no
 	// size without touch_sticks.
 	sticks:     [2][3]f32,
+	// The menu's button: its middle and half its size; no size without
+	// touch_menu, or on a port's own controls.
+	menu:       [4]f32,
 	// How far outside a bar or a thumb's key a finger still has it.
 	slack:      f32,
 	// Where the game's picture goes: the whole screen, or upright its top.
@@ -214,6 +223,9 @@ pad_layout :: proc(w, h: i32) -> (l: Pad_Layout) {
 	for &s, i in l.sticks {
 		s = {p.sticks[i].x, p.sticks[i].y, p.sticks[i].hw}
 	}
+	if m := p.at[.Menu]; touch_menu != nil && !touch_own {
+		l.menu = {m.x, m.y, m.hw, m.hh}
+	}
 	l.slack = p.slack
 	l.box = {0, 0, w, h}
 	if touch_own {
@@ -237,6 +249,20 @@ pad_picture :: proc(l: Pad_Layout, cw, ch: i32) -> (r: sdl.Rect, scale: f32) {
 // Whether a finger put down here takes the d-pad.
 pad_on_dpad :: proc(l: Pad_Layout, x, y: f32) -> bool {
 	return math.hypot(x - l.dx, y - l.dy) <= 1.35 * l.dr
+}
+
+// Whether a finger here is on the menu's button, or beside it and on no other.
+pad_on_menu :: proc(l: Pad_Layout, x, y: f32) -> bool {
+	if l.menu == {} {
+		return false
+	}
+	for s in l.sticks {
+		if math.hypot(x - s.x, y - s.y) < s.z {
+			return false
+		}
+	}
+	ox, oy := abs(x - l.menu[0]) - l.menu[2], abs(y - l.menu[1]) - l.menu[3]
+	return ox <= 0 && oy <= 0 || ox <= l.slack && oy <= l.slack && pad_button_bits(l, x, y) == {} && !pad_on_dpad(l, x, y)
 }
 
 // The directions a finger steering the d-pad holds: the arm it points to,
@@ -300,6 +326,12 @@ touch_env :: proc() {
 		height, hok := strconv.parse_int(h)
 		if wok && hok && width > 0 && height > 0 {
 			touch_ui, touch_window = true, {i32(width), i32(height)}
+		}
+	}
+	when ODIN_PLATFORM_SUBTARGET != .Android {
+		// There is no menu behind it on a desktop: it is there to be seen.
+		if touch_ui && touch_menu == nil {
+			touch_menu = proc() {fmt.eprintln("pad: MENU")}
 		}
 	}
 	if spec := env("FINGER"); spec != "" {
@@ -421,6 +453,10 @@ touch_apply :: proc(l: Pad_Layout, e: Touch_Event, now: u64) {
 		}
 		f := &touch_fingers[slot]
 		f^ = {id = e.id, down = true}
+		if pad_on_menu(l, p.x, p.y) {
+			f.menu = true
+			return
+		}
 		if !port_call(.Down, l, f, p) {
 			f.dpad = pad_on_dpad(l, p.x, p.y)
 			f.bits = f.dpad ? pad_dpad_bits(l, p.x, p.y) : pad_button_bits(l, p.x, p.y)
@@ -442,6 +478,9 @@ touch_apply :: proc(l: Pad_Layout, e: Touch_Event, now: u64) {
 	case .Move:
 		if slot >= 0 && !touch_fingers[slot].spent {
 			f := &touch_fingers[slot]
+			if f.menu {
+				return
+			}
 			if f.screen {
 				touch_drag(l, f, p)
 				return
@@ -460,6 +499,13 @@ touch_apply :: proc(l: Pad_Layout, e: Touch_Event, now: u64) {
 		if slot >= 0 {
 			f := touch_fingers[slot]
 			touch_fingers[slot] = {}
+			if f.menu {
+				// Slid off it, the finger thought better of it.
+				if touch_menu != nil && pad_on_menu(l, p.x, p.y) {
+					touch_menu()
+				}
+				return
+			}
 			if f.screen && !f.dragging && e.ms - f.at <= TOUCH_TAP_MS {
 				port_call(.Tap, l, &f, f.start)
 			}

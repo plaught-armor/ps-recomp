@@ -272,6 +272,10 @@ the edge), everything but Select and Start is off the picture.
   button takes that side's stick from where it lands: nothing leans until it
   moves. Near the stick it leans where it stands; far from it, it is drawn under
   the finger until lifted. A pad without sticks has none, nor L3 and R3.
+- **MENU** is in the middle: at the bottom between the sticks upright, at the top
+  on its side. It acts when the finger is lifted on it, and does what Android's
+  Back does in a game: the game waits, and the player is asked whether to go back
+  to the library.
 - A port's own buttons ([porting](porting.md)) keep the d-pad and the picture
   where they were laid out for.
 
