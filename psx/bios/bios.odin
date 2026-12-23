@@ -3,7 +3,6 @@
 package psx_bios
 
 import "core:fmt"
-import "core:strings"
 
 import "ps:core"
 import cpu "../cpu"
@@ -25,6 +24,8 @@ bios: struct {
 	// The pad driver's vblank handler is in chain 2 (StartPAD or StartCARD
 	// until StopPAD or StopCARD).
 	sio0:      bool,
+	// SetIrqAutoAck flags, by interrupt number.
+	irq_ack:   [11]bool,
 	// ChangeClearPad flag: that handler acknowledges vblank.
 	pad_ack:   bool,
 	// The pad driver reads the pads (InitPAD, until libpad stops it through
@@ -37,6 +38,24 @@ bios: struct {
 	// The PCB pointed at no open thread's TCB on an exception return
 	// (preempt), warned about once.
 	pcb_warn:  bool,
+	// The error of the last file call, for B(54h) and B(55h).
+	last_error: u32,
+	// C(1Ah) set_card_find_mode and C(1Dh) get_card_find_mode.
+	card_find: u32,
+	// The port the last low-level call named, for B(58h) _card_chan.
+	last_card_port: u32,
+	// The head position A(78h) CdAsyncSeekL set: minutes, seconds and frames
+	// in BCD.
+	cd_async_at: u32,
+	// The last firstfile's device was the disc: nextfile's too.
+	searching_cd: bool,
+	// The open files of the disc, chdir's directory, and firstfile's pattern
+	// with the entry nextfile goes on from.
+	cd: struct {
+		files:       [CD_FDS]Cd_File,
+		dir, search: Cd_Path,
+		next:        int,
+	},
 }
 
 // Host input and GPU, set by package psx (hooks.odin) so this package does
@@ -44,7 +63,7 @@ bios: struct {
 pad_game: proc() -> u16
 // Analog stick positions, x right and y down, each in -1..1.
 sticks: proc() -> (left, right: [2]f32)
-pad_rumble: proc(small: bool, large: u8)
+pad_rumble: proc(n: int, small: bool, large: u8)
 gp0_write: proc(w: u32)
 
 // The seed of the BIOS rand() (A0:2F), where the game's random numbers come
@@ -77,15 +96,18 @@ bios_pad_vblank :: proc() {
 	if !bios.pad_read {
 		return
 	}
-	if bios.pad_buf[0] != 0 {
-		b := ~pad_game()
-		cpu.w8(bios.pad_buf[0], 0x00)
-		cpu.w8(bios.pad_buf[0] + 1, 0x41)
-		cpu.w8(bios.pad_buf[0] + 2, u8(b >> 8))
-		cpu.w8(bios.pad_buf[0] + 3, u8(b))
-	}
-	if bios.pad_buf[1] != 0 {
-		cpu.w8(bios.pad_buf[1], 0xff)
+	for buf, port in bios.pad_buf {
+		if buf == 0 {continue}
+		n := pad_at(port, 0)
+		if n < 0 {
+			cpu.w8(buf, 0xff)
+			continue
+		}
+		pad.on = n
+		id, _ := pad_command(0x42)
+		cpu.w8(buf, 0x00)
+		cpu.w8(buf + 1, id)
+		for v, k in pad_on().data[:pad_on().size] {cpu.w8(buf + 2 + u32(k), v)}
 	}
 	if bios.pad_word != 0 {
 		cpu.w32(bios.pad_word, pad_dr())
@@ -93,13 +115,28 @@ bios_pad_vblank :: proc() {
 }
 
 // B(16h) button word: port 1's first button byte in bits 8-15 and its second
-// in bits 0-7, active-low; port 2, absent, reads 0xffff.
+// in bits 0-7, active-low; port 2 the same in the high half, 0xffff when no
+// pad is there.
 @(private)
 pad_dr :: proc() -> u32 {
-	return 0xffff0000 | u32(~pad_game())
+	v: u32 = 0xffff0000 | u32(~pad_game())
+	if n := pad_at(1, 0); n >= 0 {
+		held, _, _ := pad_state(n)
+		v = v & 0xffff | u32(~held) << 16
+	}
+	return v
 }
 
 bios_a :: proc(fn: u32) {
+	if to := table_patched(0xa0, fn); to != 0 {
+		cpu.call(to)
+		return
+	}
+	kernel_a(fn)
+}
+
+@(private)
+kernel_a :: proc(fn: u32) {
 	if .Bios in core.trace.active {
 		core.tracef(.Bios, "A(%02xh) a0=%x a1=%x a2=%x ra=%x", fn, arg(0), arg(1), arg(2), cpu.state.r[31])
 	}
@@ -122,6 +159,8 @@ bios_a :: proc(fn: u32) {
 		ret(libc.atob(arg(0), arg(1)))
 	case 0x13:
 		bios_setjmp(arg(0))
+	case 0x14:
+		longjmp(arg(0), arg(1))
 	case 0x15:
 		ret(libc.strcat(arg(0), arg(1)))
 	case 0x16:
@@ -193,12 +232,36 @@ bios_a :: proc(fn: u32) {
 		ret(exec_load(cpu.mem_cstring(arg(0)), arg(1), fn == 0x42))
 	case 0x43:
 		exec(arg(0), arg(1), arg(2))
-	case 0x44, 0x72:
-	// FlushCache, CdRemove: nothing to do.
+	case 0x44:
+		// FlushCache: a program calls it when it has written code, its own
+		// exception handler for one (plain_wanted).
+	case 0x55, 0x56, 0x71, 0x72, 0x95:
+	// _bu_init, _96_remove, _96_init and CdInitSubFunc: nothing to do.
+	case 0x54:
+		ret(1)
 	case 0x3f:
-		fmt.eprint("[printf] ", bios_format(cpu.mem_cstring(arg(0)), 1), sep = "")
+		s := bios_format(cpu.mem_cstring(arg(0), 1024), 1)
+		tty_write(s)
+		ret(u32(len(s)))
+	case 0x45:
+		vectors_write()
+	case 0x46, 0x47:
+		gpu_image(arg(0), arg(1), arg(2), arg(3), arg(4))
+	case 0x48:
+		cpu.io_write(0x1f801814, arg(0), 4)
 	case 0x49:
 		gp0_write(arg(0))
+		ret(0)
+	case 0x4a:
+		for i in 0 ..< arg(1) {gp0_write(cpu.r32(arg(0) + 4 * i))}
+	case 0x4b:
+		gpu_list(arg(0))
+	case 0x4c:
+		gpu_abort()
+	case 0x4d:
+		ret(cpu.io_read(0x1f801814, 4))
+	case 0x4e:
+		ret(gpu_sync())
 	case 0x51:
 		load_exec(cpu.mem_cstring(arg(0)), arg(1), arg(2))
 	case 0x70:
@@ -224,8 +287,32 @@ bios_a :: proc(fn: u32) {
 		cpu.w32(arg(2), cpu.r32(CONF + CONF_STACK))
 		cpu.w32(arg(0), cpu.r32(CONF + CONF_EVENTS))
 		cpu.w32(arg(1), cpu.r32(CONF + CONF_THREADS))
+	case 0x78, 0x7c, 0x7e, 0x81:
+		// CdAsyncSeekL, CdAsyncGetStatus, CdAsyncReadSector and
+		// CdAsyncSetMode, done at once: the kernel's CD events are ready.
+		if fn == 0x7e {cd_sectors(arg(0), bcd_lba(), arg(1))}
+		if fn == 0x78 {bios.cd_async_at = cpu.r32(arg(0))}
+		if fn == 0x7c {cpu.w8(arg(0), 0x02)}
+		deliver_event(0xf0000003, 0x20)
+		ret(1)
+	case 0x90, 0x91, 0x92, 0x93, 0x96, 0x97, 0x98, 0x99, 0x9e, 0xa2, 0xa3:
+		// The kernel's CD interrupt handlers and devices: the calls above
+		// need none of them.
+		ret(1)
 	case 0x9f:
 		set_mem_size(arg(0))
+	case 0xa4:
+		ret(cd_lba(cpu.mem_cstring(arg(0))))
+	case 0xa5:
+		ret(cd_sectors(arg(0), arg(1), arg(2)))
+	case 0xa6:
+		ret(0x02) // CdGetStatus: the motor on
+	case 0xa7, 0xa8, 0xa9, 0xaa:
+	// The card driver's own completion callbacks.
+	case 0xaf, 0xb5 ..= 0xbf:
+		ret(0)
+	case 0xb4:
+		ret(system_info(arg(0)))
 	case 0xab, 0xac:
 		// _card_info / _card_load: complete at once.
 		card_info(arg(0))
@@ -238,6 +325,35 @@ bios_a :: proc(fn: u32) {
 	case:
 		bios_unknown("A", fn)
 	}
+	plain_wanted(cpu.state.r[31])
+}
+
+@(private)
+bcd_lba :: proc() -> u32 {
+	d :: proc(v: u32) -> u32 {return (v >> 4 & 15) * 10 + v & 15}
+	return (d(bios.cd_async_at) * 60 + d(bios.cd_async_at >> 8)) * 75 + d(bios.cd_async_at >> 16) - 150
+}
+
+// A(A4h) CdGetLbn(name).
+@(private)
+cd_lba :: proc(path: string) -> u32 {
+	lba, _, ok := disc_find(cd_path(path) or_else path)
+	return lba if ok else 0xffffffff
+}
+
+// A(14h) longjmp(buf, v): the program goes on where setjmp returned, under
+// frames of its own that have no host frames to go back to.
+@(private)
+longjmp :: proc(buf, v: u32) {
+	pc := jmpbuf_load(buf, v)
+	if cpu.plain.on {
+		cpu.plain_unwind(0, pc)
+		return
+	}
+	if cpu.mod_depth > 0 || io.events_frozen || cpu.plain_never() {
+		cpu.fatal("unimplemented BIOS A(14h) longjmp to %#08x: a jump back across host frames needs the plain interpreter", pc)
+	}
+	cpu.plain_takeover(pc, "longjmp")
 }
 
 // SetMemSize(megabytes), as the retail kernel's (PSone v4.5): 2 or 8 sets
@@ -259,14 +375,55 @@ set_mem_size :: proc(mb: u32) {
 }
 
 bios_b :: proc(fn: u32) {
+	if to := table_patched(0xb0, fn); to != 0 {
+		cpu.call(to)
+		return
+	}
+	kernel_b(fn)
+}
+
+@(private)
+kernel_b :: proc(fn: u32) {
 	if .Bios in core.trace.active {
 		core.tracef(.Bios, "B(%02xh) a0=%x a1=%x a2=%x ra=%x", fn, arg(0), arg(1), arg(2), cpu.state.r[31])
+	}
+	path := ""
+	in_cd := false
+	switch fn {
+	case 0x32, 0x42:
+		path, in_cd = cd_path(cpu.mem_cstring(arg(0)))
+	case 0x33 ..= 0x36:
+		in_cd = cd_owns(arg(0))
+	}
+	// Errors the calls themselves do not tell: a device that is not there and
+	// a file that is not open.
+	switch fn {
+	case 0x32, 0x40 ..= 0x42, 0x44 ..= 0x46, 0x59:
+		if !known_device(cpu.mem_cstring(arg(0))) {
+			bios.last_error = E_NODEV
+			ret(0xffffffff if fn == 0x32 else 0)
+			return
+		}
+	case 0x33 ..= 0x37:
+		if arg(0) >= FD_BASE && !in_cd && !card_owns(arg(0)) {
+			bios.last_error = E_BADF
+			ret(0xffffffff)
+			return
+		}
 	}
 	switch fn {
 	case 0x00:
 		ret(libc.alloc_kernel_memory(arg(0)))
 	case 0x01:
 		libc.free(arg(0)) // free_kernel_memory
+	case 0x02:
+		ret(timer_init(arg(0), arg(1), arg(2)))
+	case 0x03:
+		ret(timer_get(arg(0)))
+	case 0x04, 0x05:
+		ret(timer_irq(arg(0), fn == 0x04))
+	case 0x06:
+		ret(timer_restart(arg(0)))
 	case 0x07:
 		deliver_event(arg(0), arg(1))
 		ret(1)
@@ -323,6 +480,10 @@ bios_b :: proc(fn: u32) {
 		// ReturnFromException. The handler still returns normally here;
 		// deliver_irq then skips the rest of the chains and the hook. Code
 		// that jumped to what made the call must not go on (cpu.no_returns).
+		if cpu.plain.on {
+			plain_return_from_exception()
+			return
+		}
 		cpu.no_returns += 1
 		if io.irq_regs.in_handler {
 			bios.rfe = true
@@ -334,26 +495,61 @@ bios_b :: proc(fn: u32) {
 		bios.hook = 0
 	case 0x19:
 		bios.hook = arg(0)
+		hook_wanted(cpu.state.r[31])
 	case 0x20:
 		undeliver_event(arg(0), arg(1))
 	case 0x32:
-		ret(card_open(cpu.mem_cstring(arg(0)), arg(1)))
+		ret(cd_open(path) if in_cd else card_open(cpu.mem_cstring(arg(0)), arg(1)))
 	case 0x33:
-		ret(card_seek(arg(0), arg(1), arg(2)))
+		ret(cd_seek(arg(0), arg(1), arg(2)) if in_cd else card_seek(arg(0), arg(1), arg(2)))
 	case 0x34:
-		ret(card_rw(arg(0), arg(1), arg(2), false))
+		ret(cd_read(arg(0), arg(1), arg(2)) if in_cd else card_rw(arg(0), arg(1), arg(2), false))
 	case 0x35:
-		ret(card_rw(arg(0), arg(1), arg(2), true))
+		if arg(0) < FD_BASE {
+			for i in 0 ..< min(arg(2), cpu.RAM_SIZE) {tty_put(cpu.r8(arg(1) + i))}
+			ret(arg(2))
+		} else {
+			ret(0xffffffff if in_cd else card_rw(arg(0), arg(1), arg(2), true))
+		}
 	case 0x36:
-		ret(card_close(arg(0)))
+		ret(cd_close(arg(0)) if in_cd else arg(0) if arg(0) < FD_BASE else card_close(arg(0)))
+	case 0x37:
+		// ioctl(fd, cmd, arg): the console takes its settings.
+		ret(1 if arg(0) < FD_BASE else 0xffffffff)
+	case 0x39:
+		ret(1 if arg(0) < FD_BASE else 0) // isatty
+	case 0x3a, 0x3c:
+		ret(0xffffffff) // getc, getchar: nobody types
+	case 0x3b, 0x3d:
+		tty_put(u8(arg(0))) // putc, putchar
+		ret(arg(0) & 0xff)
+	case 0x3e:
+		cpu.w8(arg(0), 0) // gets: an empty line
+		ret(arg(0))
 	case 0x3f:
-		fmt.eprintln("[puts]", cpu.mem_cstring(arg(0)))
+		tty_write(arg(0) == 0 ? "<NULL>" : cpu.mem_cstring(arg(0), 1024))
+		tty_put('\n')
+	case 0x40:
+		ret(cd_chdir(cpu.mem_cstring(arg(0))))
+	case 0x41:
+		ret(card_format_device(cpu.mem_cstring(arg(0))))
 	case 0x42:
-		ret(card_nextfile(arg(1), true, cpu.mem_cstring(arg(0))))
+		bios.searching_cd = in_cd
+		ret(cd_nextfile(arg(1), true, path) if in_cd else card_nextfile(arg(1), true, cpu.mem_cstring(arg(0))))
 	case 0x43:
-		ret(card_nextfile(arg(0), false))
+		ret(cd_nextfile(arg(0), false) if bios.searching_cd else card_nextfile(arg(0), false))
+	case 0x44:
+		ret(card_rename(cpu.mem_cstring(arg(0)), cpu.mem_cstring(arg(1))))
 	case 0x45:
 		ret(card_erase(cpu.mem_cstring(arg(0))))
+	case 0x46:
+		ret(card_undelete(cpu.mem_cstring(arg(0))))
+	case 0x47, 0x48:
+		// AddDrv, DelDrv: a device of the program's own (PsyQ's sio and the
+		// debug station's) is accepted and never called.
+		ret(1)
+	case 0x49:
+		tty_write("\tcdrom:\tCD-ROM\n\tbu:\tMEMORY CARD\n")
 	case 0x4a, 0x50:
 		ret(1) // InitCARD, allow_new_card
 	case 0x4b:
@@ -362,8 +558,32 @@ bios_b :: proc(fn: u32) {
 	case 0x4c:
 		sio0_stop()
 		ret(1)
+	case 0x4d:
+		// _card_info_subfunc: what A(ABh) _card_info starts.
+		card_info(arg(0))
+		ret(1)
 	case 0x4e, 0x4f:
 		ret(card_sector(arg(0), arg(1), arg(2), fn == 0x4e))
+	case 0x51:
+		ret(krom_address(arg(0)))
+	case 0x53:
+		ret(krom_offset(arg(0)))
+	case 0x54:
+		ret(bios.last_error)
+	case 0x55:
+		// ferror(fd): only the last error is kept.
+		if arg(0) >= FD_BASE && !cd_owns(arg(0)) && !card_owns(arg(0)) {
+			bios.last_error = E_BADF
+			ret(0xffffffff)
+		} else {
+			ret(bios.last_error)
+		}
+	case 0x58:
+		ret(bios.last_card_port)
+	case 0x59:
+		// testdevice(name).
+		_, cd := cd_path(cpu.mem_cstring(arg(0)))
+		ret(1 if cd || card_bu_port(cpu.mem_cstring(arg(0))) else 0)
 	case 0x5c, 0x5d:
 		ret(1) // _card_status, _card_wait: idle, every operation is done
 	case 0x56:
@@ -377,9 +597,19 @@ bios_b :: proc(fn: u32) {
 	case:
 		bios_unknown("B", fn)
 	}
+	plain_wanted(cpu.state.r[31])
 }
 
 bios_c :: proc(fn: u32) {
+	if to := table_patched(0xc0, fn); to != 0 {
+		cpu.call(to)
+		return
+	}
+	kernel_c(fn)
+}
+
+@(private)
+kernel_c :: proc(fn: u32) {
 	if .Bios in core.trace.active {
 		core.tracef(.Bios, "C(%02xh) a0=%x a1=%x a2=%x ra=%x", fn, arg(0), arg(1), arg(2), cpu.state.r[31])
 	}
@@ -389,6 +619,26 @@ bios_c :: proc(fn: u32) {
 		ret(0)
 	case 0x03:
 		ret(int_chain_dequeue(arg(0), arg(1)))
+	case 0x04, 0x05:
+		ret(free_slot(fn == 0x05))
+	case 0x07:
+		vectors_write()
+	case 0x0d:
+		// SetIrqAutoAck(irq, flag): returns the old flag.
+		if n := arg(0); n < len(bios.irq_ack) {
+			ret(u32(bios.irq_ack[n]))
+			bios.irq_ack[n] = arg(1) != 0
+		} else {
+			ret(0)
+		}
+	case 0x1a:
+		bios.card_find = arg(0)
+	case 0x12, 0x13, 0x15, 0x16, 0x17, 0x18, 0x1b, 0x1c:
+		// The kernel's own set-up of its files, its console's input ring and
+		// the A table: done by the host.
+		ret(0)
+	case 0x1d:
+		ret(bios.card_find)
 	case 0x00, 0x01, 0x0c:
 		// EnqueueTimerAndVblankIrqs, EnqueueSyscallHandler and
 		// InitDefInt: the kernel's own handlers on its chains. The HLE runs
@@ -407,11 +657,44 @@ bios_c :: proc(fn: u32) {
 	case:
 		bios_unknown("C", fn)
 	}
+	plain_wanted(cpu.state.r[31])
+}
+
+// C(04h) get_free_EvCB_slot and C(05h) get_free_TCB_slot; -1 none.
+@(private)
+free_slot :: proc(thread: bool) -> u32 {
+	if thread {
+		for i in 0 ..< thread_count() {
+			if cpu.r32(tcb(i) + TCB_STATUS) == TCB_FREE {return u32(i)}
+		}
+	} else {
+		for e, i in events_tab {
+			if e.status == 0 {return u32(i)}
+		}
+	}
+	return 0xffffffff
+}
+
+// The program's own function in a table entry, as a call through the vector
+// jumps to; 0 where the kernel's still stands. Under the plain interpreter
+// the vectors look themselves.
+@(private)
+table_patched :: proc(vector, fn: u32) -> u32 {
+	if cpu.plain.on {return 0}
+	to := plain_table(vector, fn)
+	return to if to & 3 == 0 && cpu.is_ram_addr(to) && to & 0x1fffff >= 0x500 else 0
 }
 
 // A call to a table entry's stub (TABLE_STUBS): the function it names, with
 // t1 set as the stub sets it. Without run, only whether addr is a stub.
 bios_entry :: proc(addr: u32, run: bool) -> bool {
+	if a := (addr & 0x1fffffff) - A0_STUBS; a < 8 * A0_ENTRIES && a & 7 == 0 {
+		if run {
+			cpu.state.r[9] = a / 8
+			kernel_a(a / 8)
+		}
+		return true
+	}
 	off := (addr & 0x1fffffff) - TABLE_STUBS
 	if off >= 8 * (B0_ENTRIES + C0_ENTRIES) || off & 7 != 0 {
 		return false
@@ -422,10 +705,10 @@ bios_entry :: proc(addr: u32, run: bool) -> bool {
 	n := off / 8
 	if n < B0_ENTRIES {
 		cpu.state.r[9] = n
-		bios_b(n)
+		kernel_b(n)
 	} else {
 		cpu.state.r[9] = n - B0_ENTRIES
-		bios_c(n - B0_ENTRIES)
+		kernel_c(n - B0_ENTRIES)
 	}
 	return true
 }
@@ -576,8 +859,6 @@ bios_unknown :: proc(table: string, fn: u32) {
 		switch fn {
 		case 0x0b, 0x32:
 			cpu.fatal("unimplemented BIOS A(%02xh): it uses the FPU the console lacks, so it faults on retail too (ra %#08x)", fn, cpu.state.r[31])
-		case 0x14:
-			cpu.fatal("unimplemented BIOS A(14h) longjmp: a jump back across host frames is not supported (ra %#08x)", cpu.state.r[31])
 		}
 	}
 	cpu.fatal("unimplemented BIOS %s(%02xh) (ra %#08x)", table, fn, cpu.state.r[31])
@@ -595,47 +876,6 @@ bios_setjmp :: proc(buf: u32) {
 	ret(0)
 }
 
-// Minimal printf for debug output; `first` is the index of the first vararg.
-@(private)
-bios_format :: proc(f: string, first: u32) -> string {
-	b := strings.builder_make(context.temp_allocator)
-	n := first
-	i := 0
-	for i < len(f) {
-		ch := f[i]
-		i += 1
-		if ch != '%' || i >= len(f) {
-			strings.write_byte(&b, ch)
-			continue
-		}
-		for i < len(f) && strings.index_byte("0123456789-+ #.lh", f[i]) >= 0 {
-			i += 1
-		}
-		if i >= len(f) {
-			break
-		}
-		conv := f[i]
-		i += 1
-		switch conv {
-		case 'd', 'i':
-			fmt.sbprint(&b, i32(arg(n)))
-		case 'u':
-			fmt.sbprint(&b, arg(n))
-		case 'x', 'X', 'p':
-			fmt.sbprintf(&b, "%x", arg(n))
-		case 'c':
-			strings.write_byte(&b, u8(arg(n)))
-		case 's':
-			strings.write_string(&b, cpu.mem_cstring(arg(n)))
-		case '%':
-			strings.write_byte(&b, '%')
-			continue
-		}
-		n += 1
-	}
-	return strings.to_string(b)
-}
-
 // GetC0Table/GetB0Table, at the retail kernel's addresses. PsyQ libraries
 // patch kernel code reached through two entries, at fixed offsets: the
 // exception handler (C0 06h) and the pad and card driver (B0 5Bh,
@@ -647,6 +887,10 @@ bios_format :: proc(f: string, first: u32) -> string {
 C0_TABLE :: 0x674
 @(private)
 B0_TABLE :: 0x874
+@(private)
+A0_TABLE :: 0x200
+@(private)
+A0_ENTRIES :: 0xc0
 @(private)
 B0_ENTRIES :: 0x60
 @(private)
@@ -702,7 +946,6 @@ EXC_STACK_TOP :: 0x85d8
 EXC_STACK_SIZE :: 0x400
 
 // The stack top GetConf reports until SetConf: the retail default.
-@(private)
 STACK_TOP :: 0x801fff00
 
 // The B0 entries' stubs, then the C0 entries', 8 bytes each: j 0xb0 (or
@@ -711,6 +954,33 @@ STACK_TOP :: 0x801fff00
 // runs such a call without interpreting the stub.
 @(private)
 TABLE_STUBS :: FAKE_DCB_TABLE + 0x100
+
+// The A0 entries' stubs, after KERNEL_EXEC.
+@(private)
+A0_STUBS :: 0x3900
+
+// The word bios_init puts in a table's entry fn, by its vector.
+@(private)
+table_entry :: proc(vector, fn: u32) -> u32 {
+	switch vector {
+	case 0xa0: return CONF_CODE if fn == (CONF_CODE_PTR - A0_TABLE) / 4 else A0_STUBS + 8 * fn
+	case 0xb0:
+		if int(fn) in B0_UNSET {return 0}
+		return PAD_DRIVER if fn == 0x5b else TABLE_STUBS + 8 * fn
+	}
+	return EXC_HANDLER if fn == 0x06 else TABLE_STUBS + 8 * (B0_ENTRIES + fn)
+}
+
+// The exception vector, at 0x80 and at 0 as the retail kernel writes it
+// (C 07h InstallExceptionHandlers, A 45h).
+@(private)
+vectors_write :: proc() {
+	vector := EXC_VECTOR
+	for w, k in vector {
+		cpu.w32(0x00 + 4 * u32(k), w)
+		cpu.w32(0x80 + 4 * u32(k), w)
+	}
+}
 
 // SetConf's counts and stack top, at the retail address: threads, events,
 // stack top. Games that set them without SetConf (MGS1) find the address in
@@ -738,14 +1008,18 @@ CONF_CODE_PTR :: 0x474
 // and the thread tables (PCB, TCB_ARRAY) at 0xe000-0xec10, in the
 // 0xe000-0xffff heap the retail kernel allocates them from.
 #assert(PAD_DRIVER + PAD_DRIVER_SIZE <= EXC_STACK_TOP - EXC_STACK_SIZE && EXC_STACK_TOP <= 0x9030)
-#assert(CONF_CODE + 8 <= KERNEL_EXEC)
+#assert(CONF_CODE + 8 <= KERNEL_EXEC && KERNEL_EXEC + EXEC_HEADER_SIZE <= A0_STUBS)
+#assert(A0_STUBS + 8 * A0_ENTRIES <= PAD_DRIVER)
+#assert(EXC_HANDLER == cpu.PLAIN_KERNEL_HANDLER)
 #assert(PCB >= 0xe000 && TCB_ARRAY + MAX_THREADS * TCB_SIZE <= 0x10000)
 
 bios_init :: proc() {
-	vector := EXC_VECTOR
-	for w, k in vector {
-		cpu.w32(0x00 + 4 * u32(k), w)
-		cpu.w32(0x80 + 4 * u32(k), w)
+	vectors_write()
+	rom_init()
+	for n in u32(0) ..< A0_ENTRIES {
+		cpu.w32(A0_TABLE + 4 * n, table_entry(0xa0, n))
+		cpu.w32(A0_STUBS + 8 * n, 0x08000028) // j 0xa0
+		cpu.w32(A0_STUBS + 8 * n + 4, 0x24090000 | n)
 	}
 	for n in u32(0) ..< B0_ENTRIES + C0_ENTRIES {
 		stub := TABLE_STUBS + 8 * n
@@ -885,6 +1159,11 @@ wait_event :: proc(h: u32) -> u32 {
 	if e == nil {
 		return 0
 	}
+	if cpu.plain.on && e.status == EV_ENABLED {
+		// The console waits with interrupts on: so does the program here.
+		cpu.plain_again()
+		return h
+	}
 	blocked_since := cpu.state.cycles
 	for e.status == EV_ENABLED {
 		if cpu.next_event == io.EVENT_OFF {
@@ -963,6 +1242,10 @@ hle_call :: proc(addr: u32) {
 // ReturnFromException, which only flags the end here, so it simply returns.
 // The hook is skipped when a chain handler ended the exception first.
 deliver_irq :: proc() {
+	if cpu.plain.on {
+		cpu.plain.irq = true
+		return
+	}
 	target: u32 = 0
 	if bios.hook != 0 {
 		target = hook_target(cpu.r32(bios.hook))
@@ -1013,7 +1296,7 @@ deliver_irq :: proc() {
 // ones in chain 1, the IRQ event one in chain 3. ReturnFromException in any
 // handler ends the walk.
 @(private)
-run_int_chains :: proc() {
+run_int_chains :: proc(all := true) {
 	for pri in u32(0) ..< INT_CHAINS {
 		e := cpu.r32(int_chain_head(pri))
 		for guard := 0; e != 0 && guard < 64; guard += 1 {
@@ -1032,6 +1315,7 @@ run_int_chains :: proc() {
 			}
 			e = next
 		}
+		if !all {continue}
 		switch pri {
 		case 1:
 			rcnt_irqs()
@@ -1130,6 +1414,7 @@ irq_events :: proc() {
 	for ev in events {
 		if io.irq_regs.stat & io.irq_regs.mask & (u32(1) << ev[0]) != 0 {
 			deliver_event(ev[1], 0x1000)
+			if bios.irq_ack[ev[0]] {io.irq_regs.stat &~= u32(1) << ev[0]}
 		}
 	}
 }
@@ -1178,6 +1463,22 @@ int_chain_dequeue :: proc(pri, elem: u32) -> u32 {
 		e = cpu.r32(e)
 	}
 	return 0
+}
+
+// The code after the setjmp of a hook: whether it is the call of a handler
+// that libetc's is, which hook_target finds. Any other goes on for as long
+// as it likes until it calls ReturnFromException, and the program needs the
+// plain interpreter for that, from pc, where HookEntryInt returns to.
+@(private)
+hook_wanted :: proc(pc: u32) {
+	if cpu.plain.on || bios.hook == 0 {return}
+	ra := cpu.r32(bios.hook)
+	if ra & 3 == 0 && cpu.is_ram_addr(ra) {
+		first := cpu.r32(ra)
+		if (first & 0xffff0000 == 0x10400000 || first >> 26 == 0x03) && hook_target(ra) != 0 {return}
+	}
+	if io.irq_regs.in_handler || cpu.mod_depth > 0 || io.events_frozen || cpu.plain_never() {return}
+	cpu.plain_takeover(pc, "an interrupt hook of the program's own")
 }
 
 // The setjmp return site is `beqz v0, X; nop; jal T`: the handler is T.
@@ -1439,6 +1740,10 @@ change_thread :: proc(h: u32) {
 	if i == cur_thread {
 		return
 	}
+	if cpu.plain.on {
+		plain_switch(i, cpu.state.r[31])
+		return
+	}
 	if cpu.mod_depth > 0 {
 		cpu.fatal("ChangeTh to thread %d inside a mod hook: hooks run in frozen time and cannot switch threads (ra %#08x)", i, cpu.state.r[31])
 	}
@@ -1448,12 +1753,12 @@ change_thread :: proc(h: u32) {
 		// run is held there, as a preempt's in native code is.
 		h: cpu.Flat_Hold
 		if cpu.hook_unseen && !cpu.flat_can_stop() && slot_owned() && cur_thread < thread_count() && !flat.held[i] && cpu.flat_hold(&h) {
-			flat_switch_held(&h, i)
+			flat_switch_held(&h, i, true)
 			return
 		}
 		cpu.flat_block("ChangeTh")
 	}
-	switch_to(i)
+	switch_to(i, true)
 }
 
 // Exception return: retail loads the registers of the TCB the PCB names,
@@ -1512,7 +1817,7 @@ preempt_target :: proc() -> (int, bool) {
 
 // Save the running thread's registers in its TCB and go on with thread i's.
 @(private)
-switch_to :: proc(i: int) {
+switch_to :: proc(i: int, called := false) {
 	// A thread that lost its slot has no TCB to save into; OpenTh may have
 	// handed it to another thread. Nor has one whose slot a game's smaller
 	// table ([0x114]) no longer holds.
@@ -1526,6 +1831,7 @@ switch_to :: proc(i: int) {
 		// The sr as exception entry saves it, interrupt-enable stack pushed.
 		cpu.w32(t + TCB_SR, (cpu.cop0.sr & ~u32(0x3f)) | ((cpu.cop0.sr << 2) & 0x3c))
 		cpu.w32(t + TCB_EPC, TCB_PARKED)
+		parked_pc[cur_thread] = cpu.state.r[31] if called else 0
 	}
 	t := tcb(i)
 	cpu.w32(pcb(), KSEG1 | t)

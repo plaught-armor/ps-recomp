@@ -429,6 +429,9 @@ Draw_State :: struct {
 	tw_mask_x, tw_mask_y, tw_off_x, tw_off_y: u32,
 	// Mask bit control (E6).
 	set_mask:       bool,
+	// GP0(E1) bits 10 and 11, which GPUSTAT gives back: drawing to the
+	// displayed field, texture disable.
+	draw_shown, no_texture: bool,
 	check_mask:     bool,
 }
 
@@ -2184,29 +2187,39 @@ plot_block :: proc($P: typeid, ra: ^Raster, m: ^Prim_Mode, x, y: i32, r, g, b: i
 }
 
 @(private)
-draw_line :: proc($P: typeid, ra: ^Raster, m: ^Prim_Mode, a, b: Vertex) {
+draw_line :: proc($P: typeid, ra: ^Raster, m: ^Prim_Mode, a_, b_: Vertex) {
+	a, b := a_, b_
 	st := &ra.e.st
-	dx := b.x - a.x
-	dy := b.y - a.y
-	if abs(dx) >= 1024 || abs(dy) >= 512 {
+	if abs(b.x - a.x) >= 1024 || abs(b.y - a.y) >= 512 {
 		return
 	}
-	steps := max(abs(dx), abs(dy))
-	for i: i32 = 0; i <= steps; i += 1 {
-		x, y := a.x, a.y
-		r, g, bl := a.r, a.g, a.b
-		if steps > 0 {
-			x = a.x + dx * i / steps
-			y = a.y + dy * i / steps
-			if m.gouraud {
-				r = a.r + (b.r - a.r) * i / steps
-				g = a.g + (b.g - a.g) * i / steps
-				bl = a.b + (b.b - a.b) * i / steps
-			}
-		}
+	// As the GPU steps it: from the left end, in 32.32 with each step rounded
+	// away from 0, from the pixel's middle less a hair.
+	steps := i64(max(abs(b.x - a.x), abs(b.y - a.y)))
+	if a.x >= b.x && steps > 0 {
+		a, b = b, a
+	}
+	step :: proc(d: i32, n: i64) -> i64 {
+		v := i64(d) << 32
+		if n == 0 {return 0}
+		return (v - (n - 1) if d < 0 else v + (n - 1) if d > 0 else 0) / n
+	}
+	sx, sy := step(b.x - a.x, steps), step(b.y - a.y, steps)
+	px, py := i64(a.x) << 32 + 1 << 31 - 1024, i64(a.y) << 32 + 1 << 31
+	if b.y < a.y {py -= 1024}
+	c := [3]i32{a.r, a.g, a.b} * 4096 + 2048
+	dc: [3]i32
+	if m.gouraud && steps > 0 {
+		dc = [3]i32{b.r - a.r, b.g - a.g, b.b - a.b} * 4096 / i32(steps)
+	}
+	for _ in 0 ..= steps {
+		x, y := i32(px >> 32), i32(py >> 32)
 		if x >= st.x1 && x <= st.x2 && y >= st.y1 && y <= st.y2 {
-			plot_block(P, ra, m, x, y, r, g, bl)
+			plot_block(P, ra, m, x, y, c.r >> 12, c.g >> 12, c.b >> 12)
 		}
+		px += sx
+		py += sy
+		c += dc
 	}
 }
 
@@ -2621,6 +2634,10 @@ exec_rect :: proc(words: []u32) {
 		if m.raw {
 			r, g, b = 0x80, 0x80, 0x80
 		}
+		// Mirrored, the GPU starts at the odd texel of a pair.
+		if gpu.flip_x {u |= 1}
+	} else {
+		m.raw = false
 	}
 	w, h: i32
 	switch (op >> 3) & 3 {
@@ -2651,6 +2668,8 @@ exec_env :: proc(w: u32) {
 	case 0xe1:
 		set_tpage(w & 0x9ff)
 		gpu.dither = w & 0x200 != 0
+		gpu.draw_shown = w & 0x400 != 0
+		gpu.no_texture = w & 0x800 != 0
 		gpu.flip_x = w & 0x1000 != 0
 		gpu.flip_y = w & 0x2000 != 0
 	case 0xe2:
@@ -2705,7 +2724,9 @@ gp0_exec :: proc(words: []u32) {
 			color := w & 0xffffff
 			prev: Vertex
 			have := false
-			for j < len(words) && words[j] & 0xf000f000 != 0x50005000 {
+			// Two vertices come before a terminator counts, and it stands
+			// where a vertex's first word would.
+			for points := 0; j < len(words) && (points < 2 || words[j] & 0xf000f000 != 0x50005000); points += 1 {
 				if m.gouraud && have {
 					color = words[j] & 0xffffff
 					j += 1
@@ -2755,7 +2776,8 @@ gp0_exec :: proc(words: []u32) {
 		case 4:
 			sx, sy := i32(cmd[1] & 0x3ff), i32((cmd[1] >> 16) & 0x1ff)
 			dx, dy := i32(cmd[2] & 0x3ff), i32((cmd[2] >> 16) & 0x1ff)
-			cw, ch := i32(cmd[3] & 0x3ff), i32((cmd[3] >> 16) & 0x1ff)
+			// As a transfer's: 0 is the whole width or height.
+			cw, ch := i32((cmd[3] - 1) & 0x3ff) + 1, i32(((cmd[3] >> 16) - 1) & 0x1ff) + 1
 			column := i32(i16(u16(cmd[1]))) // sx, signed
 			grab := wide_grabs(column, sy, dx)
 			// In a pass that leaves VRAM undrawn, the wide buffers hold
@@ -2783,7 +2805,7 @@ gp0_exec :: proc(words: []u32) {
 // pass need not count the source as read (wide_grab replaces it).
 move_image :: proc(sx, sy, dx, dy, w, h: i32, reads := true) #no_bounds_check {
 	// The game moves an area onto itself every frame: no pixel changes.
-	if sx == dx && sy == dy {
+	if sx == dx && sy == dy && !gpu.set_mask {
 		return
 	}
 	raster_sync_move(sx, sy, dx, dy, w, h)
@@ -2806,13 +2828,26 @@ move_image :: proc(sx, sy, dx, dy, w, h: i32, reads := true) #no_bounds_check {
 @(private = "file")
 move_pixels :: proc(t: ^Target, pix: []$P, sx, sy, dx, dy, w, h: i32) #no_bounds_check {
 	k := t.shift
+	// The mask bits count for a copy as for a drawing.
+	when P == u32 {MASK :: HI_MASK} else {MASK :: 0x8000}
+	set: P = MASK if gpu.set_mask else 0
+	// The GPU reads up to 128 pixels of a row before it writes them, so an
+	// area moved right over itself keeps its picture.
+	row: [2048]P = ---
+	span := min(128 << k, i32(len(row)))
 	for y: i32 = 0; y < h << k; y += 1 {
-		for x: i32 = 0; x < w << k; x += 1 {
-			c := pix[target_index(t, sx << k + x, sy << k + y)]
-			pix[target_index(t, dx << k + x, dy << k + y)] = c
-			when P == u32 {
-				if c & HI_GLOW != 0 {
-					bloom_mark(t, dx << k + x, dy << k + y)
+		for x0: i32 = 0; x0 < w << k; x0 += span {
+			n := min(w << k - x0, span)
+			for x in 0 ..< n {row[x] = pix[target_index(t, sx << k + x0 + x, sy << k + y)] | set}
+			for x in x0 ..< x0 + n {
+				c := row[x - x0]
+				to := &pix[target_index(t, dx << k + x, dy << k + y)]
+				if gpu.check_mask && to^ & MASK != 0 {continue}
+				to^ = c
+				when P == u32 {
+					if c & HI_GLOW != 0 {
+						bloom_mark(t, dx << k + x, dy << k + y)
+					}
 				}
 			}
 		}

@@ -15,6 +15,12 @@ A game controller works with the usual layout. Buttons map by position:
 
 Controllers can be plugged in or out while a game runs.
 
+On the PS1 the first controller is a DualShock in port 1 and the second one is
+in port 2. From the third on, all are on a multitap in port 1. `PS_MULTITAP=1`
+or `2` puts a multitap in that port however many there are, for a game that
+looks for one when it starts, and `PS_PLAYERS=1` has every controller drive
+player 1.
+
 ## Keyboard
 
 The defaults differ by console:

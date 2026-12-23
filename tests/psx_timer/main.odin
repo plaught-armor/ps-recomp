@@ -47,7 +47,8 @@ STEPS :: 200_000
 
 // /8 (source 2), repeat, with reset at target (0x08), IRQ at target (0x10)
 // and at overflow (0x20) in turn. hits: the counter values an IRQ comes
-// at (0 for none); flags: the mode bits 11-12 they set.
+// at (0 for none); flags: the mode bits 11-12, set by the values the
+// counter shows whether or not they interrupt.
 @(rodata, private = "file")
 MODES := [?]struct {
 	mode, target: u32,
@@ -56,9 +57,9 @@ MODES := [?]struct {
 	flags:        u32,
 }{
 	{0x258, 1000, 1001, {1000, 0}, 0x800},
-	{0x250, 1000, 0x10000, {1000, 0}, 0x800},
-	{0x268, 1000, 1001, {0, 0}, 0},
-	{0x260, 1000, 0x10000, {0xffff, 0}, 0x1000},
+	{0x250, 1000, 0x10000, {1000, 0}, 0x1800},
+	{0x268, 1000, 1001, {0, 0}, 0x800},
+	{0x260, 1000, 0x10000, {0xffff, 0}, 0x1800},
 	{0x270, 1000, 0x10000, {1000, 0xffff}, 0x1800},
 	{0x278, 1000, 1001, {1000, 0}, 0x800},
 	{0x278, 0xffff, 0x10000, {0xffff, 0}, 0x1800},
@@ -136,6 +137,7 @@ main :: proc() {
 			}
 			checks += 1
 		}
+		flags |= io.timer_read(c.n, 4) & 0x1800
 		if flags != m.flags {
 			fail("counter %d mode %x target %x clock %d: flags %x, want %x", c.n, mode, m.target, mul, flags, m.flags)
 		}

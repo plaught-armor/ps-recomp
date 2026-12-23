@@ -28,6 +28,7 @@ variable always wins over both.
 | Setting | Console | What it does |
 |---|---|---|
 | `PS_NATIVE` **L** | Both | `0` runs the game through the interpreter instead of as native code. Slower; for checking a bug. |
+| `PS_PLAIN` | PS1 | `1` runs the whole game in the plain interpreter, which follows the console's CPU most closely and is much slower. Without it, a game changes over by itself when it does something native code cannot follow, such as an exception handler of its own; `0` refuses to, and the game stops there. |
 | `PS_IRX` **L** | PS2 | A game's own sound and I/O modules run on an emulated copy of the console's I/O processor. `0` turns that off: each module is answered as loaded, without running. |
 | `PS_HOLD_VU1` | PS2 | A VIF1 transfer to the vector unit ends, and a GS FINISH it sends raises, only once the vector unit has run that long, as on the console. Games that wait on that pace their frames by it. `0` ends them at once. |
 | `PS_LEARN` | Both | See [Learned code](#learned-code). |

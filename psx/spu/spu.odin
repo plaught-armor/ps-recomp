@@ -45,6 +45,8 @@ SPU_STAT :: 0x1ae
 @(private)
 SPUCNT_CD_ENABLE :: 0x0001
 @(private)
+SPUCNT_CD_REVERB :: 0x0004
+@(private)
 SPUCNT_IRQ_ENABLE :: 0x0040
 @(private)
 SPUCNT_UNMUTE :: 0x4000
@@ -449,8 +451,10 @@ spu_mix :: proc() -> [2]i16 {
 	}
 	cd := xa_sample()
 	if cnt & SPUCNT_CD_ENABLE != 0 {
-		sum[0] += cd[0] * i32(i16(u16(reg(0x1b0)))) >> 15
-		sum[1] += cd[1] * i32(i16(u16(reg(0x1b2)))) >> 15
+		l := cd[0] * i32(i16(u16(reg(0x1b0)))) >> 15
+		r := cd[1] * i32(i16(u16(reg(0x1b2)))) >> 15
+		sum += {l, r}
+		if cnt & SPUCNT_CD_REVERB != 0 {wet_in += {l, r}}
 	}
 	capture_write(0x000, cd[0])
 	capture_write(0x400, cd[1])

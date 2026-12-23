@@ -118,6 +118,7 @@ import "core:fmt"
 import "core:os"
 import mem "ps:ps2/mem"
 import "ps:recomp/mips"
+import "ps:recomp/r3000"
 import "ps:recomp/r5900"
 
 @(private = "file")
@@ -307,6 +308,52 @@ main :: proc() {
 	check(0x1060 in k.labels && 0x1060 not_in k.delay, "sweep: walked from the delay slot 0x105c")
 	mips.func_free(k)
 	delete(five)
+
+	// A loop over two returns is one function where the rules join them: apart
+	// it is a call inside a call each time round. The function after it stays
+	// one of its own.
+	loop := make([]u8, 0x34)
+	put(loop, 0x1000, 0x90820000, 0x10400004, 0x24840001, 0x2442fffe, JR_RA, NOP) // lbu; beq $v0, $0, 0x1018; ...
+	put(loop, 0x1018, 0x24a5ffff, 0x14a0fff8, NOP, JR_RA, NOP, 0x24020001, JR_RA) // bne $a1, $0, 0x1000; ...; li
+	loops := mips.Image {
+		base     = 0x1000,
+		data     = loop,
+		sections = {{name = ".text", addr = 0x1000, size = u32(len(loop)), data = loop, flags = mips.SHF_ALLOC | mips.SHF_EXEC}},
+	}
+	for rules in ([2]mips.Rules{r3000.RULES, r5900.RULES}) {
+		le, lc, lg := mips.module_entries(rules, loops, 0x1000, 0x1034, nil, {}, set(0x1000))
+		joined := mips.build_module(rules, loops, 0x1000, 0x1034, le, {}, lc, {}, lg)
+		check(0x1018 in lg && 0x102c in lg, "loop over returns: 1018 or 102c not a guessed entry")
+		check(joined[0].entry == 0x1000 && joined[0].end == (rules.join ? 0x102c : 0x1018), fmt.tprintf("loop over returns: 1000 ends at %x", joined[0].end))
+		check(len(joined) == 3, fmt.tprintf("loop over returns: %d functions, want 3", len(joined)))
+		delete(le)
+		delete(lc)
+		delete(lg)
+	}
+	delete(loop)
+
+	// A called function with no return at its end, then data a pointer goes
+	// into: the function stays, without the label.
+	tail := make([]u8, 0x30)
+	put(tail, 0x1000, 0x0c000404, NOP, JR_RA, NOP) // jal 0x1010
+	put(tail, 0x1010, 0x24840001, 0x1080fffe, NOP, 0x1000fffc, NOP) // addiu $a0; beq $a0, $0, 0x1010; ...; b 0x1010
+	put(tail, 0x1024, 0x00a41061, 0x00a41061, 0x00a41061) // addu with sa set
+	tails := mips.Image {
+		base     = 0x1000,
+		data     = tail,
+		sections = {{name = ".text", addr = 0x1000, size = u32(len(tail)), data = tail, flags = mips.SHF_ALLOC | mips.SHF_EXEC}},
+	}
+	for rules in ([2]mips.Rules{r3000.RULES, r5900.RULES}) {
+		te, tc, tg := mips.module_entries(rules, tails, 0x1000, 0x1030, nil, {}, set(0x1000))
+		kept := mips.build_module(rules, tails, 0x1000, 0x1030, te, set(0x1024), tc, {}, tg)
+		has := false
+		for f in kept {has ||= f.entry == 0x1010}
+		check(has == rules.join, fmt.tprintf("function before data: kept %v", has))
+		delete(te)
+		delete(tc)
+		delete(tg)
+	}
+	delete(tail)
 
 	// A data word holding a delay slot's address (FFX 0x3304a0 = 0x24fffc,
 	// the `addiu $sp, $sp, 0x20` slot right before a prologue) is no

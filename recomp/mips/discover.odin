@@ -25,6 +25,12 @@ Rules :: struct {
 	lui_reset:     bool,
 	// Secondary functions also label the entries dropped as mid-function.
 	label_dropped: bool,
+	// A guessed entry (module_entries) that a conditional branch joins to the
+	// code before it is mid-function (joined), and a called function whose
+	// labels lead into data is walked without them (rewalk).
+	join:          bool,
+	// A `b` ends a walk as a `j` does (rewalk's).
+	b_ends:        bool,
 	// Where code can run, [lo, hi): a guessed function (module_entries) that
 	// jumps or calls outside it is data. Zero: anywhere.
 	ram:           [2]u32,
@@ -220,7 +226,7 @@ walk :: proc(r: Rules, img: Image, f: ^Func, work: ^[dynamic]u32, seen: ^Set) {
 					} else {
 						f.exits[i.target] = {}
 					}
-					if i.kind == .Jump {
+					if i.kind == .Jump || r.b_ends && w >> 16 == 0x1000 {
 						break step
 					}
 					pc += 8
@@ -1128,6 +1134,21 @@ split_module :: proc(r: Rules, img: Image, hi: u32, entries: []u32, extra_labels
 	return funcs
 }
 
+// Whether a conditional branch goes from f to the function after it or from
+// that one back into f. No compiler branches so from one function to another:
+// f has a return before its last block. Apart, a loop through both would be a
+// call inside a call each time round, and run out of stack.
+@(private = "file")
+joined :: proc(f, nxt: ^Func) -> bool {
+	for _, i in f.insns {
+		if i.kind == .Branch && i.target == nxt.entry {return true}
+	}
+	for _, i in nxt.insns {
+		if i.kind == .Branch && f.start <= i.target && i.target < f.end {return true}
+	}
+	return false
+}
+
 // Split [lo, hi) at the entries. An entry the preceding function branches
 // past is mid-function and is dropped, unless it is in fixed (`jal`
 // targets); it stays a label and gets a secondary function. A branch that
@@ -1164,6 +1185,9 @@ build_module :: proc(r: Rules, img: Image, lo, hi: u32, all_entries: Set, extra_
 					break
 				}
 			}
+			if r.join && nxt.entry in guessed && joined(funcs[n], nxt) {
+				inner[nxt.entry] = {}
+			}
 		}
 		if len(inner) == 0 {
 			break
@@ -1180,6 +1204,11 @@ build_module :: proc(r: Rules, img: Image, lo, hi: u32, all_entries: Set, extra_
 		entries = kept
 	}
 	labels := r.label_dropped ? union_sorted(extra, dropped) : extra
+	if r.join {
+		for f in funcs {
+			if f.entry in fixed && bad_fields(f) {rewalk(r, img, f)}
+		}
+	}
 	known: Set
 	for e in entries {
 		known[e] = {}
@@ -1218,6 +1247,23 @@ build_module :: proc(r: Rules, img: Image, lo, hi: u32, all_entries: Set, extra_
 	pointer_leaves(r, img, leaves[:], entries[:], hi, &funcs)
 	coldsort.sort_by(funcs[:], proc(a, b: ^Func) -> bool {return a.entry < b.entry})
 	return funcs[:]
+}
+
+// Walk a called function again from its entry alone when the first walk led
+// into data, by a label or on past a `b`: its range may go on past its code, over what follows a last loop or
+// a `b` back with no return after it, and pointers into that are labels.
+@(private = "file")
+rewalk :: proc(r: Rules, img: Image, f: ^Func) {
+	g := func_make(f.entry, f.end)
+	alone := r
+	alone.b_ends = true
+	discover(alone, img, g, {})
+	if bad_fields(g) || g.computed {
+		func_free(g)
+		return
+	}
+	f^, g^ = g^, f^
+	func_free(g)
 }
 
 // The functions of build_module that are not data after a return: the

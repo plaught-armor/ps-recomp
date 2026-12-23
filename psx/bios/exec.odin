@@ -156,6 +156,10 @@ exec :: proc(hdr, argc, argv: u32) {
 	r[28] = cpu.r32(hdr + EXEC_GP0)
 	r[4] = argc
 	r[5] = argv
+	if cpu.plain.on {
+		plain_exec(hdr, cpu.r32(hdr + EXEC_PC0))
+		return
+	}
 	if exec_state.depth >= MAX_EXEC_DEPTH {
 		cpu.fatal("Exec/LoadExec nested %d deep (pc0 %#08x)", exec_state.depth, cpu.r32(hdr + EXEC_PC0))
 	}
@@ -173,6 +177,14 @@ exec :: proc(hdr, argc, argv: u32) {
 	if hdr != KERNEL_EXEC {exec_state.waits -= 1}
 	exec_state.depth -= 1
 	cpu.mod_inner = inner
+	exec_restore(hdr)
+}
+
+// The registers Exec saved in hdr, and its result, once the program returns.
+@(private)
+exec_restore :: proc(hdr: u32) {
+	r := &cpu.state.r
+	save := hdr + EXEC_SAVE
 	r[29] = cpu.r32(save)
 	r[30] = cpu.r32(save + 4)
 	r[28] = cpu.r32(save + 8)
@@ -188,7 +200,22 @@ exec :: proc(hdr, argc, argv: u32) {
 // stack the last LoadExec gave; when that returns too, the game is over.
 // Never returns.
 @(private)
-load_exec :: proc(name: string, sp_addr, sp_size: u32) -> ! {
+load_exec :: proc(name: string, sp_addr, sp_size: u32) {
+	if cpu.plain.on {
+		plain_exec_reset()
+		exec_state.stack = {sp_addr, sp_size}
+		cpu.exit_critical()
+		if exec_load(name, KERNEL_EXEC, true) != 1 {
+			fmt.eprintfln("bios: LoadExec: no executable %s, running the boot executable again", name)
+			boot_again()
+			return
+		}
+		cpu.w32(KERNEL_EXEC + EXEC_S_ADDR, sp_addr)
+		cpu.w32(KERNEL_EXEC + EXEC_S_SIZE, sp_size)
+		exec(KERNEL_EXEC, 1, 0)
+		plain_exec_reset()
+		return
+	}
 	// The host stack one hop takes is the difference of these addresses
 	// from one LoadExec to the next (TRACE=bios).
 	probe: u8
@@ -215,4 +242,17 @@ load_exec :: proc(name: string, sp_addr, sp_size: u32) -> ! {
 		exec(KERNEL_EXEC, 1, 0)
 	}
 	cpu.fatal("LoadExec: %s and the boot executable both failed or returned", name)
+}
+
+// Under the plain interpreter: run the boot executable again, for a LoadExec
+// whose file is missing or whose program returned.
+@(private)
+boot_again :: proc() {
+	if load_bytes(exec_state.boot, KERNEL_EXEC, true) != 1 {
+		cpu.fatal("LoadExec: the boot executable cannot be loaded again")
+	}
+	cpu.w32(KERNEL_EXEC + EXEC_S_ADDR, exec_state.stack[0])
+	cpu.w32(KERNEL_EXEC + EXEC_S_SIZE, exec_state.stack[1])
+	exec(KERNEL_EXEC, 1, 0)
+	plain_exec_reset()
 }

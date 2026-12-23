@@ -6,6 +6,9 @@
 // or onto them drains the queues; one onto the CLUT row a queued 4-bit draw
 // reads keeps a copy of the row and leaves the queues, as does one no draw
 // meets; one onto more CLUT rows than the queues keep (CLUT_KEEP, 8) drains.
+// An area moved right by one onto itself is read before it is written, 128
+// pixels of a row at a time, so only pixel 128 is a copy of a copy
+// (JaCzekanski's ps1-tests gpu/vram-to-vram-overlap, up to 16 pixels wide).
 package main
 
 import "core:fmt"
@@ -138,6 +141,14 @@ main :: proc() {
 			}
 		}
 		free_all(context.temp_allocator)
+	}
+	for x in 0 ..< 160 {render.vram[64 + x] = u16(x + 1)}
+	render.move_image(64, 0, 65, 0, 150, 1)
+	for x in 0 ..< 150 {
+		from := x == 128 ? 128 : x + 1
+		if got := int(render.vram[65 + x]); got != from {
+			fail("moved right by one: pixel %d is %d, want %d", x, got, from)
+		}
 	}
 	if failed > 0 {
 		os.exit(1)

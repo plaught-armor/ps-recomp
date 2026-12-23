@@ -153,9 +153,9 @@ events_due :: #force_inline proc() {
 
 // Execute the delay slot at st.pc, then follow a taken branch to target.
 // The block, branch and slot included, is charged first; a taken branch
-// back runs the events that are due.
+// back runs the events that are due. own: see goto_target.
 @(private)
-branch :: proc(st: ^Interp, taken: bool, target: u32) {
+branch :: proc(st: ^Interp, taken: bool, target: u32, own := true) {
 	slot := st.pc
 	w := lw(slot)
 	st.pc += 4
@@ -169,7 +169,7 @@ branch :: proc(st: ^Interp, taken: bool, target: u32) {
 	charge(st)
 	if taken {
 		if target <= slot - 4 {events_due()}
-		goto_target(st, target)
+		goto_target(st, target, own)
 	}
 }
 
@@ -185,7 +185,7 @@ TAIL_DEPTH_MAX :: 16
 @(private)
 jump :: proc(st: ^Interp, pc, target: u32) {
 	if pc != st.start || tail_depth >= TAIL_DEPTH_MAX {
-		branch(st, true, target)
+		branch(st, true, target, false)
 		return
 	}
 	branch(st, false, 0)
@@ -266,9 +266,10 @@ interp_unwind_find :: proc(st: ^Interp, t: u32) -> bool {
 // A jump to a function, or to a BIOS vector or table stub (no guest code
 // there to step), is a tail call: call it, and its return is this code's,
 // unless a function returns to a link of the run's own (goto_link) and made
-// no call that never returns (no_returns): the run goes on there.
+// no call that never returns (no_returns): the run goes on there. own: a
+// conditional branch, to more of the run's own function (call_own).
 @(private)
-goto_target :: proc(st: ^Interp, target: u32) {
+goto_target :: proc(st: ^Interp, target: u32, own := false) {
 	fixed := is_ram_addr(target) && dispatch.fixed[fn_index(target)] != nil
 	// As flat_fn_target (interp_flat.odin): a port's hooks take a jump in from
 	// other code, not a loop back to the function's first word.
@@ -276,7 +277,7 @@ goto_target :: proc(st: ^Interp, target: u32) {
 	if fixed || host_call(target, false) {
 		back := goto_link(target, st.start, st.pc)
 		n := no_returns
-		call(target)
+		if own {call_own(target)} else {call(target)}
 		if back != 0 && state.r[31] == back && no_returns == n {
 			st.pc = back
 			events_due()

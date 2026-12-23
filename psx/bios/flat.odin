@@ -135,12 +135,12 @@ when core.FLAT {
 	// interpreter. A thread's return from its entry is fatal as in flat_main,
 	// and the executable's with a thread held, its frames being above
 	// flat_main's: neither is the native code's, so neither names it. A thread
-	// held never runs, so is never held again.
+	// held never runs, so is never held again. called: as switch_to's.
 	@(private)
-	flat_switch_held :: proc(h: ^cpu.Flat_Hold, j: int) {
+	flat_switch_held :: proc(h: ^cpu.Flat_Hold, j: int, called := false) {
 		home := cur_thread
 		flat.preempt_owed = false
-		to := flat_held_run(home, j)
+		to := flat_held_run(home, j, called)
 		cpu.flat_resume(h)
 		if flat.fresh[home] || to != home && !resumable(home) {
 			cpu.flat_block("a thread closed or started over while held")
@@ -163,12 +163,12 @@ when core.FLAT {
 	// it), and own the runs until a held thread is switched to: that one is
 	// returned.
 	@(private = "file")
-	flat_held_run :: proc(home, j: int) -> int {
+	flat_held_run :: proc(home, j: int, called := false) -> int {
 		flat.held[home] = true
 		// The replacements running are the held thread's, as in switch_to.
 		inner := cpu.mod_inner
 		cpu.mod_inner = nil
-		if j >= 0 {switch_to(j)}
+		if j >= 0 {switch_to(j, called)}
 		ended := false
 		// The scheduler's loop, as flat_main's: it lasts as long as the others run.
 		for !ended && !flat.held[cur_thread] {ended = flat_run_current()}

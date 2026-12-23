@@ -156,5 +156,6 @@ RULES :: mips.Rules {
 	decode        = front,
 	lead          = .Global_Loads,
 	label_dropped = true,
+	join          = true,
 	ram           = {0x80000000, 0x80200000},
 }

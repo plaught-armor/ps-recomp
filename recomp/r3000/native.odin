@@ -1066,7 +1066,7 @@ native_func :: proc(a: ^native.Asm, f: ^Func, patches: []Patch, cycles: int, exa
 			skip := native.new_label(a)
 			native.mov_imm(a, .A, s.target)
 			native.mov_imm(a, .B, f.start)
-			native.mov_imm(a, .C, f.end)
+			native.mov_imm(a, .C, f.end | u32(s.check))
 			native.call(a, "cpu.tail_call", .A, .B, .C)
 			native.br_cmp_imm(a, .Eq, .A, 1, skip)
 			native.mov(a, .T, .A)

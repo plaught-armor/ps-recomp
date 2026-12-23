@@ -3,6 +3,7 @@
 package psx_gpu
 
 import "ps:core"
+import io "../io"
 import render "../render"
 
 // Displayed VRAM region derived from GP1 state.
@@ -38,6 +39,8 @@ gp: struct {
 	mode:     u32,
 	enabled:  bool,
 	odd:      bool,
+	// GP0(1F) asked for an interrupt, not yet acknowledged by GP1(02).
+	irq:      bool,
 }
 
 @(private)
@@ -103,8 +106,11 @@ gp0_write :: proc(w: u32) {
 	}
 	append(&gp.cmd, w)
 	if gp.polyline {
-		// Terminator only counts after the first two vertices.
-		if len(gp.cmd) >= 3 && w & 0xf000f000 == 0x50005000 {
+		// A terminator counts after the first two vertices, where a
+		// vertex's first word (its colour, in a shaded line) would be.
+		at := len(gp.cmd) - 1
+		shaded := gp.cmd[0] & 0x10000000 != 0
+		if (at >= 4 && at & 1 == 0 if shaded else at >= 3) && w & 0xf000f000 == 0x50005000 {
 			gp.polyline = false
 			render.gp0_exec(gp.cmd[:])
 		}
@@ -132,8 +138,13 @@ gp0_command :: proc(cmd: []u32) {
 		render.hi_only_read(i32(gp.download.x), i32(gp.download.y), i32(gp.download.w), i32(gp.download.h))
 	case:
 		switch cmd[0] >> 24 {
-		case 0x01, 0x00, 0x1f:
-		// cache clear, nop, IRQ request
+		case 0x01, 0x00:
+		// cache clear, nop
+		case 0x1f:
+			if !gp.irq {
+				gp.irq = true
+				io.irq_raise(.Gpu)
+			}
 		case:
 			render.gp0_exec(cmd)
 		}
@@ -146,6 +157,7 @@ gpu_read :: proc() -> u32 {
 	}
 	render.raster_sync()
 	t := &gp.download
+	first := t.pos == 0
 	v: u32
 	for k in u32(0) ..< 2 {
 		if t.pos < t.w * t.h {
@@ -156,35 +168,32 @@ gpu_read :: proc() -> u32 {
 	if t.pos >= t.w * t.h {
 		gp.downloading = false
 	}
-	gp.read_latch = v
+	// Past its end a read of two words or more gives its first word again.
+	if first {gp.read_latch = v}
 	return v
 }
 
 gpu_stat :: proc() -> u32 {
-	s: u32 = 0x1c000000 // ready for command, VRAM read, DMA block
+	s: u32 = 0x14000000 // ready for a command and a DMA block
 	s |= u32(render.gpu.tex_x / 64) | u32(render.gpu.tex_y / 256) << 4 | render.gpu.abr << 5 | render.gpu.tp << 7
-	s |= (gp.mode & 0x3f) << 17 | ((gp.mode >> 6) & 1) << 16
-	if render.gpu.dither {
-		s |= 1 << 9
-	}
-	if render.gpu.set_mask {
-		s |= 1 << 11
-	}
-	if render.gpu.check_mask {
-		s |= 1 << 12
-	}
-	if !gp.enabled {
-		s |= 1 << 23
-	}
+	s |= (gp.mode & 0x3f) << 17 | ((gp.mode >> 6) & 1) << 16 | ((gp.mode >> 7) & 1) << 14
+	bit :: proc(on: bool, n: u32) -> u32 {return u32(on) << n}
+	s |= bit(render.gpu.dither, 9) | bit(render.gpu.draw_shown, 10) | bit(render.gpu.set_mask, 11) |
+		bit(render.gpu.check_mask, 12) | bit(render.gpu.no_texture, 15) | bit(!gp.enabled, 23) |
+		bit(gp.irq, 24) | bit(gp.downloading, 27)
+	// Bit 13 is the field an interlaced picture shows, 1 when there is none.
+	s |= bit(gp.mode & 0x20 == 0 || gp.odd, 13)
 	s |= gp.dma_dir << 29
 	switch gp.dma_dir {
 	case 1, 2:
 		s |= 1 << 25
 	case 3:
-		s |= 1 << 25
+		s |= bit(gp.downloading, 25)
 	}
-	if gp.odd {
-		s |= 1 << 31
+	// Bit 31: the odd field of an interlaced picture, or the odd line of the
+	// beam; 0 in the vblank.
+	if line, blank := io.beam(); !blank {
+		s |= bit(gp.odd if gp.mode & 0x20 != 0 else line & 1 != 0, 31)
 	}
 	return s
 }
@@ -193,9 +202,14 @@ gp1_write :: proc(v: u32) {
 	if .Gpu in core.trace.active {
 		core.tracef(.Gpu, "gp1 %08x", v)
 	}
-	switch v >> 24 {
+	// Commands 40h to FFh are 00h to 3Fh again.
+	switch v >> 24 & 0x3f {
 	case 0x00:
 		gp.enabled = false
+		gp.irq = false
+		gp.mode = 0
+		gp.disp_x, gp.disp_y = 0, 0
+		gp.hrange, gp.vrange = {0x200, 0xc00}, {0x10, 0x100}
 		gp.dma_dir = 0
 		gp.need = 0
 		gp.polyline = false
@@ -207,6 +221,8 @@ gp1_write :: proc(v: u32) {
 		gp.need = 0
 		gp.polyline = false
 		gp.uploading = false
+	case 0x02:
+		gp.irq = false
 	case 0x03:
 		gp.enabled = v & 1 == 0
 	case 0x04:
@@ -220,10 +236,26 @@ gp1_write :: proc(v: u32) {
 		gp.vrange = {i32(v & 0x3ff), i32((v >> 10) & 0x3ff)}
 	case 0x08:
 		gp.mode = v & 0xff
-	case 0x10:
-		gp.read_latch = gpu_info(v & 0xf)
+	case 0x10 ..= 0x1f:
+		// A register's answer leaves the bits it has none of as they were.
+		if width, ok := info_bits(v & 0xf); ok {
+			mask := u32(1) << width - 1
+			gp.read_latch = gp.read_latch &~ mask | gpu_info(v & 0xf) & mask
+		} else {
+			gp.read_latch = gpu_info(v & 0xf)
+		}
 	}
 	update_display()
+}
+
+// The width of GP1(10)'s answer `what`, for the drawing registers.
+@(private)
+info_bits :: proc(what: u32) -> (n: u32, ok: bool) {
+	switch what {
+	case 2, 3, 4: return 20, true
+	case 5: return 22, true
+	}
+	return 0, false
 }
 
 @(private)
@@ -252,6 +284,8 @@ display_start :: proc(x, y: i32) {
 
 @(private)
 update_display :: proc() {
+	dots := [4]u64{10, 8, 5, 4}
+	io.video_dots(gp.mode & 0x40 != 0 ? 7 : dots[gp.mode & 3])
 	widths := [4]i32{256, 320, 512, 640}
 	w := widths[gp.mode & 3]
 	if gp.mode & 0x40 != 0 {

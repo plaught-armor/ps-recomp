@@ -41,10 +41,10 @@ io_read_reg :: proc(p: u32, size: u32) -> u32 {
 		return 0
 	case 0x1f801060:
 		return ram_size
-	case 0x1f801070:
-		return io.irq_regs.stat
-	case 0x1f801074:
-		return io.irq_regs.mask
+	case 0x1f801070 ..< 0x1f801074:
+		return io.irq_regs.stat >> ((p & 3) * 8)
+	case 0x1f801074 ..< 0x1f801078:
+		return io.irq_regs.mask >> ((p & 3) * 8)
 	case 0x1f801080 ..< 0x1f801100:
 		return io.dma_read((p - 0x1f801080) & ~u32(3)) >> ((p & 3) * 8)
 	case 0x1f801100 ..< 0x1f801130:
@@ -53,8 +53,8 @@ io_read_reg :: proc(p: u32, size: u32) -> u32 {
 		return spu.cdrom_read(p & 3)
 	case 0x1f801810:
 		return gpu.gpu_read()
-	case 0x1f801814:
-		return gpu.gpu_stat()
+	case 0x1f801814 ..< 0x1f801818:
+		return gpu.gpu_stat() >> ((p & 3) * 8)
 	case 0x1f801820:
 		return mdec.mdec_read_data()
 	case 0x1f801824:
@@ -128,6 +128,7 @@ event_handler_table := [io.Event]proc() {
 	.Timer0     = io.timer0_event,
 	.Timer1     = io.timer1_event,
 	.Timer2     = io.timer2_event,
+	.VBlank_End = io.vblank_end_event,
 }
 
 @(private)

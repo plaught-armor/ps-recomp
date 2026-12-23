@@ -232,6 +232,10 @@ no_returns: u32
 
 // Execute the MIPS function at addr and return when it returns.
 call :: proc(addr: u32) {
+	if plain.on {
+		plain_call(addr)
+		return
+	}
 	// A jump to the caller's return address through a register other than
 	// $ra (hand-written code saves $ra elsewhere) is a return; track it.
 	if .Call in core.trace.active && core.trace_pc_ok(addr) {
@@ -240,6 +244,30 @@ call :: proc(addr: u32) {
 	outer := frame_ret
 	frame_ret = state.r[31]
 	defer frame_ret = outer
+	call_on(addr)
+}
+
+// call, for a jump that stays in the function making it (a conditional
+// branch, a fall past the code known to be its own) to where host code
+// starts: the frame is still that function's, and so its return address,
+// whatever link of its own calls $ra holds. As a call the code there would
+// take that link for its return address, and a true one that is a link in the
+// same code (a function that calls itself) for a jump.
+call_own :: proc(addr: u32) {
+	if plain.on {
+		plain_call(addr)
+		return
+	}
+	if .Call in core.trace.active && core.trace_pc_ok(addr) {
+		core.tracef(.Call, "%08x own ra=%x sp=%x a0=%x a1=%x", addr, state.r[31], state.r[29], state.r[4], state.r[5])
+	}
+	mine := frame_ret
+	defer frame_ret = mine
+	call_on(addr)
+}
+
+@(private)
+call_on :: #force_inline proc(addr: u32) {
 	when core.FLAT {
 		host := flat_host_call
 		flat_host_call = true
@@ -300,10 +328,14 @@ call_back :: proc(addr: u32) -> u32 {
 // code ran from address 0. A routine that returns to a label of this code
 // comes back the same way: run there, its `jr $ra` to the label either
 // goes on in the interpreter or (learned code) returns with $ra the label.
-tail_call :: proc(addr, start, end: u32) -> u32 {
-	e := state.r[31]
+// With own (bit 0 of end) the jump is a conditional branch or a fall: the
+// code at addr is this function's own, and runs in its frame (call_own).
+tail_call :: proc(addr, start, end_own: u32) -> u32 {
+	e, end := state.r[31], end_own &~ 1
 	if addr >= start && !has_func(addr) {
 		jump_unknown(start, addr)
+	} else if end_own & 1 != 0 {
+		call_own(addr)
 	} else {
 		call(addr)
 	}

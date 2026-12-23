@@ -61,6 +61,10 @@ odin run tests/psx_gte -collection:ps=.
 odin run tests/psx_cover -collection:ps=.
 odin run tests/psx_timer -collection:ps=.
 odin run tests/psx_cdrom -collection:ps=.
+odin run tests/psx_cdrom_audio -collection:ps=.
+odin run tests/psx_mdec -collection:ps=.
+odin run tests/psx_pads -collection:ps=.
+odin run tests/psx_plain -collection:ps=.
 odin run tests/psx_pass_irq -collection:ps=.
 odin run tests/psx_access_cycles -collection:ps=.
 odin run tests/psx_access_cycles -collection:ps=. -define:PS_FLAT=true
@@ -239,6 +243,10 @@ from the jobs beside it.
 | `psx_gte` | GTE register moves as native code |
 | `psx_timer` | Root counter timing |
 | `psx_cdrom` | CD-ROM second response timing: each command's comes its full measured delay after the first is acknowledged (GetID, Stop, Pause from psx-spx; Init, ReadTOC, Standby, seeks from PCSX-Redux, seeks growing with distance); Pause's comes at once when the drive is paused, late while it reads, and later at single speed than at double |
+| `psx_cdrom_audio` | Sound the drive plays by itself, from an image made in the test: XA audio goes on past data sectors no program takes, and a CD-DA track plays its own samples with reports and ends with INT4 |
+| `psx_mdec` | The MDEC: a block ends at its last coefficient with no end code, and the data port gives a colour macroblock's four blocks one after the other where DMA1 gives its rows |
+| `psx_pads` | The controller ports through SIO0: a DualShock put in analog mode, its motors mapped, a second player on port 2, and a multitap polled all at once and a socket at a time |
+| `psx_plain` | The plain interpreter (`PS_PLAIN`): the load delay slot, a program's own exception handler for an overflow and an unaligned load, both in delay slots, a BIOS call by a jump, and calls nested 100000 deep left by a jump |
 | `psx_pass_irq` | An interrupt pending as a frozen-time pass begins waits until the pass is over |
 | `psx_access_cycles` | The cycles a PS1 load or store off RAM, an mtc0 to SR and a syscall see, interpreted and learned alike, in the coroutine model, under FLAT and built for `wasi_wasm32` (`run.mjs`, Node 24 or newer, the learned function as wasm32 code): every instruction before it and its own, right after a label the block before falls into, in a delay slot, and as a load and the instruction after it |
 | `ee_count` | A write to EE COP0 Count is what `mfc0` and GetCop0 read from then on, plus the cycles since, across a thread switch, the wrap, an interrupt handler, one nested in it and a thread's exit, in the coroutine model and under FLAT |
