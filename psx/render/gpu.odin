@@ -2831,15 +2831,23 @@ move_pixels :: proc(t: ^Target, pix: []$P, sx, sy, dx, dy, w, h: i32) #no_bounds
 	// The mask bits count for a copy as for a drawing.
 	when P == u32 {MASK :: HI_MASK} else {MASK :: 0x8000}
 	set: P = MASK if gpu.set_mask else 0
+	// The GPU reads up to 128 pixels of a row before it writes them, so an
+	// area moved right over itself keeps its picture.
+	row: [2048]P = ---
+	span := min(128 << k, i32(len(row)))
 	for y: i32 = 0; y < h << k; y += 1 {
-		for x: i32 = 0; x < w << k; x += 1 {
-			c := pix[target_index(t, sx << k + x, sy << k + y)] | set
-			to := &pix[target_index(t, dx << k + x, dy << k + y)]
-			if gpu.check_mask && to^ & MASK != 0 {continue}
-			to^ = c
-			when P == u32 {
-				if c & HI_GLOW != 0 {
-					bloom_mark(t, dx << k + x, dy << k + y)
+		for x0: i32 = 0; x0 < w << k; x0 += span {
+			n := min(w << k - x0, span)
+			for x in 0 ..< n {row[x] = pix[target_index(t, sx << k + x0 + x, sy << k + y)] | set}
+			for x in x0 ..< x0 + n {
+				c := row[x - x0]
+				to := &pix[target_index(t, dx << k + x, dy << k + y)]
+				if gpu.check_mask && to^ & MASK != 0 {continue}
+				to^ = c
+				when P == u32 {
+					if c & HI_GLOW != 0 {
+						bloom_mark(t, dx << k + x, dy << k + y)
+					}
 				}
 			}
 		}
