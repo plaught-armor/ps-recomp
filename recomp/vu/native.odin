@@ -185,28 +185,28 @@ MEM_QUADS := [Unit]u32 {
 }
 
 // VCLIP (key 0x1f) of op w, as vu.vu_op runs it: the judgment of fs.xyz
-// against +-|ft.w| shifted into clip. The interpreter compares host floats,
-// with no denormal flush, which order as their magnitude bits do when
-// neither is a NaN: a NaN |ft.w| or a NaN lane sets no bit, and a lane
-// whose magnitude is above |ft.w|'s sets bit 2k when positive, 2k + 1 when
-// negative. Uses A, B, C and LD, and keeps T.
+// against +-|ft.w| shifted into clip (vu.vu_clip). A lane whose magnitude
+// bits are above |ft.w|'s, exponent 0 a zero, sets bit 2k when positive,
+// 2k + 1 when negative. Uses A, B, C and LD, and keeps T.
 @(private = "file")
 clip :: proc(a: ^native.Asm, u: Unit, w: u32) -> bool {
 	fs, ft := (w >> 11) & 31, (w >> 16) & 31
 	vf := IMPORTS[u][.Vf]
-	done := native.new_label(a)
+	bound := native.new_label(a)
 	native.mov_imm(a, .LD, 0)
-	// B = |ft.w| + 1: a magnitude above |ft.w| is at or above B.
+	// B = |ft.w| + 1, at least the smallest normal: a magnitude above
+	// |ft.w| is at or above B.
 	native.imp_load(a, .B, vf, 16 * ft + 12)
 	native.alu_imm(a, .And, .B, 0x7fffffff)
-	native.br_cmp_imm(a, .Geu, .B, 0x7f800001, done)
 	native.alu_imm(a, .Add, .B, 1)
+	native.br_cmp_imm(a, .Geu, .B, 0x800000, bound)
+	native.mov_imm(a, .B, 0x800000)
+	native.bind(a, bound)
 	for k in u32(0) ..< 3 {
 		skip := native.new_label(a)
 		native.imp_load(a, .A, vf, 16 * fs + 4 * k)
 		native.mov(a, .C, .A)
 		native.alu_imm(a, .And, .C, 0x7fffffff)
-		native.br_cmp_imm(a, .Geu, .C, 0x7f800001, skip)
 		native.set_cond(a, .Geu, .C, .B)
 		native.br_zero(a, .C, skip)
 		// (1 + sign) << 2k
@@ -216,7 +216,6 @@ clip :: proc(a: ^native.Asm, u: Unit, w: u32) -> bool {
 		native.alu(a, .Or, .LD, .A)
 		native.bind(a, skip)
 	}
-	native.bind(a, done)
 	// v.clip = ((v.clip << 6) | f) & 0xffffff
 	native.imp_load(a, .A, IMPORTS[u][.Vf], VU_CLIP)
 	native.alu_imm(a, .Shl, .A, 6)

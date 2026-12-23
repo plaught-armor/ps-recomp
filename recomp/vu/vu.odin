@@ -1098,13 +1098,7 @@ mac4 :: #force_inline proc "contextless" (x: [4]f32, dest: u32) -> u32 #no_bound
 }
 
 clip :: #force_inline proc "contextless" (v: ^vu.Vu, s, t: [4]f32) #no_bounds_check {
-	lim := abs(t.w)
-	f: u32 = 0
-	for k in 0 ..< 3 {
-		if s[k] > lim {f |= 1 << (2 * u32(k))}
-		if s[k] < -lim {f |= 2 << (2 * u32(k))}
-	}
-	v.clip = ((v.clip << 6) | f) & 0xffffff
+	v.clip = ((v.clip << 6) | vu.vu_clip(transmute([4]u32)s, transmute(u32)t.w)) & 0xffffff
 }
 
 // Status from the MAC just written, as the interpreter's vu_put_flags: Z
