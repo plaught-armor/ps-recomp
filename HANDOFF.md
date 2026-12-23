@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 18:37 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 18:53 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -37,6 +37,7 @@ message, so the next one to read it knows why.
 | The WebGPU GS has two settings | `gpu=exact` draws some large primitives that read their own frame one after another, which may be slow. `gpu=1` lets them overlap: 2.0% of changed words differed in 24 scenes made to provoke it, some by a lot. Compare both on a real GPU before choosing a default |
 | A PS2 system call that is not served no longer stops the game | It writes a line to stderr, counts as a gap and returns 0, as `--compat` already did: going on may work, stopping never did. So look for `kernel: unimplemented syscall` when a game misbehaves |
 | Bit-exact FPU add and multiply are off by default (`PS_FPU_EXACT=1`) | Their cost. Try it on a game whose physics or collisions go wrong |
+| One look for the launcher, the web player and the ports' pages: the PS2 memory card browser the launcher already had, a dark room of glass cubes while loading, a black controller for PS2 discs and a light grey one for PS1 | The owner's choice, over the web page's teal and orange. Our own drawing only: no Sony logos, sounds or fonts |
 | Cards 206 and 216 are not merged | They wait for the owner's playtest. Leave room for them |
 
 ## Branches
@@ -51,6 +52,7 @@ message, so the next one to read it knows why.
 | `claude/phone-portweb` | A port (its hooks, patch and options) as a web page | Done |
 | bof4-recomp `claude/browser` | Breath of Fire IV as such a page | Done, but the real game was **not seen running**: no disc there |
 | `claude/phone-speedpage` | A page that times the WebGPU GS on a device and checks its pictures, on scenes recorded from the free discs. Version 1 timed other things | Version 2 done at c1951d7. Result below. It contains `phone-gsgpu` |
+| `claude/launcher-look` | The launcher and Android touch controls in that look, on `phone-join`, with the owner's card206 merged into it | In progress, not pushed yet |
 
 Inside `claude/phone-join`, each a merge commit of its own: the owner's card217
 commit f68640f with `phone-saves`, then `phone-touch`, `phone-gsstream`,
