@@ -22,6 +22,9 @@
 // Then SCANMSK: points, a line, a triangle and a sprite drawn under
 // SCANMSK 2 and 3, each pixel of the rows masked as before the draw and of
 // the other rows as drawn under SCANMSK 0.
+//
+// Then ALPHA with A, B, C and D all 3, whose fields read as no blending in
+// a PX_FAST row: the pixels drawn are black.
 package main
 
 import "core:c/libc"
@@ -393,7 +396,7 @@ scan_draw :: proc(kind: u64) {
 	gs.gs_write(0x00, kind) // PRIM
 	gs.gs_write(0x01, 0x80000000 | (kind + 1) * 0x203040) // RGBAQ
 	xy :: proc(x, y: u64) {gs.gs_write(0x05, x << 4 | (y << 4) << 16)} // XYZ2
-	switch kind {
+	switch kind & 7 {
 	case 0:
 		for i in u64(0) ..< 64 {xy(i, i)}
 	case 1:
@@ -457,6 +460,33 @@ scan_trials :: proc() {
 		}
 	}
 	gs.gs_write(0x22, 0)
+}
+
+// scan_trials' sprite blended with ALPHA 0xff: RGB 0, and the source's
+// alpha, on every pixel; with blending off, its colour.
+@(private = "file")
+blend_threes :: proc() {
+	for h in core.snap_hooks {h.load(0)}
+	gs.gs_write(0x4c, SCAN_FBP | 1 << 16) // FRAME: width 64, CT32
+	gs.gs_write(0x4e, 1 << 32) // ZBUF: masked
+	gs.gs_write(0x40, 63 << 16 | 63 << 48) // SCISSOR 0..63
+	gs.gs_write(0x47, 1 << 16 | 1 << 17) // TEST: Z ALWAYS
+	gs.gs_write(0x1a, 1) // PRMODECONT: PRIM's attributes
+	gs.gs_write(0x46, 1) // COLCLAMP
+	gs.gs_write(0x42, 0xff | 0x80 << 32) // ALPHA
+	got: [64 * 64]u32
+	for prim in ([2]u64{6, 6 | 1 << 6}) {
+		for &v in gs.vram[SCAN_FBP * 2048:][:2 * 2048] {v = u32(rnd())}
+		scan_draw(prim)
+		scan_grid(&got)
+		want := u32(0x80000000 | (prim + 1) * 0x203040) & (prim == 6 ? 0xffffffff : 0xff000000)
+		for v, i in got {
+			if v != want {
+				fail("ALPHA 0xff, PRIM %x: pixel (%d, %d) %08x, want %08x", prim, i % 64, i / 64, v, want)
+				break
+			}
+		}
+	}
 }
 
 // A 64x8 DECAL sprite over a CT32 frame of the bound 64x64 PSMCT32
@@ -580,6 +610,7 @@ main :: proc() {
 	tile_trials()
 	fold_trials()
 	scan_trials()
+	blend_threes()
 
 	total := 0
 	for k in 0 ..= FAST {

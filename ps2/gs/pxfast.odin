@@ -900,6 +900,9 @@ px_force: Pixel_Proc
 px_pick :: proc(c: ^Ctx) -> (Pixel_Proc, Tri_Row_Proc, Sprite_Row_Proc) {
 	if px_force != nil {return px_force, tri_row, spr_row}
 	if c.pabe || c.fba || !c.colclamp {return pixel, tri_row, spr_row}
+	// ALPHA's A, B, C and D all 3, the reserved value that is black, would
+	// be bl 0xff, which is no blending.
+	if c.abe && c.a & c.b & c.c & c.d == 3 {return pixel, tri_row, spr_row}
 	// No Z read or write: `pixel` skips Z with the depth test off, as a
 	// fast proc does for ZTST ALWAYS with ZMSK.
 	z_off := !c.zte || (c.ztst == 1 && c.zmsk)
