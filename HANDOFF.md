@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 17:11 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 18:08 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -50,7 +50,7 @@ message, so the next one to read it knows why.
 | `claude/phone-ps2exact` | PS2: PAL timing, EFU, FPU, VIF, IOP and kernel calls | Done at a25da7a. No commercial game tried |
 | `claude/phone-portweb` | A port (its hooks, patch and options) as a web page | Done |
 | bof4-recomp `claude/browser` | Breath of Fire IV as such a page | Done, but the real game was **not seen running**: no disc there |
-| `claude/phone-speedpage` | A page that measures what a phone can do | Version 1 done; the last commit is unfinished |
+| `claude/phone-speedpage` | A page that times the WebGPU GS on a device and checks its pictures, on scenes recorded from the free discs. Version 1 timed other things | Version 2 done at c1951d7. No result from a real GPU yet. It contains `phone-gsgpu` |
 
 Parts already inside `claude/phone-join`: the owner's card217 commit f68640f,
 then `phone-saves`, `phone-touch`, `phone-gsstream`, `phone-homebrew`,
@@ -142,5 +142,7 @@ The machine was overloaded throughout, so treat its times as rough.
 
 1. The owner's result from the Android phone check, then tune the app by it.
 2. The rest of the merges above, one web build, the full `tests/run.py`.
-3. The WebGPU GS on a real GPU, first with a free disc, then with games.
+3. The WebGPU GS on a real GPU: first the speed page's result from the owner's
+   phone, then a free disc, then games. If it is fast, the Android app is next
+   for it: `handoff/android.md` lists what that takes.
 4. Breath of Fire IV with the disc: `handoff/bof4-browser-test.md`.
