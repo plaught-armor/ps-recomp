@@ -39,7 +39,8 @@ Window :: struct {
 	renderer: ^sdl.Renderer,
 	tex:      ^sdl.Texture,
 	px:       []u32,
-	w, h:     int,
+	w, h:     int, // the picture
+	of:       [2]i32, // the window's own pixels it is for
 	held:     Action, // a direction held on a controller
 	next:     u32, // when it next repeats, SDL ticks (ms, wrapping)
 	stick:    Action, // the direction the left stick points
@@ -186,21 +187,12 @@ window_fit :: proc(w: ^Window, l: ^Launcher) -> bool {
 	if sdl.GetRendererOutputSize(w.renderer, &ow, &oh) != 0 || ow <= 0 || oh <= 0 {
 		ow, oh = WINDOW_W, WINDOW_H
 	}
-	if int(ow) == w.w && int(oh) == w.h && w.tex != nil {
+	if w.of == {ow, oh} && w.tex != nil {
 		return true
 	}
 	if w.tex != nil {
 		sdl.DestroyTexture(w.tex)
 	}
-	w.tex = sdl.CreateTexture(w.renderer, .RGB888, .STREAMING, ow, oh)
-	if w.tex == nil {
-		fmt.eprintln("SDL_CreateTexture:", sdl.GetError())
-		return false
-	}
-	delete(w.px)
-	w.w, w.h, w.clean = int(ow), int(oh), false
-	l.view.onto = nil // a new picture, even where the old one was
-	w.px = make([]u32, w.w * w.h)
 	// A phone's points are its density's.
 	dpi: f32
 	when ODIN_PLATFORM_SUBTARGET == .Android {
@@ -209,7 +201,19 @@ window_fit :: proc(w: ^Window, l: ^Launcher) -> bool {
 			dpi = 0
 		}
 	}
-	launcher_resize(l, w.w, w.h, dpi)
+	// A console's picture, shown as large as the window.
+	pw, ph, k := ui.picture_size(int(ow), int(oh), dpi)
+	w.tex = sdl.CreateTexture(w.renderer, .RGB888, .STREAMING, i32(pw), i32(ph))
+	if w.tex == nil {
+		fmt.eprintln("SDL_CreateTexture:", sdl.GetError())
+		return false
+	}
+	sdl.SetTextureScaleMode(w.tex, .Linear)
+	delete(w.px)
+	w.w, w.h, w.of, w.clean = pw, ph, {ow, oh}, false
+	l.view.onto = nil // a new picture, even where the old one was
+	w.px = make([]u32, w.w * w.h)
+	launcher_resize(l, w.w, w.h, dpi * k)
 	return true
 }
 
@@ -411,7 +415,7 @@ release :: proc(w: ^Window, a: Action) {
 	}
 }
 
-// A window point as a picture point (they differ on a high-density display).
+// A window point as a picture point.
 @(private = "file")
 mouse_x :: proc(w: ^Window, x: i32) -> int {
 	if w.win == nil {

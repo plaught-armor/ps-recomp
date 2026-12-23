@@ -414,7 +414,7 @@ test_launcher_grid :: proc() {
 	play.launcher_draw(&l, px)
 	b := lo.block
 	x2, y2 := at(&l, 2)
-	// Its case, front on: a PS1 one a square with a dark strip down its front's
+	// Its case, a little turned: a PS1 one a square with a dark strip down its front's
 	// left; a PS2 one (game 3) upright and narrower, a blue band on its top,
 	// the item clear beside it. Each its own size in the middle of the item.
 	of := l.view.back
@@ -439,5 +439,5 @@ test_launcher_grid :: proc() {
 	x3, y3 := at(&l, 3)
 	x0, x1 = box(px, of, W, x3, y3, b)
 	band := px[(y3 + int(8 * k)) * W + x3 + b / 2]
-	check(name, near(x1 - x0 + 1, 82 * k) && band & 255 > 0x30 && band >> 16 & 255 < 0x20, fmt.tprintf("a PS2 case: %d to %d of an item %d at %d, band %6x", x0, x1, b, x3, band))
+	check(name, near(x1 - x0 + 1, 84.6 * k) && band & 255 > 0x30 && band >> 16 & 255 < 0x20, fmt.tprintf("a PS2 case: %d to %d of an item %d at %d, band %6x", x0, x1, b, x3, band))
 }

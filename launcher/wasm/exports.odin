@@ -164,10 +164,24 @@ size :: proc "c" (w, h: i32, dpi: f32) {
 	context = setup()
 	delete(px)
 	delete(rgba)
-	px, rgba = make([]u32, w * h), make([]u32, w * h)
+	pw, ph, k := ui.picture_size(int(w), int(h), dpi)
+	px, rgba = make([]u32, pw * ph), make([]u32, pw * ph)
 	l.view.onto = nil
-	ui.resize(&l, int(w), int(h), dpi)
+	smaller = k
+	inset_set()
+	ui.resize(&l, pw, ph, dpi * k)
 	free_all(context.temp_allocator)
+}
+
+// The picture's own size, which size chose.
+@(export = WASM)
+width :: proc "c" () -> i32 {
+	return i32(l.layout.w)
+}
+
+@(export = WASM)
+height :: proc "c" () -> i32 {
+	return i32(l.layout.h)
 }
 
 @(export = WASM)
@@ -651,10 +665,24 @@ heading :: proc "c" (n: i32) {
 	steady_show()
 }
 
+// The page's insets, and the picture's pixels to one of the page's.
+@(private = "file")
+insets: [4]i32
+@(private = "file")
+smaller: f32 = 1
+
+@(private = "file")
+inset_set :: proc() {
+	for v, i in insets {
+		l.inset[i] = int(f32(v) * smaller + 0.5)
+	}
+}
+
 @(export = WASM)
 inset :: proc "c" (top, right, bottom, left: i32) {
 	context = setup()
-	l.inset = {int(top), int(right), int(bottom), int(left)}
+	insets = {top, right, bottom, left}
+	inset_set()
 	steady_show()
 }
 
@@ -776,9 +804,6 @@ pad :: proc "c" (kind, w, h, skin, held: i32) -> rawptr {
 		}
 		if skin & 2 != 0 {
 			look += {.Over}
-		}
-		if skin & 4 != 0 {
-			look += {.Under}
 		}
 		ui.pad_art(art, int(w), int(h), ui.Pad_Part(kind), look, held != 0)
 		for &c in art {

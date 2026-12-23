@@ -22,63 +22,29 @@ Color :: enum u32 {
 	Title        = 0xf0d048,
 	Bad          = 0xffc4c4,
 	Shadow       = 0x18181a,
-	// The grey: from the upper left to the lower right. Its lightest is what
-	// the words on it can stand (4.5 to 1).
-	Grey_0       = 0x575752,
-	Grey_1       = 0x4c4c49,
-	Grey_2       = 0x3a3a3a,
-	Grey_3       = 0x282828,
-	// A panel, top to bottom, and a caption's pill.
-	Panel        = 0x19191b,
-	Panel_Low    = 0x151517,
-	Pill         = 0x1c1c1e,
+	Panel        = 0x1b1b1d, // a panel's middle: what its rows are drawn on
+	Pill         = 0x1c1c1e, // a caption's
 	// Cases.
-	Band_PS2     = 0x101c50,
-	Side_PS2     = 0x3558d0,
-	Side_PS2_Low = 0x1e3c9c,
-	Strip_PS1    = 0x26272b,
-	Hinge        = 0x3a3b40,
-	Side_PS1     = 0xcfd2da,
+	Band_PS2     = 0x14235e,
+	Strip_PS1    = 0x17181a,
+	Ridge_PS1    = 0x34353a,
 	Card         = 0x2b2c32,
 	Card_Low     = 0x222328,
 	// Buttons.
-	Button       = 0x26272a,
 	Cross        = 0x86a8f2,
-	Circle       = 0xf0626a,
+	Circle       = 0xf26d73,
 	Square       = 0xe58fc4,
 	Triangle     = 0x4fc9a4,
 	Xbox_A       = 0x8fd67c,
-	Xbox_B       = 0xf58a7d,
-	Xbox_X       = 0x8fb4f5,
+	Xbox_B       = 0xf8a096,
+	Xbox_X       = 0x9abcf7,
 	Xbox_Y       = 0xf0d048,
-	// The touch controls (pad.odin), for a PS2 disc and for a PS1 one.
-	Pad_0        = 0x2a2b2f,
-	Pad_1        = 0x17181b,
-	Pad_2        = 0x0e0f11,
-	Pad_0_PS1    = 0xd2d1cd,
-	Pad_1_PS1    = 0xbdbcb8,
-	Pad_2_PS1    = 0xa3a29e,
-	Key          = 0x303135,
-	Key_Low      = 0x2a2b2e,
-	Key_Held     = 0x141416,
-	Key_PS1      = 0x4b4b4f,
-	Key_Low_PS1  = 0x444448,
-	Key_Held_PS1 = 0x232326,
-	Key_Grey     = 0xcac9c5, // a PS1 disc's over the picture
-	Key_Low_Grey = 0xc0bfbb,
-	Key_Held_Grey = 0x4a4a47,
-	Stick        = 0x2b2c2f,
-	Stick_Dish   = 0x35363a,
-	Red          = 0xe23b34,
-	Pad_Mark     = 0xd2d3d9, // on a button
-	Pad_Word     = 0xc6c8cf, // on the body
-	Pad_Word_PS1 = 0x34343a,
+	// The touch controls (pad.odin).
+	Pad_Mark     = 0xd2d3d9, // on a black button
+	Pad_Ink      = 0x08080a, // on a grey one
+	Ground       = 0x0b0b0c, // beside the picture
 	// The loading room.
-	Glow         = 0x4f88e8,
-	Room_0       = 0x2a5fd0,
-	Room_1       = 0x12307c,
-	Room_2       = 0x060f33,
-	Room_3       = 0x01030d,
+	Room_Shadow  = 0x01030d,
 	Room_Text    = 0xdcebff,
 	Room_Title   = 0x9fc0f2,
 }
@@ -213,33 +179,31 @@ view_size :: proc(v: ^View, w, h: int) {
 	delete(v.base)
 	v.back, v.base = make([]u32, w * h), make([]u32, w * h)
 	v.w, v.h, v.onto, v.key, v.base_key = w, h, nil, 0, 0
-	cv := Canvas{v.back, w, h}
-	// 170 degrees: a little right of straight down.
-	sx, sy := f32(0.17365), f32(0.98481)
-	long := f32(w) * sx + f32(h) * sy
-	STOPS := [4]f32{0, 0.34, 0.72, 1}
-	GREYS := [4]Color{.Grey_0, .Grey_1, .Grey_2, .Grey_3}
-	grey :: proc(c: Color) -> f32 {return f32(u32(c) & 255)}
-	for y in 0 ..< h {
-		for x in 0 ..< w {
-			t := clamp(((f32(x) - f32(w) / 2) * sx + (f32(y) - f32(h) / 2) * sy) / long + 0.5, 0, 1)
-			k := 0
-			for k < 2 && t > STOPS[k + 1] {
-				k += 1
-			}
-			a := (t - STOPS[k]) / (STOPS[k + 1] - STOPS[k])
-			// The blue is a little less than the rest at the light end.
-			c := grey(GREYS[k]) * (1 - a) + grey(GREYS[k + 1]) * a
-			less := 5 - 2 * a if k == 0 else 3 * (1 - a) if k == 1 else 0
-			d := dither(x, y)
-			b := u32(c + d)
-			rg := min(u32(c + less + d), 255)
-			v.back[y * w + x] = rg << 16 | rg << 8 | b
+	// Fog on a sheet of 8 by 12, lit at its corners from the upper left. As light
+	// as the words on it can stand (4.5 to 1), and no lighter.
+	t, e := target_on({v.back, w, h})
+	NX, NY :: 8, 12
+	m := mesh_make()
+	wide := max(f32(w) / f32(h), 1)
+	for y in 0 ..= NY {
+		for x in 0 ..= NX {
+			p := [2]f32{f32(x) / NX, f32(y) / NY}
+			d := [2]f32{(p.x - 0.2) * 1.1, (p.y - 0.16) * 0.95}
+			g := max(1 - math.sqrt(d.x * d.x + d.y * d.y), 0)
+			wave, _ := sin_cos(p.x * 9 + p.y * 5)
+			append(&m.v, Vert{{p.x * f32(w), p.y * f32(h), 0}, {}, {(p.x + 0.12) * 1.25 * wide, (p.y + 0.12) * 1.25}, 0.26 + 0.36 * g * math.sqrt(g) + 0.03 * wave, 1})
 		}
 	}
-	fw, fh := f32(w), f32(h)
-	// A soft light in the middle of the games, clear of the words above.
-	paint_light(cv, 0.34 * fw, 0.52 * fh, 0.75 * fw, 0.32 * fh, .White, 0.05)
+	for y in 0 ..< NY {
+		for x in 0 ..< NX {
+			i := i32(y * (NX + 1) + x)
+			append(&m.t, i, i + 1, i + NX + 2, i, i + NX + 2, i + NX + 1)
+		}
+	}
+	mesh_draw(&t, m, {tex = stuff(.Fog), unlit = true, col = {200, 200, 190}}, e, {})
+	for &p in v.back {
+		p &= 0xffffff
+	}
 }
 
 // What a picture was drawn from, as one number (FNV-1a).
@@ -463,7 +427,7 @@ draw_resume :: proc(l: ^State, cv: Canvas) {
 	if l.resume.title == "" || r.w <= 0 {
 		return
 	}
-	draw_panel(lo, cv, r)
+	draw_panel(lo, cv, r, solid = 0.72)
 	if l.on_resume {
 		draw_chosen(lo, cv, {r.x + pt(lo, 1), r.y + pt(lo, 1), r.w - 2 * pt(lo, 1), r.h - 2 * pt(lo, 1)})
 	}
@@ -589,7 +553,7 @@ draw_item :: proc(l: ^State, cv: Canvas, i: int, over: Rect) {
 	if chosen(l, i) && !l.rest {
 		step = icon_spin(l.vblank - min(l.turn_from, l.vblank))
 	}
-	icon_draw(icon, lo.block, step, icon_frame(icon^, l.vblank), runtime.arena_allocator(&l.icon_arena), smooth = true)
+	icon_draw(icon, lo.block, step, icon_frame(icon^, l.vblank), runtime.arena_allocator(&l.icon_arena))
 	x, y := grid_cell(l, i)
 	g := l.games[i]
 	paint_picture(cv, icon.px, lo.block, x, y, 0.4 if l.about[g.discs[g.disc]].missing else 1, over)
@@ -633,35 +597,52 @@ draw_blank_disc :: proc(l: ^State, cv: Canvas) {
 	}
 	paint_light(cv, f32(x) + f32(lo.block) / 2, f32(y) + r + 10 * k, 1.25 * r, 1.25 * r, .Black, 0.5, 0.42, 0.7)
 	paint_picture(cv, l.view.disc, lo.block, x, y)
-	draw_pill(lo, cv, "Insert a disc", x + lo.block / 2, y + lo.block - int(lo.caption * 1.1), lo.caption * min(k / (1.5 if lo.large else 1), 1), .Text)
+	draw_pill(lo, cv, "Insert a disc", x + lo.block / 2, y + lo.block - int(lo.caption * 1.1), lo.caption * clamp(k / lo.u / (1.5 if lo.large else 1), 0.8, 1), .Text)
 }
 
 // The blank disc, r across half and k pixels from the top, in a side x side
-// picture whose colours are multiplied by their alpha.
+// picture whose colours are multiplied by their alpha: 28 sides, leaning a
+// little, the light on it a fan of colours.
 @(private = "file")
 disc_picture :: proc(px: []u32, side: int, r, k: f32) {
-	SECTORS := [9]u32{0xc4d0f4, 0x6d84cf, 0xeef3ff, 0x5a73c4, 0xcfd9f7, 0x7e93d8, 0xf3f6ff, 0x6a81cd, 0xc4d0f4}
-	cx, cy := f32(side) / 2, r + 2 * k
-	for y in 0 ..< min(int(cy + r) + 2, side) {
-		for x in 0 ..< side {
-			dx, dy := f32(x) + 0.5 - cx, f32(y) + 0.5 - cy
-			d := math.hypot(dx, dy)
-			in_ := min(r - d + 0.5, d - 0.13 * r + 0.5, 1)
-			if in_ <= 0 {
-				continue
+	SIDES :: 28
+	fan: [128]u32
+	for &c, i in fan {
+		// How near an angle is to a beam, or the one opposite.
+		beam :: proc(turn, at: f32, sharp: int) -> f32 {
+			_, cs := sin_cos(turn * 4 * math.PI - at)
+			v: f32 = max(cs, 0)
+			for _ in 1 ..< sharp {
+				v *= max(cs, 0)
 			}
-			t := (math.atan2(dx, -dy) * 180 / math.PI + 330) / 360
-			t = (t - math.floor(t)) * 8
-			i := min(int(t), 7)
-			c := mix(SECTORS[i], SECTORS[i + 1], u32((t - f32(i)) * 256))
-			// The hub, and the light edges round it and round the disc.
-			q := d / r
-			c = mix(c, 0x8d9cc8, u32(clamp((0.31 - q) * r + 0.5, 0, 1) * 220))
-			c = mix(c, 0xc9d2e6, u32(clamp((0.19 - q) * r + 0.5, 0, 1) * 256))
-			c = mix(c, 0xffffff, u32(clamp((q - 0.975) * r + 0.5, 0, 1) * 130))
-			px[y * side + x] = mix(0, c, u32(in_ * 256)) | u32(in_ * 255) << 24
+			return v
+		}
+		a := (f32(i) + 0.5) / 128
+		s, s2, s3 := beam(a, 1.1, 7), beam(a, 1.75, 9), beam(a, 0.5, 9)
+		R, g, b := min(140 + s * 115 + s3 * 70, 255), min(144 + s * 111 + s2 * 50 + s3 * 20, 255), min(156 + s * 99 + s2 * 90, 255)
+		c = 0xff000000 | u32(R) << 16 | u32(g) << 8 | u32(b)
+	}
+	tex := Tex{px = fan[:], w = 128, h = 1, wrap = true}
+	m := mesh_make()
+	sa, ca := sin_cos(-0.3)
+	st, ct := sin_cos(0.1)
+	RINGS := [6][2]f32{{1, 1}, {0.42, 1}, {0.4, 0.7}, {0.2, 0.62}, {0.17, 1.05}, {0.13, 0.8}}
+	for q, j in RINGS {
+		for i in 0 ..= SIDES {
+			sn, cs := sin_cos(f32(i) / SIDES * 2 * math.PI)
+			x, y := cs * q.x * r, sn * q.x * r
+			z := -x * sa
+			append(&m.v, Vert{{x * ca, y * ct - z * st, y * st + z * ct}, {}, {f32(i) / SIDES, 0}, q.y, 1})
+			if j > 0 && i > 0 {
+				b := i32(len(m.v) - 1)
+				a := b - SIDES - 1
+				append(&m.t, a - 1, a, b, a - 1, b, b - 1)
+			}
 		}
 	}
+	t := target_make(side, side)
+	t.px = px
+	mesh_draw(&t, m, {tex = &tex, unlit = true, col = 255}, {far = CASE_FAR * k, cs = 1, k = 1, mid = {f32(side) / 2, r + 2 * k}}, {})
 }
 
 // The front of a case with no cover, k pixels a case point: dark, the title in
@@ -698,31 +679,26 @@ draw_card :: proc(cv: Canvas, title: string, ps2_disc: bool, k: f32) {
 	}
 }
 
-// A soft shadow inside a front's edges and a thin light line round it.
-draw_case_edge :: proc(cv: Canvas, k: f32) {
-	r := Rect{0, 0, cv.w, cv.h}
-	for y in 0 ..< cv.h {
-		for x in 0 ..< cv.w {
-			d := -box_out(r, 0, f32(x) + 0.5, f32(y) + 0.5) / (9 * k)
-			if d < 1 {
-				p := &cv.px[y * cv.w + x]
-				p^ = mix(p^, 0, u32((1 - d) * (1 - d) * 0.3 * 256))
-				if d * 9 * k < max(k * 0.8, 1) {
-					p^ = mix(p^, 0xffffff, 36)
-				}
-			}
+// A panel at r of dark smoke, `solid` of it, lit along its upper and left edges;
+// `bad` with a red bar.
+draw_panel :: proc(lo: Layout, cv: Canvas, r: Rect, bad := false, solid: f32 = 0.93) {
+	d := max(pt(lo, 3), 1)
+	paint_fill(cv, {r.x + d, r.y + d, r.w, r.h}, .Black, 0.35)
+	t, e := target_on(cv)
+	m := mesh_make()
+	mesh_quad(&m, f32(r.x), f32(r.y), f32(r.w), f32(r.h), 0, 0.78, solid)
+	mesh_draw(&t, m, {tex = stuff(.Smoke), unlit = true, blend = .Mix, col = 255}, e, {})
+	v := rect_clip(cv, r)
+	for y in v.y ..< v.y + v.h {
+		for &p in cv.px[y * cv.w + v.x:][:v.w] {
+			p &= 0xffffff
 		}
 	}
-	for &p in cv.px {
-		p |= 0xff000000
-	}
-}
-
-// A panel at r: its shadow, and its body with a thin light border, `bad` a red
-// one.
-draw_panel :: proc(lo: Layout, cv: Canvas, r: Rect, bad := false) {
-	paint_box_shadow(cv, r, 3 * lo.u, 14 * lo.u, 0.5, pt(lo, 4))
-	paint_box(cv, r, 3 * lo.u, .Panel, .Panel_Low, 0.95, 0 if bad else 0.18, max(lo.u, 1))
+	line := max(int(lo.u * 1.4), 1)
+	paint_fill(cv, {r.x, r.y + r.h - line, r.w, line}, .White, 0.12)
+	paint_fill(cv, {r.x + r.w - line, r.y, line, r.h}, .White, 0.12)
+	paint_fill(cv, {r.x, r.y, r.w, line}, .White, 0.42)
+	paint_fill(cv, {r.x, r.y, line, r.h}, .White, 0.34)
 	if bad {
 		// A bar down its left.
 		paint_fill(cv, {r.x, r.y, max(pt(lo, 3), 2), r.h}, .Bad)
@@ -802,7 +778,9 @@ toast_rect :: proc(l: ^State) -> Rect {
 	lines, w := toast_lines(l)
 	h := pt(lo, 18) + lo.line * (2 if lines[1] != "" else 1)
 	box := int(w) + 2 * pt(lo, 14)
-	return {(lo.w - box) / 2, lo.footer_y - pt(lo, 8) - h, box, h}
+	// Over the host's steady line, which stays to be read.
+	bottom := lo.version_y - int(lo.small) if l.version != "" && lo.narrow else lo.footer_y
+	return {(lo.w - box) / 2, bottom - pt(lo, 8) - h, box, h}
 }
 
 @(private = "file")

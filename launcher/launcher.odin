@@ -282,6 +282,27 @@ point :: proc(w, h: int, dpi: f32) -> f32 {
 	return max(min(f32(w) / 1366, f32(h) / 768), LAYOUT_LEAST)
 }
 
+// The picture to draw for a window or screen of w x h pixels at dpi (as resize):
+// about as many pixels as a console showed, which the host shows as large as the
+// window, smoothed. k is what became of a pixel; give resize the picture's size
+// and dpi * k, and turn what is pointed at into the picture's pixels too.
+picture_size :: proc(w, h: int, dpi: f32 = 0) -> (pw, ph: int, k: f32) {
+	u := point(w, h, dpi)
+	wp, hp := f32(w) / u, f32(h) / u
+	// Pixels a point: at least what the smallest letters need to be read.
+	want: f32
+	switch {
+	case wp < 600:
+		want = max(512 / wp, 1.25)
+	case hp >= 560:
+		want = max(854 / wp, 0.78)
+	case:
+		want = max(854 / wp, 1)
+	}
+	k = min(want / u, 1)
+	return max(int(f32(w) * k + 0.5), 1), max(int(f32(h) * k + 0.5), 1), k
+}
+
 // Set the picture size the launcher draws, at the display's dpi (0: a desktop,
 // where the picture's size alone sets the points).
 resize :: proc(l: ^State, w, h: int, dpi: f32 = 0) {
@@ -722,12 +743,7 @@ case_make :: proc(l: ^State, i: int) {
 	g := l.games[i]
 	icon := &l.icons[i]
 	ps2_disc := g.system == "ps2"
-	box := Case_Box {
-		size  = CASE_PS2 if ps2_disc else CASE_PS1,
-		left  = {u32(Color.Side_PS2), u32(Color.Side_PS2_Low)} if ps2_disc else {u32(Color.Hinge), u32(Color.Hinge)},
-		right = {u32(Color.Side_PS2), u32(Color.Side_PS2_Low)} if ps2_disc else {u32(Color.Side_PS1), u32(Color.Side_PS1)},
-		top   = u32(Color.Band_PS2 if ps2_disc else Color.Strip_PS1),
-	}
+	box := Case_Box{CASE_PS2, 13, {36, 64, 176}} if ps2_disc else Case_Box{CASE_PS1, 9, {196, 200, 208}}
 	k := f32(lo.block) / CASE_BLOCK
 	strip := 0 if ps2_disc else int(12 * k + 0.5)
 	cw, ch: int
@@ -750,8 +766,14 @@ case_make :: proc(l: ^State, i: int) {
 	} else {
 		draw_card(cv, g.title, ps2_disc, k)
 	}
+	// The hinge's ridges.
 	paint_fill(cv, {0, 0, strip, fh}, .Strip_PS1)
-	draw_case_edge(cv, k)
+	for y := 2 * k; strip > 0 && y < f32(fh); y += 4 * k {
+		paint_fill(cv, {int(3 * k), int(y), strip - int(5 * k), max(int(1.6 * k), 1)}, .Ridge_PS1)
+	}
+	for &p in front {
+		p |= 0xff000000
+	}
 	icon.model = case_model(box, front, fw, fh, runtime.arena_allocator(&l.icon_arena))
 }
 

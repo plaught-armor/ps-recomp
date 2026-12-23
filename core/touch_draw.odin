@@ -27,13 +27,9 @@ pad_ps1: bool
 pad_art: struct {
 	ren:  ^sdl.Renderer,
 	w, h: i32,
-	// The pad's body, a column wide and the surface high: all round a picture
-	// that leaves the pad room (upright). Without it the pad lies over the
-	// picture, seen through.
-	body: Pad_Sprite,
+	// The game's picture they were made for: where it leaves the pad room
+	// (upright) they hide what is behind them, else they are seen through.
 	picture: sdl.Rect,
-	// The d-pad's hollow and the face buttons'.
-	hollow: [2]Pad_Sprite,
 	// The d-pad's keys (PAD_ARMS), at rest and held.
 	arms: [4][2]Pad_Sprite,
 	// The face buttons, the bars then the thumbs (Pad_Layout), at rest and
@@ -231,20 +227,26 @@ pixels_sprite :: proc(argb: []u32, w, h: int, cx, cy: f32) -> (s: Pad_Sprite) {
 	return
 }
 
-// One part of the pad, half.x by half.y from its middle (cx, cy) to its edges.
+// One part of the pad, half.x by half.y from its middle (cx, cy) to its edges,
+// drawn with as many pixels as a console had and shown larger.
 @(private = "file")
-part_sprite :: proc(part: launcher.Pad_Part, cx, cy: f32, half: [2]f32, over: bool, held := false, under := false) -> Pad_Sprite {
-	// Its shadow and its ring lie round it.
-	room: f32 = launcher.PAD_ROOM if part != .Hollow && part != .Ring else 1
-	w, h := int(math.ceil(2 * half.x * room)), int(math.ceil(2 * half.y * room))
+part_sprite :: proc(part: launcher.Pad_Part, cx, cy: f32, half: [2]f32, over: bool, side: f32, held := false) -> (s: Pad_Sprite) {
+	// Its shadow lies round it.
+	at := 2 * half * launcher.PAD_ROOM
+	k := launcher.pad_scale(side, pad_ps1)
+	w, h := max(int(at.x * k + 0.5), 1), max(int(at.y * k + 0.5), 1)
 	px := make([]u32, w * h)
 	defer delete(px)
 	skin: bit_set[launcher.Pad_Skin]
 	if pad_ps1 {skin += {.PS1}}
 	if over {skin += {.Over}}
-	if under {skin += {.Under}}
 	launcher.pad_art(px, w, h, part, skin, held)
-	return pixels_sprite(px, w, h, cx, cy)
+	s = pixels_sprite(px, w, h, 0, 0)
+	if s.tex != nil {
+		sdl.SetTextureScaleMode(s.tex, .Linear)
+	}
+	s.rect = {i32(math.round(cx - at.x / 2)), i32(math.round(cy - at.y / 2)), i32(math.round(at.x)), i32(math.round(at.y))}
+	return
 }
 
 // Make the pad's textures for layout `l` with renderer `ren`, the game's
@@ -257,39 +259,23 @@ pad_art_ready :: proc(ren: ^sdl.Renderer, l: Pad_Layout, picture: sdl.Rect) -> (
 	pad_art_destroy()
 	pad_art.ren, pad_art.picture = ren, picture
 	u := min(l.w, l.h)
-	// Clear of the shoulders above it and of the hands below, the picture has
-	// the pad's body round it.
+	// A picture clear of the shoulders above it and of the hands below has the
+	// pad on the dark ground round it.
 	over := f32(picture.y) < 0.28 * u || f32(picture.y + picture.h) > l.h - 0.63 * u
-	if !over {
-		h := int(l.h)
-		px := make([]u32, h)
-		defer delete(px)
-		launcher.pad_art(px, 1, h, .Body, {.PS1} if pad_ps1 else {}, false)
-		pad_art.body = pixels_sprite(px, 1, h, 0, l.h / 2)
-	}
 	r := l.dr
-	// The hollows, where there is room for two.
-	if at := l.face[0].cx; at - l.dx > 2.4 * r {
-		pad_art.hollow[0] = part_sprite(.Hollow, l.dx, l.dy, 1.16 * r, over)
-		pad_art.hollow[1] = part_sprite(.Hollow, at, l.face[1].cy, 1.2 * r, over)
-	}
-	// Select over Start, between the two hands: their words go under them, clear
-	// of the d-pad and Square.
-	stacked := l.bars[4].cx == l.bars[5].cx
 	for arm, i in PAD_ARMS {
 		// Half of its length and of its width.
 		long, wide := 0.45 * r, 0.33 * r
 		half := [2]f32{long, wide} if arm.dir.x != 0 else {wide, long}
 		at := [2]f32{l.dx, l.dy} + arm.dir * (r - long)
 		for &s, held in pad_art.arms[i] {
-			s = part_sprite(arm.part, at.x, at.y, half, over, held == 1)
+			s = part_sprite(arm.part, at.x, at.y, half, over, u, held == 1)
 		}
 	}
 	for &pair, i in pad_art.keys {
 		b := l.face[i] if i < 4 else l.bars[i - 4] if i < 10 else l.thumbs[i - 10]
 		for &s, held in pair {
-			under := stacked && (b.button == .Select || b.button == .Start)
-			s = part_sprite(PAD_PARTS[i], b.cx, b.cy + (0.018 * u if under else 0), {b.hw, b.hh}, over, held == 1, under)
+			s = part_sprite(PAD_PARTS[i], b.cx, b.cy, {b.hw, b.hh}, over, u, held == 1)
 		}
 	}
 	ring := 0.035 * u
@@ -298,8 +284,8 @@ pad_art_ready :: proc(ren: ^sdl.Renderer, l: Pad_Layout, picture: sdl.Rect) -> (
 	pad_art.mark = canvas_sprite(cv, mid.x, mid.y)
 	reach := TOUCH_STICK_REACH * u
 	knob := 0.45 * reach
-	pad_art.stick = part_sprite(.Ring, 0, 0, reach, true)
-	pad_art.stick_knob = part_sprite(.Knob, 0, 0, knob, true, true)
+	pad_art.stick = part_sprite(.Ring, 0, 0, reach, true, u)
+	pad_art.stick_knob = part_sprite(.Knob, 0, 0, knob, true, u, true)
 	cv, mid = canvas_make(2 * reach, 2 * reach)
 	canvas_paint(&cv, Pad_Box{mid, {reach, reach}, reach}, {BTN_BODY.r, BTN_BODY.g, BTN_BODY.b, 0.4})
 	canvas_paint(&cv, Pad_Box{mid, {reach, reach}, reach}, BTN_RING, rim = max(2, 0.03 * reach))
@@ -317,10 +303,9 @@ pad_art_ready :: proc(ren: ^sdl.Renderer, l: Pad_Layout, picture: sdl.Rect) -> (
 
 // Every sprite pad_art holds.
 @(private = "file")
-pad_sprites :: proc() -> (all: [2 * (len(pad_art.keys) + len(pad_art.arms)) + 8]Pad_Sprite) {
-	all[0], all[1], all[2], all[3] = pad_art.body, pad_art.mark, pad_art.ring, pad_art.knob
-	all[4], all[5], all[6], all[7] = pad_art.hollow[0], pad_art.hollow[1], pad_art.stick, pad_art.stick_knob
-	n := 8
+pad_sprites :: proc() -> (all: [2 * (len(pad_art.keys) + len(pad_art.arms)) + 5]Pad_Sprite) {
+	all[0], all[1], all[2], all[3], all[4] = pad_art.mark, pad_art.ring, pad_art.knob, pad_art.stick, pad_art.stick_knob
+	n := 5
 	for pair in pad_art.keys {
 		all[n], all[n + 1] = pair[0], pair[1]
 		n += 2
@@ -360,7 +345,6 @@ pad_sprite_at :: proc(s: Pad_Sprite, at: [2]f32, opacity: f32) {
 
 // The d-pad, each arm lit while `held` holds it.
 cross_draw :: proc(held: Buttons, opacity: f32) {
-	pad_sprite_draw(pad_art.hollow[0], opacity)
 	for arm, i in PAD_ARMS {
 		pad_sprite_draw(pad_art.arms[i][1 if arm.button in held else 0], opacity)
 	}
@@ -369,18 +353,7 @@ cross_draw :: proc(held: Buttons, opacity: f32) {
 // The console's pad, each part lit while `held` holds it (after
 // pad_art_ready).
 pad_draw :: proc(l: Pad_Layout, held: Buttons, opacity: f32) {
-	if pad_art.body.tex != nil {
-		p := pad_art.picture
-		w, h := pad_art.w, pad_art.h
-		left, right := sdl.Rect{0, p.y, p.x, p.h}, sdl.Rect{p.x + p.w, p.y, w - p.x - p.w, p.h}
-		for part in ([?]sdl.Rect{{0, 0, w, p.y}, left, right, {0, p.y + p.h, w, h - p.y - p.h}}) {
-			if part.w <= 0 || part.h <= 0 {continue}
-			from, to := sdl.Rect{0, part.y, 1, part.h}, part
-			sdl.RenderCopy(pad_art.ren, pad_art.body.tex, &from, &to)
-		}
-	}
 	cross_draw(held, opacity)
-	pad_sprite_draw(pad_art.hollow[1], opacity)
 	for b, i in l.face {
 		pad_sprite_draw(pad_art.keys[i][b.button in held ? 1 : 0], opacity)
 	}

@@ -277,7 +277,7 @@ icon_spin :: proc(vblank: u64) -> int {
 
 // How far a selected case swings each way, in degrees: its back (no picture on
 // it) never shows, and its front never narrows much.
-CASE_ROCK :: 30
+CASE_ROCK :: 26
 
 // The degrees a selected case is turned at spin step step: a swing to
 // CASE_ROCK each way and back, one a turn of icon_spin's.
@@ -311,10 +311,8 @@ Icon_Model :: struct {
 // Draw icon's model side x side at spin step (0 front on) and frame into
 // its px, unless px holds that drawing already; px is made in allocator
 // when there is none or its side differs (the launcher lets the old one go
-// with its layout). A smooth drawing is made at twice the size and halved,
-// its edges a pixel soft, its colours multiplied by their alpha; a case is
-// always drawn so.
-icon_draw :: proc(icon: ^Save_Icon, side, step, frame: int, allocator := context.allocator, smooth := false) {
+// with its layout).
+icon_draw :: proc(icon: ^Save_Icon, side, step, frame: int, allocator := context.allocator) {
 	if icon.model == nil || side <= 0 {
 		return
 	}
@@ -328,34 +326,11 @@ icon_draw :: proc(icon: ^Save_Icon, side, step, frame: int, allocator := context
 	}
 	switch {
 	case icon.model.is_case:
-		case_draw(icon.model^, case_rock(step), icon.px, side)
-	case smooth:
-		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-		big := make([]u32, 4 * side * side, context.temp_allocator)
-		ico_draw(icon.model^, step, frame, big, 2 * side)
-		halve(big, icon.px, side)
+		case_draw(icon.model^, CASE_REST + case_rock(step), icon.px, side)
 	case:
 		ico_draw(icon.model^, step, frame, icon.px, side)
 	}
 	icon.step, icon.frame = step, frame
-}
-
-// px, side x side, from a picture of twice the size whose pixels are clear or
-// opaque: the mean of each four.
-@(private = "file")
-halve :: proc(big, px: []u32, side: int) {
-	for y in 0 ..< side {
-		a, b := big[4 * y * side:][:2 * side], big[(4 * y + 2) * side:][:2 * side]
-		for x in 0 ..< side {
-			c := [4]u32{a[2 * x], a[2 * x + 1], b[2 * x], b[2 * x + 1]}
-			ag, rb: u32
-			for v in c {
-				ag += v >> 8 & 0xff00ff
-				rb += v & 0xff00ff
-			}
-			px[y * side + x] = ((ag + 0x20002) >> 2 & 0xff00ff) << 8 | (rb + 0x20002) >> 2 & 0xff00ff
-		}
-	}
 }
 
 // Let go of icon's drawing (it lives in the launcher's icon arena), and of
@@ -397,21 +372,19 @@ model_fit :: proc(m: ^Icon_Model) {
 }
 
 // The sizes of a case in points (docs/look.md): a PS2 one, a PS1 one, their
-// depth, and the square both turn in. A case is drawn seen from CASE_ABOVE
-// degrees above and CASE_FAR points away.
-CASE_PS2 :: [2]f32{82, 117}
+// square both turn in. At rest one is turned CASE_REST degrees, so that its left
+// edge shows, and it is seen from CASE_FAR points away.
+CASE_PS2 :: [2]f32{84, 120}
 CASE_PS1 :: [2]f32{104, 104}
-CASE_DEPTH :: 12
 CASE_BLOCK :: 124
-CASE_ABOVE :: 4
-CASE_FAR :: 620
+CASE_REST :: 14
+CASE_FAR :: 900
 
-// A case: its front's size in points and its sides' colours, each from top to
-// bottom.
+// A case: its front's size and its depth in points, and its plastic.
 Case_Box :: struct {
-	size:        [2]f32,
-	left, right: [2]u32,
-	top:         u32,
+	size:  [2]f32,
+	depth: f32,
+	color: [3]f32,
 }
 
 // A case with front, a fw x fh picture, on its front.
@@ -422,119 +395,40 @@ case_model :: proc(box: Case_Box, front: []u32, fw, fh: int, allocator := contex
 	return m
 }
 
-// Draw case m turned by degrees to the right into px (N x N), clear around it:
-// each face that faces the viewer, in perspective, lit from the upper left in
-// front, its colours multiplied by the share of the pixel it covers. Faces side
-// by side share their edge's pixels, so none of what is behind shows between
-// them.
+// Draw case m turned by degrees to the right into px (N x N), clear around it: a
+// box of plastic, its front a face of its own on it.
 @(private = "file")
 case_draw :: proc(m: Icon_Model, degrees: f32, px: []u32, N: int) {
 	slice.fill(px[:N * N], 0)
-	k := f32(N) / CASE_BLOCK
-	a, t := degrees * math.PI / 180, f32(CASE_ABOVE) * math.PI / 180
-	sa, ca := sin_cos(a)
-	st, ct := sin_cos(t)
-	x, y, z := m.box.size.x / 2, m.box.size.y / 2, f32(CASE_DEPTH) / 2
-	// Model space: x right, y down, z away from the viewer.
-	Face :: struct {
-		p: [4][3]f32, // top left, top right, bottom right, bottom left
-		n: [3]f32,
-	}
-	faces := [?]Face {
-		{{{-x, -y, -z}, {x, -y, -z}, {x, y, -z}, {-x, y, -z}}, {0, 0, -1}},
-		{{{-x, -y, z}, {-x, -y, -z}, {-x, y, -z}, {-x, y, z}}, {-1, 0, 0}},
-		{{{x, -y, -z}, {x, -y, z}, {x, y, z}, {x, y, -z}}, {1, 0, 0}},
-		{{{-x, -y, z}, {x, -y, z}, {x, -y, -z}, {-x, -y, -z}}, {0, -1, 0}},
-	}
-	turn :: proc(v: [3]f32, ca, sa, ct, st: f32) -> [3]f32 {
+	t := target_make(N, N)
+	t.px = px
+	sa, ca := sin_cos(degrees * math.PI / 180)
+	st, ct := sin_cos(0.06)
+	x, y, z := m.box.size.x / 2, m.box.size.y / 2, m.box.depth / 2
+	turned :: proc(v: [3]f32, sa, ca, st, ct: f32) -> [3]f32 {
 		u := [3]f32{v.x * ca + v.z * sa, v.y, v.z * ca - v.x * sa}
-		// Seen from above: the top comes to the front.
-		return {u.x, u.y * ct - u.z * st, u.z * ct + u.y * st}
+		return {u.x, u.y * ct - u.z * st, u.y * st + u.z * ct}
 	}
-	for f, fi in faces {
-		s: [4][3]f32 // x, y on the picture, 1 / distance
-		for p, i in f.p {
-			v := turn(p, ca, sa, ct, st)
-			w := CASE_FAR / (CASE_FAR + v.z + z)
-			s[i] = {v.x * k * w + f32(N) / 2, v.y * k * w + f32(N) / 2, w}
+	add :: proc(b: ^Mesh, p: [4][3]f32, n: [3]f32, sa, ca, st, ct: f32) {
+		q: [4][3]f32
+		for v, i in p {
+			q[i] = turned(v, sa, ca, st, ct)
 		}
-		// Which way round it is seen.
-		if (s[1].x - s[0].x) * (s[2].y - s[0].y) - (s[2].x - s[0].x) * (s[1].y - s[0].y) <= 0.5 {
-			continue
-		}
-		n := turn(f.n, ca, sa, ct, st)
-		light := clamp(0.62 - 0.38 * n.z - 0.13 * n.x - 0.12 * n.y, 0.4, 1)
-		// 1 / distance and each texture coordinate over the distance are flat
-		// across the picture: a value, and what a pixel right and down adds.
-		plane :: proc(s: [4][3]f32, v: [3]f32) -> [3]f32 {
-			ax, ay := s[1].x - s[0].x, s[1].y - s[0].y
-			bx, by := s[3].x - s[0].x, s[3].y - s[0].y
-			d := ax * by - bx * ay
-			da, db := v[1] - v[0], v[2] - v[0]
-			gx, gy := (da * by - db * ay) / d, (db * ax - da * bx) / d
-			return {v[0] - gx * s[0].x - gy * s[0].y, gx, gy}
-		}
-		pw := plane(s, {s[0].z, s[1].z, s[3].z})
-		pu := plane(s, {0, s[1].z, 0})
-		pv := plane(s, {0, 0, s[3].z})
-		// Each edge as the distance inside it.
-		edge: [4][3]f32
-		for i in 0 ..< 4 {
-			p, q := s[i], s[(i + 1) & 3]
-			dx, dy := q.x - p.x, q.y - p.y
-			l := max(math.hypot(dx, dy), 1e-3)
-			edge[i] = {(p.x * dy - p.y * dx) / l + 0.5, -dy / l, dx / l}
-		}
-		x0 := clamp(int(min(s[0].x, s[1].x, s[2].x, s[3].x)) - 1, 0, N)
-		x1 := clamp(int(max(s[0].x, s[1].x, s[2].x, s[3].x)) + 2, 0, N)
-		y0 := clamp(int(min(s[0].y, s[1].y, s[2].y, s[3].y)) - 1, 0, N)
-		y1 := clamp(int(max(s[0].y, s[1].y, s[2].y, s[3].y)) + 2, 0, N)
-		shade := u32(light * 256)
-		for py in y0 ..< y1 {
-			for qx in x0 ..< x1 {
-				cx, cy := f32(qx) + 0.5, f32(py) + 0.5
-				in_ := f32(1)
-				for e in edge {
-					in_ = min(in_, e[0] + e[1] * cx + e[2] * cy)
-				}
-				if in_ <= 0 {
-					continue
-				}
-				w := 1 / (pw[0] + pw[1] * cx + pw[2] * cy)
-				u := clamp((pu[0] + pu[1] * cx + pu[2] * cy) * w, 0, 1)
-				v := clamp((pv[0] + pv[1] * cx + pv[2] * cy) * w, 0, 1)
-				c: u32
-				switch fi {
-				case 0:
-					c = texel(m, u, v)
-				case 1:
-					c = mix(m.box.left[0], m.box.left[1], u32(v * 256))
-				case 2:
-					c = mix(m.box.right[0], m.box.right[1], u32(v * 256))
-				case 3:
-					c = m.box.top
-				}
-				if shade != 256 {
-					c = ((c & 0xff00ff) * shade >> 8 & 0xff00ff) | ((c & 0xff00) * shade >> 8 & 0xff00)
-				}
-				o := &px[py * N + qx]
-				i := min(u32(in_ * 255 + 0.5), 255 - o^ >> 24)
-				j := i + i >> 7
-				o^ += i << 24 | ((c & 0xff00ff) * j >> 8 & 0xff00ff) | ((c & 0xff00) * j >> 8 & 0xff00)
-			}
-		}
+		mesh_face(b, q, turned(n, sa, ca, st, ct))
 	}
-}
-
-// The front's colour at u, v (0..1), between its texels.
-@(private = "file")
-texel :: proc(m: Icon_Model, u, v: f32) -> u32 {
-	x, y := int(clamp(u * f32(m.tw) - 0.5, 0, f32(m.tw - 1)) * 256), int(clamp(v * f32(m.th) - 0.5, 0, f32(m.th - 1)) * 256)
-	i, j := x >> 8, y >> 8
-	i1, j1 := min(i + 1, m.tw - 1), min(j + 1, m.th - 1)
-	a := mix(m.tex[j * m.tw + i], m.tex[j * m.tw + i1], u32(x & 255))
-	b := mix(m.tex[j1 * m.tw + i], m.tex[j1 * m.tw + i1], u32(x & 255))
-	return mix(a, b, u32(y & 255))
+	b, f := mesh_make(), mesh_make()
+	add(&b, {{-x, -y, z}, {x, -y, z}, {x, y, z}, {-x, y, z}}, {0, 0, 1}, sa, ca, st, ct)
+	add(&b, {{-x, -y, -z}, {-x, -y, z}, {-x, y, z}, {-x, y, -z}}, {-1, 0, 0}, sa, ca, st, ct)
+	add(&b, {{x, -y, z}, {x, -y, -z}, {x, y, -z}, {x, y, z}}, {1, 0, 0}, sa, ca, st, ct)
+	add(&b, {{-x, -y, -z}, {x, -y, -z}, {x, -y, z}, {-x, -y, z}}, {0, -1, 0}, sa, ca, st, ct)
+	add(&b, {{-x, y, z}, {x, y, z}, {x, y, -z}, {-x, y, -z}}, {0, 1, 0}, sa, ca, st, ct)
+	EDGE :: 1.5
+	add(&f, {{EDGE - x, EDGE - y, z + 0.5}, {x - EDGE, EDGE - y, z + 0.5}, {x - EDGE, y - EDGE, z + 0.5}, {EDGE - x, y - EDGE, z + 0.5}}, {0, 0, 1}, sa, ca, st, ct)
+	e := Eye{far = CASE_FAR, cs = 1, k = f32(N) / CASE_BLOCK, mid = f32(N) / 2}
+	l := Lamps{ambient = 0.52, dir = {{-0.3980, -0.5970, 0.6965}, {0.9299, 0.1162, 0.3487}}, dir_k = {0.5, 0.22}}
+	mesh_draw(&t, b, {tex = stuff(.Key), col = m.box.color, shine = 0.12, broad = 9}, e, l)
+	front := Tex{px = m.tex, w = m.tw, h = m.th}
+	mesh_draw(&t, f, {tex = &front, col = 240, bias = 0.002, deep = true}, e, l)
 }
 
 // A PS2 .ico's first shape under light. False for a file whose counts or

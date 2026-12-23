@@ -6,7 +6,6 @@ package launcher
 
 import "core:math"
 import "core:math/linalg"
-import "core:slice"
 
 // A picture, and the part of it that may be drawn on.
 Canvas :: struct {
@@ -87,22 +86,6 @@ paint_box :: proc(cv: Canvas, r: Rect, round: f32, top, bottom: Color, alpha: f3
 	}
 }
 
-// A black shadow of r, soft over blur, alpha at its darkest, dy lower.
-paint_box_shadow :: proc(cv: Canvas, of: Rect, round, blur, alpha: f32, dy: int) {
-	r := Rect{of.x, of.y + dy, of.w, of.h}
-	b := int(blur)
-	v := rect_clip(cv, {r.x - b, r.y - b, r.w + 2 * b, r.h + 2 * b})
-	for y in v.y ..< v.y + v.h {
-		for x in v.x ..< v.x + v.w {
-			d := box_out(r, round, f32(x) + 0.5, f32(y) + 0.5)
-			if t := clamp(0.5 - d / (2 * blur), 0, 1); t > 0 {
-				p := &cv.px[y * cv.w + x]
-				p^ = mix(p^, 0, u32(t * t * (3 - 2 * t) * alpha * 256))
-			}
-		}
-	}
-}
-
 // Colour c in an ellipse rx by ry round (cx, cy): `middle` of it there, `half`
 // at `at` of the way out, none at its edge.
 paint_light :: proc(cv: Canvas, cx, cy, rx, ry: f32, c: Color, middle: f32, half: f32 = -1, at: f32 = 0.5) #no_bounds_check {
@@ -138,11 +121,19 @@ dither :: #force_inline proc "contextless" (x, y: int) -> f32 {
 	return (f32(BAYER[(y & 3) * 4 + x & 3]) + 0.5) / 16
 }
 
-// A button's body: matte plastic, one flat colour with a thin dark edge and a
-// small soft shadow under it, u pixels a point.
-paint_button :: proc(cv: Canvas, r: Rect, round, u: f32, c: Color) {
-	paint_box_shadow(cv, r, round, max(1.5 * u, 1), 0.33, max(int(2 * u + 0.5), 1))
-	paint_box(cv, r, round, c, c, 1, 0.5, max(u, 1), .Black)
+// A button of black plastic in r (scene.odin), u pixels a point, d of its points
+// lower when pressed. How much higher than r's its top's middle is, in pixels.
+paint_button :: proc(cv: Canvas, r: Rect, u: f32, d: f32 = 0) -> (up: f32) {
+	HIGH :: 8
+	// Room for its shadow.
+	m := int(9 * u) + 1
+	w, h := r.w + 2 * m, r.h + 2 * m
+	t := target_make(w, h)
+	half := [2]f32{f32(r.w), f32(r.h)} / 2 / u
+	e := Eye{far = 3200, sn = LOW_SIN, cs = LOW_COS, k = u, mid = {f32(w) / 2, f32(h) / 2 + HIGH * u * LOW_SIN / 2}}
+	slab_draw(&t, e, {half.x, half.y / LOW_COS - HIGH * 0.18}, HIGH, d, KEY_BLACK)
+	paint_picture(cv, t.px, w, r.x - m, r.y - m, high = h)
+	return (HIGH / 2 - d) * u * LOW_SIN
 }
 
 // Lines from point to point, `thick` wide with round ends.
@@ -193,18 +184,13 @@ paint_ring :: proc(cv: Canvas, cx, cy, r, thick: f32, c: Color, alpha: f32 = 1) 
 // How a line of text is drawn over what is behind it.
 Text_Shadow :: enum u8 {
 	None,
-	Drop, // a hard shadow under it and a soft one round it: on the grey
-	Glow, // a blue light round it: in the loading room
+	Drop, // a hard shadow down and to the right, as the consoles' menus have
 }
 
 @(private = "file")
 Text_Ink :: struct {
 	cv:   Canvas,
-	c:    u32,
-	a:    u32,
-	dy:   int,
-	soft: []f32, // the cover of the whole line, to blur
-	box:  Rect,
+	c, a: u32,
 }
 
 // Draw str, its letters size pixels an em, the pen at x and the baseline at y.
@@ -213,45 +199,20 @@ paint_text :: proc(cv: Canvas, str: string, x: f32, y: int, size: f32, c: Color,
 	if str == "" {
 		return x
 	}
-	if shadow != .None {
-		// The soft one: the line's cover, blurred twice.
-		wide := size > 16
-		b := max(int(size * (0.16 if shadow == .Drop else 0.3)), 1)
-		w := int(letters_width(str, size, bold))
-		box := rect_clip(cv, {int(x) - 2 * b, y - int(size) - 2 * b, w + 4 * b, int(size * 1.4) + 4 * b})
-		ink := Text_Ink{cv = cv, box = box, soft = make([]f32, max(box.w * box.h, 1), context.temp_allocator)}
-		letters_draw(str, x, y, size, bold, &ink, proc(user: rawptr, l: Letter, x, y: int) {
-			t := (^Text_Ink)(user)
-			for ly in max(y, t.box.y) ..< min(y + l.h, t.box.y + t.box.h) {
-				for lx in max(x, t.box.x) ..< min(x + l.w, t.box.x + t.box.w) {
-					p := &t.soft[(ly - t.box.y) * t.box.w + lx - t.box.x]
-					p^ = max(p^, f32(l.cover[(ly - y) * l.w + lx - x]) / 255)
-				}
-			}
-		})
-		paint_blur(ink.soft, box.w, box.h, b)
-		sc, sa := Color.Black, f32(0.9)
-		if shadow == .Glow {
-			sc, sa = .Glow, 0.8
+	if shadow == .Drop {
+		// Twice, so that no gap shows between it and the letters.
+		d := 2 if size >= 13 else 1
+		if d > 1 {
+			paint_letters(cv, str, x + 1, y + d, size, .Shadow, bold, alpha * 0.63)
 		}
-		for by in 0 ..< box.h {
-			for bx in 0 ..< box.w {
-				if v := ink.soft[by * box.w + bx]; v > 0.004 {
-					p := &cv.px[(box.y + by) * cv.w + box.x + bx]
-					p^ = mix(p^, u32(sc), u32(min(v * sa * alpha, 1) * 256))
-				}
-			}
-		}
-		if shadow == .Drop {
-			paint_letters(cv, str, x, y + (max(int(size / 11), 1) if wide else 1), size, .Shadow, bold, alpha * 0.9)
-		}
+		paint_letters(cv, str, x + f32(d), y + d, size, .Shadow, bold, alpha)
 	}
 	return paint_letters(cv, str, x, y, size, c, bold, alpha)
 }
 
 @(private = "file")
 paint_letters :: proc(cv: Canvas, str: string, x: f32, y: int, size: f32, c: Color, bold: bool, alpha: f32) -> f32 {
-	ink := Text_Ink{cv = cv, c = u32(c), a = u32(alpha * 256)}
+	ink := Text_Ink{cv, u32(c), u32(alpha * 256)}
 	return letters_draw(str, x, y, size, bold, &ink, proc(user: rawptr, l: Letter, x, y: int) {
 		t := (^Text_Ink)(user)
 		for ly in max(y, 0) ..< min(y + l.h, t.cv.h) {
@@ -265,58 +226,12 @@ paint_letters :: proc(cv: Canvas, str: string, x: f32, y: int, size: f32, c: Col
 	})
 }
 
-// Blur the w x h picture v over b pixels each way, twice over.
-@(private = "file")
-paint_blur :: proc(v: []f32, w, h, b: int) #no_bounds_check {
-	if w <= 0 || h <= 0 || len(v) < w * h {
-		return
-	}
-	u := make([]f32, w * h, context.temp_allocator)
-	sums := make([]f32, w, context.temp_allocator)
-	k := 1 / f32(2 * b + 1)
-	for _ in 0 ..< 2 {
-		for y in 0 ..< h {
-			from, to := v[y * w:][:w], u[y * w:][:w]
-			sum: f32
-			for i in 0 ..< min(b, w) {
-				sum += from[i]
-			}
-			for i in 0 ..< w {
-				if i + b < w {sum += from[i + b]}
-				if i - b - 1 >= 0 {sum -= from[i - b - 1]}
-				to[i] = sum * k
-			}
-		}
-		// Down, a row of columns at a time.
-		slice.zero(sums)
-		for y in 0 ..< min(b, h) {
-			for &s, x in sums {
-				s += u[y * w + x]
-			}
-		}
-		for y in 0 ..< h {
-			if y + b < h {
-				for &s, x in sums {
-					s += u[(y + b) * w + x]
-				}
-			}
-			if y - b - 1 >= 0 {
-				for &s, x in sums {
-					s -= u[(y - b - 1) * w + x]
-				}
-			}
-			for s, x in sums {
-				v[y * w + x] = s * k
-			}
-		}
-	}
-}
-
-// Draw a side x side picture whose colours are multiplied by their alpha, at
+// Draw a picture, `side` wide and as high or `high`, whose colours are multiplied by their alpha, at
 // (x, y), dimmed to `bright` of itself, but not inside `off`.
-paint_picture :: proc(cv: Canvas, src: []u32, side, x, y: int, bright: f32 = 1, off := Rect{}) #no_bounds_check {
-	assert(len(src) >= side * side && len(cv.px) >= cv.w * cv.h)
-	v := rect_clip(cv, {x, y, side, side})
+paint_picture :: proc(cv: Canvas, src: []u32, side, x, y: int, bright: f32 = 1, off := Rect{}, high := 0) #no_bounds_check {
+	h := high if high > 0 else side
+	assert(len(src) >= side * h && len(cv.px) >= cv.w * cv.h)
+	v := rect_clip(cv, {x, y, side, h})
 	b := u32(bright * 256)
 	for py in v.y ..< v.y + v.h {
 		row := src[(py - y) * side:][:side]
