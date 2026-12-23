@@ -41,6 +41,7 @@ loading: struct {
 	on:      bool, // wanted, and it can be shown
 	open:    bool,
 	stopped: bool, // the player gave up
+	closed:  bool, // by closing the window or the app
 	title:   string,
 	place:   sdl.Rect, // where the launcher's window was; no width: anywhere
 	l:       Launcher, // for its room and nothing else
@@ -71,6 +72,7 @@ loading_begin :: proc() {
 		v^, s = i32(n), s[at + 1:]
 	}
 	loading.title = strings.clone(s)
+	_ = os.set_env(core.env_name(PROGRESS), "1")
 }
 
 // Relay the output r of child p (relay), what is being done said in the room
@@ -93,18 +95,19 @@ loading_relay :: proc(r: ^os.File, p: os.Process, step: string) -> string {
 		return relay(r)
 	}
 	from := time.tick_now()
-	what, detail := "Getting the game ready", ""
+	what, detail, counted := "Getting the game ready", "", false
 	switch step {
 	case "conversion":
-		detail = "Later starts are quicker."
+		detail, counted = "Later starts are quicker.", true
 	case "mods compile":
 		what = "Getting the mods ready"
 	}
 	loading.l.room.key = 0
+	sync.atomic_store(&relayed.total, 0)
 	for !sync.atomic_load(&w.done) {
 		switch {
 		case loading.open:
-			loading_frame(&w.done, what, detail)
+			loading_frame(&w.done, what, detail, counted)
 			if loading.stopped {
 				_ = os.process_kill(p)
 			}
@@ -125,7 +128,8 @@ loading_relay :: proc(r: ^os.File, p: os.Process, step: string) -> string {
 }
 
 // The game's window is next: close the room's. Whether the player gave up, and
-// there is to be no game.
+// there is to be no game: the run ends, and the library is next unless the app
+// is being closed.
 loading_end :: proc() -> (stopped: bool) {
 	if loading.open {
 		w := &loading.w
@@ -140,8 +144,16 @@ loading_end :: proc() -> (stopped: bool) {
 		ui.destroy(&loading.l)
 		loading.l, loading.w = {}, {}
 	}
+	_ = os.unset_env(core.env_name(PROGRESS))
 	delete(loading.title)
 	loading.title, loading.on, loading.open = "", false, false
+	if loading.stopped {
+		// A run that is recorded says so, as one stopped in its game does.
+		core.perf_init()
+		core.back_relaunch = true
+		core.perf_why("back")
+		if loading.closed {core.back_closed()}
+	}
 	return loading.stopped
 }
 
@@ -185,19 +197,28 @@ loading_open :: proc() -> bool {
 // Draw the room once, then take events until the next picture is due or the
 // work is done.
 @(private = "file")
-loading_frame :: proc(done: ^bool, what, detail: string) {
+loading_frame :: proc(done: ^bool, what, detail: string, counted: bool) {
 	l, w := &loading.l, &loading.w
 	from := time.tick_now()
 	if !window_fit(w, l) {
 		loading.on = false
 	}
-	if l.room.key == 0 {
+	// How much of the game's code is compiled: nothing until the child has found
+	// it all. The vector units' programs and storing it all are not counted.
+	part: f32 = -1
+	if counted {
+		of := sync.atomic_load(&relayed.total)
+		part = f32(sync.atomic_load(&relayed.done)) / f32(of) if of > 0 else 0
+	}
+	detail := detail
+	if part >= 1 {detail = "Storing it for later starts."}
+	if l.room.key == 0 || part != l.room.progress {
 		ui.room_show(l, {
 			on = true,
 			step = what,
 			title = loading.title,
 			detail = detail,
-			progress = -1,
+			progress = part,
 			buttons = {{LOADING_STOP, "Stop"}, {}},
 			chosen = -1, // a key held from the launcher stops nothing
 		})
@@ -225,7 +246,7 @@ loading_frame :: proc(done: ^bool, what, detail: string) {
 		a := window_event(w, l, e)
 		ui.step(l, a)
 		if a == .Quit || a == .Back || l.picked == LOADING_STOP {
-			loading.stopped = true
+			loading.stopped, loading.closed = true, a == .Quit
 			return
 		}
 		if l.room.key != was {

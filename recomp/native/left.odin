@@ -44,3 +44,22 @@ left_report :: proc(left: []u32) {
 	for e in left {fmt.eprintfln("native: %08x cannot be compiled, left to the interpreter", e)}
 	fmt.eprintfln("native: functions that cannot be compiled: %d", len(left))
 }
+
+// How far a generate is: called as code is compiled, with how much of it, in
+// guest instructions, is done and how much there is. Nil: nobody asks. What
+// comes before and after, finding the code and writing it, is not in it.
+progress: proc(done, total: int)
+@(private = "file")
+work: [2]int
+
+// `total` instructions are to be compiled.
+work_begin :: proc(total: int) {
+	work = {0, total}
+	if progress != nil && total > 0 {progress(0, total)}
+}
+
+// n more of them are.
+work_add :: proc(n: int) {
+	work[0] += n
+	if progress != nil && work[1] > 0 {progress(min(work[0], work[1]), work[1])}
+}

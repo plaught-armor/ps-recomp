@@ -5,6 +5,7 @@ import "core:mem"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:thread"
 import "core:time"
 import "ps:core"
@@ -59,12 +60,33 @@ convert :: proc(image, out, vu0, vu1: string, hooks := "", vu_only := false) -> 
 	} else {
 		fmt.eprintln("converting", image)
 	}
+	if core.env(PROGRESS) == "1" {native.progress = progress_say}
 	switch b {
 	case "r3000": r3000.generate(o)
 	case "r5900": r5900.generate(o)
 	case: mips.fail("%s: unknown backend %s", image, b)
 	}
 	return 0
+}
+
+// Set for a conversion's child by a run whose loading screen shows how far it
+// is (loading.odin): it then prints a line of PROGRESS_MARK and "<done> <total>",
+// guest instructions compiled, for each hundredth. relay keeps the last in
+// relayed, and neither shows nor keeps those lines.
+PROGRESS :: "PROGRESS"
+@(private = "file")
+PROGRESS_MARK :: "\x02"
+relayed: struct {
+	done, total: int, // atomic; total 0: not known
+}
+
+@(private = "file")
+progress_say :: proc(done, total: int) {
+	@(static) said := -1
+	if at := done * 100 / total; at != said {
+		said = at
+		fmt.printfln("%s%d %d", PROGRESS_MARK, done, total)
+	}
 }
 
 // Whether the file at path is an ELF file, not a disc image.
@@ -651,6 +673,17 @@ relay :: proc(r: ^os.File) -> string {
 end_line :: proc(line, last: ^[dynamic]u8, tty: bool) {
 	s := strings.trim_right(string(line[:]), "\r")
 	if s == "" {
+		return
+	}
+	if strings.has_prefix(s, PROGRESS_MARK) {
+		done, _, total := strings.partition(s[len(PROGRESS_MARK):], " ")
+		n, nok := strconv.parse_int(done, 10)
+		of, ook := strconv.parse_int(total, 10)
+		if nok && ook && n >= 0 && n <= of {
+			sync.atomic_store(&relayed.done, n)
+			sync.atomic_store(&relayed.total, of)
+		}
+		clear(line)
 		return
 	}
 	if tty {

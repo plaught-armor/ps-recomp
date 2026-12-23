@@ -246,8 +246,9 @@ the title at 14 in `#8fb2e8`, with a hard shadow.
 | `Getting the game ready` | its code is converted |
 | `Starting the game` | the game's own window is next |
 
-A progress line only where the progress is known. The work comes first: the
-room takes at most 3 % of one processor core, by drawing less often. Natively
+A progress line only where the progress is known. A conversion counts the code it
+has compiled, of all it found: the line is empty until that is known. The work
+comes first: the room takes at most 4 % of one processor core, by drawing less often. Natively
 `play/loading.odin` shows it while a game is converted (its **Stop** and Esc go
 back to the list).
 

@@ -541,10 +541,7 @@ play :: proc(image: string) -> int {
 	}
 	mods_native_key = core.disc_path(dir, .Mods_Native_Key)
 	// The player gave up on the loading screen: back to the library.
-	if loading_end() {
-		core.back_relaunch = true
-		core.exit(0)
-	}
+	if loading_end() {core.exit(0)}
 	// LEARN=1 records every processor's runs; unset, the code the
 	// recompiler never saw: a PS1 game's (overlays, loaded at run time), a
 	// PS2 game's IOP, whose modules no recompiled code covers, and its EE

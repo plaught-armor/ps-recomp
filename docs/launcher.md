@@ -108,7 +108,8 @@ waits for the download.
 
 The first start of a disc converts its code, which takes from seconds to
 minutes. A loading screen shows meanwhile; **Stop** or Esc goes back to the
-list. It has no progress line, as the conversion does not say how far it is.
+list. The bar is how much of the disc's code is compiled. It is empty while
+that code is being found, and full while the result is stored.
 
 Start a disc and the launcher hides until the game ends. If the game
 fails, the launcher shows the last line it printed. Everything it printed

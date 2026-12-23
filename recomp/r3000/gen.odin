@@ -169,6 +169,11 @@ generate :: proc(o: mips.Options) {
 		native.left_report(mips.sorted_keys(left))
 	}
 	fmt.printfln("native: %d calls to functions that may return elsewhere checked", returns_elsewhere(mods))
+	total := 0
+	for funcs in mods {
+		for f in funcs {total += len(f.insns)}
+	}
+	native.work_begin(total)
 	recomp_exe(&p, mods[0])
 	if p.overlays != nil {
 		recomp_overlays(&p, mods[1:], package_insns)
@@ -330,6 +335,7 @@ recomp_exe :: proc(p: ^Program, funcs: []^Func) {
 		}
 		warn(p, f)
 		n += len(f.insns)
+		native.work_add(len(f.insns))
 	}
 	line(&b, "EXE_FUNCS := [?]cpu.Func_Entry{")
 	for f, k in funcs {
@@ -370,6 +376,7 @@ recomp_overlays :: proc(p: ^Program, mods: [][]^Func, package_insns: int) {
 			size = 0
 		}
 		for f in funcs {
+			defer native.work_add(len(f.insns))
 			key := mips.func_key(f)
 			if key not_in emitted {
 				emit_func(f, &cur.body, key, p.patches, p.cycles)

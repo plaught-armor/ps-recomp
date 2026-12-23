@@ -394,6 +394,9 @@ generate :: proc(o: mips.Options) {
 	if out != "" {
 		mips.make_dirs(out)
 	}
+	total := 0
+	for f in funcs {total += len(f.insns)}
+	native.work_begin(total)
 	for g, n in groups {
 		e := Emitter {
 			refs   = &labels,
@@ -436,6 +439,7 @@ generate :: proc(o: mips.Options) {
 		}
 		fmt.sbprintln(sb, "}\n")
 		for f in g {
+			defer native.work_add(len(f.insns))
 			emit_func(&e, f)
 			if f.entry in skip {
 				append(&left, f.entry)
