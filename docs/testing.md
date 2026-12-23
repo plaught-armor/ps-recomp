@@ -802,6 +802,13 @@ before is written), ends the process once the run is held, and continues it
 from the start screen: `node tests/wasi/leave.mjs <page dir> out-leave
 <free disc that draws>...`.
 
+`tests/wasi/try.mjs` serves a normal player and a test version of it
+(`WEB_TRY`, docs/browser.md) from one plain static host, and does in each what
+a player does: each step leaves every file, setting, cached file and service
+worker of the other as it was, also after Remove, Forget and an update of
+either. It ends without a network. `node tests/wasi/try.mjs <normal dir>
+<test dir> out-try [<port dir>]`, with save.mjs's disc as out-try/save.iso.
+
 `tests/wasi/state.mjs` checks the states Continue goes on from: a run that
 went on from one is the same machine, byte for byte on a PS1 disc, as one
 that never stopped. In the page, `play.html?keep=<seconds>` keeps one that

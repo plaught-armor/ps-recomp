@@ -48,21 +48,24 @@ the page is uploaded.
 
 The play page has a page of its own for a touch screen.
 
-- **Add a disc**, then **Play**. The disc is copied into the browser and made
-  ready once, each with its progress; keep the page open. Later it is a tile
-  on the start screen. A tap goes on from where you were, if that is kept;
-  **Start over** starts the game anew. **Continue** (or **Play again**) at the
-  top is the last one played.
+- **Insert a disc** picks an image, and **Play** starts it. The disc is
+  copied into the browser and made ready once, each with its progress; keep
+  the page open. Later it is a case in the library. Tap a case to select it,
+  tap it again or **Play** to go on from where you were, if that is kept.
+  **Continue** (or **Play again**) under the cases is the last one played.
+- **Options** (or a long press on a case) has **Start over**, which starts
+  the game anew, **Remove this disc**, and help. **Saves** shows your place
+  in the game and how many saves its memory cards hold.
 - The menu, another app or the lock button pauses the game, which first
   keeps your place: the browser may close the page while you are away.
 - On Android, **Install** adds the page as an app, with the discs you already
   added. On an iPhone or iPad, tap Share, then **Add to Home Screen**, before
   you add discs: the app there keeps its own.
 - The touch pad has every button and both sticks. A stick's middle is where
-  your thumb lands. The face buttons are T, C, X and S (Triangle, Circle,
-  Cross, Square). A finger slides from one button to the next, and one
+  your thumb lands. The pad is black for a PS2 disc and light grey for a PS1
+  one. A finger slides from one button to the next, and one
   between two face buttons holds both.
-- The three dots open the menu, which pauses the game: move, size, hide or
+- **Menu**, the red light, pauses the game: move, size, hide or
   fade the controls, the sticks' dead zone, vibration, full screen and which
   way up the screen stays (each only where the browser allows it), and Quit.
 - A game controller hides the touch pad while it is connected.
@@ -70,6 +73,20 @@ The play page has a page of its own for a touch screen.
   the settings and saves, as when a game stops.
 - No sound on an iPhone? Silent mode silences web pages too. The menu can
   turn that off where the browser allows it.
+- In the library a keyboard and a game controller work as in the
+  [launcher](launcher.md): arrows or d-pad move, Enter or Cross plays, S or
+  Triangle is Options, A or Square is Saves, Escape or Circle goes back.
+
+## A test version
+
+A build with `WEB_TRY=<name>` (`web/build.sh` says how) is a test version, for
+a folder of its own beside the player, such as `/ps-recomp/try/`. It uses the
+library above on every device and says "Test version" and its commit at the
+foot. It has its own discs, saves, settings, caches and installed app: nothing
+done in it changes the player's, and the other way round. Two things are the
+browser's, for the whole site: the space all of it may take, and "clear site
+data", which removes both. Under **Options** it can have a switch for new PS2
+graphics, off to begin with.
 
 ## Reports and game data
 
