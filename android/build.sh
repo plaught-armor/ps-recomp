@@ -32,6 +32,8 @@
 #                 Only discs whose authors let anyone pass them on.
 #   CHECK_DISCS   a directory with tests/homebrew's discs, the scenes of
 #                 "Check this phone"; without it the check has none
+#   APP_ID        installs under another id, beside the app rather than over
+#                 it, for a test build; APP_LABEL names it on the phone
 # The version is 0.1.<commits>-<commit>, its code the number of commits.
 # Stage selection: STAGES="native" stops after the native libraries.
 set -euo pipefail
@@ -155,7 +157,12 @@ fi
 (cd "$OUT/assets/discs" && { ls ./*.* 2>/dev/null || true; } | sed 's,^\./,,' | grep -v '^index.txt$' >index.txt || true)
 VERSION_CODE=$(git -C "$ROOT" rev-list --count HEAD)
 VERSION_NAME=0.1.$VERSION_CODE-${COMMIT:0:7}
-"$BT/aapt2" link $DEBUG -I "$JAR" -A "$OUT/assets" "$OUT/res.zip" --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" --manifest "$ROOT/android/AndroidManifest.xml" \
+MANIFEST=$ROOT/android/AndroidManifest.xml
+if [ -n "${APP_LABEL:-}" ]; then
+	sed "s/android:label=\"ps-recomp\"/android:label=\"$APP_LABEL\"/" "$MANIFEST" >"$OUT/AndroidManifest.xml"
+	MANIFEST=$OUT/AndroidManifest.xml
+fi
+"$BT/aapt2" link $DEBUG ${APP_ID:+--rename-manifest-package "$APP_ID"} -I "$JAR" -A "$OUT/assets" "$OUT/res.zip" --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" --manifest "$MANIFEST" \
 	--min-sdk-version $API --target-sdk-version $PLATFORM -o "$OUT/base.apk"
 cp "$OUT/dex/classes.dex" "$OUT/apk/"
 (cd "$OUT/apk" && zip -q -r "$OUT/base.apk" classes.dex lib)
