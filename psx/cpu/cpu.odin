@@ -221,6 +221,10 @@ no_returns: u32
 
 // Execute the MIPS function at addr and return when it returns.
 call :: proc(addr: u32) {
+	if plain.on {
+		plain_call(addr)
+		return
+	}
 	// A jump to the caller's return address through a register other than
 	// $ra (hand-written code saves $ra elsewhere) is a return; track it.
 	if .Call in core.trace.active && core.trace_pc_ok(addr) {
