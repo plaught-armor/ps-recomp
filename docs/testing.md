@@ -813,7 +813,7 @@ either. It ends without a network. `node tests/wasi/try.mjs <normal dir>
 [launcher-module.md](launcher-module.md)) on a phone's screen both ways up and
 in a desktop window. It writes down each call the page makes of the module, has
 `tests/launcher/replay` make them of the same launcher built natively, and
-compares that picture with the page's screenshot, every point. It also tries
+compares that picture with the page's canvas, every point. It also tries
 the list of buttons a screen reader gets, the tab key, the file picker, a disc
 played and gone on from, every touch control, a start without a network, and a
 module that is missing or breaks:

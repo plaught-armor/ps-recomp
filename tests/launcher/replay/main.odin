@@ -1,6 +1,6 @@
 // The calls a page made of launcher.wasm, made of the same file built into
 // this program, and its last picture written: tests/wasi/launcher.mjs compares
-// that with a screenshot of the page.
+// that with the page's canvas.
 //
 //	replay <calls.txt> <calls.bin> <picture.ppm>
 //
@@ -42,8 +42,8 @@ main :: proc() {
 		case "init":
 			wasm.init(i[0])
 		case "size":
-			w, h = int(i[0]), int(i[1])
 			wasm.size(i[0], i[1], f32(a[2]))
+			w, h = int(wasm.width()), int(wasm.height())
 		case "device":
 			wasm.device(i[0])
 		case "font":

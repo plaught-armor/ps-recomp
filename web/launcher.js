@@ -1,7 +1,7 @@
 // The launcher itself on the page: launcher.wasm is the native launcher's
 // drawing and its answer to each press (docs/launcher-module.md), so the
 // page's library is the app's, pixel for pixel. This is its host: a canvas
-// of the screen's own pixels, the pointer, keys and controllers passed on,
+// of the size the module draws, stretched over the screen, the pointer, keys and controllers passed on,
 // and what it asks for (its commands) given to the page (web/phone.js).
 //
 // The page's own panels (a disc just picked, a problem, the menu of a game)
@@ -23,8 +23,11 @@ const HOLD_MS = 700; // a long press is one by then (the module's own is less)
 const LOG = 40; // lines of the log in its panel
 const COVER = 512; // a cover's longest side
 
-// How much larger a control's picture is than the control, for its shadow.
-export const PAD_ROOM = 1.16;
+// How much larger a control's picture is than the control, for what is round it.
+export const PAD_ROOM = 1.4;
+// The controls are drawn as the consoles would have: with this many lines on
+// the screen's short side, a PS2 disc's and a PS1 disc's.
+const PAD_LINES = [560, 400];
 
 const text = new TextEncoder(), read = new TextDecoder();
 const flat = (s) => String(s).replace(/\s+/g, " ").trim();
@@ -88,11 +91,11 @@ class Launcher {
 		const r = devicePixelRatio, w = Math.round(innerWidth * r), h = Math.round(innerHeight * r);
 		if (w < 1 || h < 1) return;
 		const c = this.canvas;
-		if (c.width !== w) c.width = w;
-		if (c.height !== h) c.height = h;
 		c.style.width = `${w / r}px`;
 		c.style.height = `${h / r}px`;
 		this.m.size(w, h, this.host.touch ? 160 * r : 0);
+		c.width = this.m.width();
+		c.height = this.m.height();
 		const s = getComputedStyle($("safe"));
 		this.m.inset(...["top", "right", "bottom", "left"].map((side) => Math.round((parseFloat(s.getPropertyValue(`padding-${side}`)) || 0) * r)));
 		this.kick();
@@ -327,8 +330,8 @@ class Launcher {
 			if (finger !== null || e.button !== 0) return;
 			finger = e.pointerId;
 			c.setPointerCapture?.(finger);
-			const [x, y] = at(e), near = Math.hypot(x - last.x, y - last.y) < 12 * devicePixelRatio;
-			last = { t: e.timeStamp, x, y, n: near && e.timeStamp - last.t < 400 ? last.n + 1 : 1 };
+			const [x, y] = at(e), near = Math.hypot(e.clientX - last.x, e.clientY - last.y) < 12;
+			last = { t: e.timeStamp, x: e.clientX, y: e.clientY, n: near && e.timeStamp - last.t < 400 ? last.n + 1 : 1 };
 			this.host.used(e.pointerType === "touch" ? "touch" : "keys");
 			this.command(this.m.pointer(0, x, y, last.n, performance.now()));
 			setTimeout(() => finger !== null && this.kick(), HOLD_MS);
@@ -445,16 +448,18 @@ class Launcher {
 		const e = document.activeElement, r = this.at?.get(e);
 		this.ring.hidden = !(r && e.matches(":focus-visible"));
 		if (r) {
-			const k = devicePixelRatio;
-			Object.assign(this.ring.style, { left: `${r[0] / k}px`, top: `${r[1] / k}px`, width: `${r[2] / k}px`, height: `${r[3] / k}px` });
+			const box = this.canvas.getBoundingClientRect(), x = box.width / this.canvas.width, y = box.height / this.canvas.height;
+			Object.assign(this.ring.style, { left: `${r[0] * x}px`, top: `${r[1] * y}px`, width: `${r[2] * x}px`, height: `${r[3] * y}px` });
 		}
 	}
 
 	// ---- the touch controls' pictures ----
 
-	// One picture as a canvas; w and h in CSS pixels, the button 1 / 1.16 of it.
+	// One picture as a canvas for w by h CSS pixels, the button 1 / PAD_ROOM of
+	// it. It has fewer points than the screen there, and is stretched.
 	pad(kind, w, h, skin, held) {
-		const r = devicePixelRatio, pw = Math.round(w * r), ph = Math.round(h * r);
+		const r = devicePixelRatio, k = r * Math.min(1, PAD_LINES[skin & 1] / (Math.min(innerWidth, innerHeight) * r));
+		const pw = Math.max(1, Math.round(w * k)), ph = Math.max(1, Math.round(h * k));
 		const c = Object.assign(document.createElement("canvas"), { width: pw, height: ph });
 		const at = this.m.pad(kind, pw, ph, skin, held ? 1 : 0);
 		c.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(this.m.memory.buffer, at, 4 * pw * ph).slice(), pw, ph), 0, 0);

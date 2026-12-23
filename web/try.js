@@ -92,5 +92,5 @@ export function tryShow() {
 export function tryCommit(text) {
 	if (!TRY) return;
 	const commit = text.split("+").map((c) => c.slice(0, 7)).join("+") + (text.includes("-dirty") ? " with changes" : "");
-	document.getElementById("ph-version").textContent = `Test version ${commit}. Your normal player is not touched.`;
+	document.getElementById("ph-version").textContent = `Test version ${commit}${commit.includes("+") ? "" : ", apart from your normal player"}`;
 }

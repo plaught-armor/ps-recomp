@@ -42,7 +42,7 @@ body.phone > main { display: none; }
 .pad .art canvas + canvas, .pad .art.on canvas:not(:last-child) { display: none; }
 .pad .art.on canvas:last-child { display: block; }
 .face #ph-body { border: 0; background: none; }
-.face #ph-menu-open canvas { width: 55.68px; height: 55.68px; margin: -3.84px; }
+.face #ph-menu-open canvas { width: 67.2px; height: 67.2px; margin: -9.6px; }
 #ph-safe { position: absolute; visibility: hidden; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 
 /* What panels and cards are made of. */

@@ -1,7 +1,7 @@
 // The launcher on the page (web/launcher.js) against the native one: the
 // page is used in Chromium, every call it made of launcher.wasm is made
 // again of the same launcher built natively (tests/launcher/replay), and
-// its picture has to be the screenshot of the page, every point. Then what
+// its picture has to be the one on the page's canvas, every point. Then what
 // a canvas alone would lose: the list a screen reader and the tab key use,
 // the file picker, the page's own panels, and the HTML library when the
 // module does not come.
@@ -65,7 +65,7 @@ function record() {
 					return at;
 				}
 				// Asked, not told: nothing of the picture hangs on it.
-				if (["pixels", "rects", "get", "words", "words_len", "words_rev", "needs_font", "fault", "pad"].includes(name)) return f(...args);
+				if (["pixels", "rects", "get", "words", "words_len", "words_rev", "needs_font", "fault", "pad", "width", "height"].includes(name)) return f(...args);
 				if (name === "next" && window.still) return -1;
 				if (name === "draw" && window.broken) throw new Error("broken for the test");
 				calls.push({ name, args, bytes: size ? new Uint8Array(m.memory.buffer, at, size).slice() : null });
@@ -130,7 +130,8 @@ async function same(page, size, name) {
 		window.still = true;
 	});
 	await page.waitForTimeout(400);
-	const shot = png(await page.screenshot({ path: join(out, `${size.replaceAll(" ", "-")}-${name}.png`) }));
+	await page.screenshot({ path: join(out, `${size.replaceAll(" ", "-")}-${name}.png`) });
+	const shot = png(Buffer.from(await page.evaluate(() => document.getElementById("ph-launcher").toDataURL().split(",")[1]), "base64"));
 	const calls = await page.evaluate(() => window.calls.map((c) => [c.name, c.args, c.bytes && btoa(Array.from(c.bytes, (b) => String.fromCharCode(b)).join(""))]));
 	let at = 0;
 	const lines = [], bytes = [];
@@ -163,7 +164,7 @@ async function tap(page, label) {
 	const [x, y] = await page.evaluate((l) => {
 		const m = window.launcher, at = m.words(), text = new TextDecoder().decode(new Uint8Array(m.memory.buffer, at, m.words_len()).slice());
 		const w = text.split("\n").map((r) => r.split("\t")).find((r) => r[1] !== "0" && r[2]?.startsWith(l));
-		return [(+w[3] + w[5] / 2) / devicePixelRatio, (+w[4] + w[6] / 2) / devicePixelRatio];
+		return [(+w[3] + w[5] / 2) * innerWidth / m.width(), (+w[4] + w[6] / 2) * innerHeight / m.height()];
 	}, label);
 	if (await page.evaluate(() => navigator.maxTouchPoints > 0)) await page.touchscreen.tap(x, y);
 	else await page.mouse.click(x, y);
