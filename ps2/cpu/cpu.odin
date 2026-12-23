@@ -135,6 +135,8 @@ spin_cycles: u64
 debug: int
 
 FCR31_C :: 0x800000
+FCR31_WRITE :: r5900.FCR31_WRITE
+FCR31_ONES :: r5900.FCR31_ONES
 
 sx32 :: #force_inline proc "contextless" (v: u32) -> u64 {
 	return u64(i64(i32(v)))
@@ -151,12 +153,54 @@ count_write :: proc "contextless" (c: ^Cpu, v: u32) {
 	c.cop0[9] = u32(c.cycles) - v
 }
 
+// The performance counters. MTC0 and MFC0 of register 25 reach three: PCCR,
+// which cop0[25] holds, with the word's low bit clear, and PCR0 and PCR1 by
+// its bits 1 to 5. The two live in cop0[21] and cop0[22], numbers the R5900
+// leaves unused: the count while stopped, and while running what to add to
+// the cycles. The events that count time or finished instructions count
+// cycles here; the rest (cache misses, stalls) stay still. Measured:
+// ps2autotests cpu/ee_cop0/performance.
+PERF_PCCR :: 25
+@(private)
+PERF_PCR :: 21
+
+@(private)
+perf_runs :: proc "contextless" (c: ^Cpu, n: uint) -> bool {
+	ctl := c.cop0[PERF_PCCR]
+	if ctl >> 31 == 0 || ctl >> (10 * n) & 0x1e == 0 {return false}
+	switch ctl >> (10 * n + 5) & 31 {
+	case 1, 2, 12: return true // cycles, single issues, instructions finished
+	}
+	return false
+}
+
+perf_read :: proc "contextless" (c: ^Cpu, w: u32) -> u32 {
+	if w & 1 == 0 {return c.cop0[PERF_PCCR]}
+	n := uint(w >> 1 & 1)
+	return c.cop0[PERF_PCR + n] + (perf_runs(c, n) ? u32(c.cycles) : 0)
+}
+
+perf_write :: proc "contextless" (c: ^Cpu, w, v: u32) {
+	now := u32(c.cycles)
+	if w & 1 != 0 {
+		n := uint(w >> 1 & 1)
+		c.cop0[PERF_PCR + n] = v - (perf_runs(c, n) ? now : 0)
+		return
+	}
+	if w >> 1 & 31 != 0 {return} // only MTPS 0 writes PCCR
+	for n in uint(0) ..< 2 {if perf_runs(c, n) {c.cop0[PERF_PCR + n] += now}}
+	c.cop0[PERF_PCCR] = v & 0x800ffbfe
+	for n in uint(0) ..< 2 {if perf_runs(c, n) {c.cop0[PERF_PCR + n] -= now}}
+}
+
 // Make state the saved registers of a thread or of interrupted code. The
 // header and Count's base are the machine's, so they stay as they are.
 state_restore :: proc "contextless" (saved: ^Cpu) {
 	cycles, next, unwinding, base := state.cycles, state.next_event, state.unwinding, state.cop0[9]
+	pccr, pcr0, pcr1 := state.cop0[PERF_PCCR], state.cop0[PERF_PCR], state.cop0[PERF_PCR + 1]
 	state = saved^
 	state.cycles, state.next_event, state.unwinding, state.cop0[9] = cycles, next, unwinding, base
+	state.cop0[PERF_PCCR], state.cop0[PERF_PCR], state.cop0[PERF_PCR + 1] = pccr, pcr0, pcr1
 }
 
 // ---------------------------------------------------------------- dispatch

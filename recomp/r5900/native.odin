@@ -1246,6 +1246,7 @@ inline_op :: proc(a: ^native.Asm, i: Insn) -> bool {
 		native.bind(a, done)
 	case .MFC0:
 		if rt == 0 {return true}
+		if rd == 25 {return false} // the performance counters
 		if rd == 15 {
 			native.mov_imm(a, .A, 0x2e20) // PRId, as the interpreter
 		} else {
@@ -1267,6 +1268,7 @@ inline_op :: proc(a: ^native.Asm, i: Insn) -> bool {
 		native.alu_imm(a, .And, .A, ~u32(0x10000))
 		native.state_store(a, COP0 + 4 * 12, .A)
 	case .MTC0:
+		if rd == 25 {return false} // the performance counters
 		get(a, .A, rt)
 		if rd == 9 {
 			// Count: the base moves (cpu.count_write) with the cycles, so on
@@ -1294,15 +1296,17 @@ inline_op :: proc(a: ^native.Asm, i: Insn) -> bool {
 		native.state_store(a, COP0 + 4 * 12, .A)
 	case .CFC1:
 		if rt == 0 {return true}
-		if rd == 0 {
+		if rd < 16 {
 			native.mov_imm(a, .A, 0x2e30)
 		} else {
 			native.state_load(a, .A, FCR31)
+			native.alu_imm(a, .Or, .A, isa.FCR31_ONES)
 		}
 		put_sx(a, rt, .A)
 	case .CTC1:
 		if rd != 31 {return true}
 		get(a, .A, rt)
+		native.alu_imm(a, .And, .A, isa.FCR31_WRITE)
 		native.state_store(a, FCR31, .A)
 	case .C_F_S:
 		native.state_load(a, .A, FCR31)

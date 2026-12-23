@@ -212,12 +212,18 @@ exec_insn :: proc(i: r5900.Insn) #no_bounds_check {
 			v = cpu.count_read(c)
 			cpu.spin_dirty |= cpu.SPIN_SIDE
 		case 15: v = 0x2e20 // PRId
+		case 25:
+			v = cpu.perf_read(c, w)
+			cpu.spin_dirty |= cpu.SPIN_SIDE
 		}
 		if i.rt != 0 {cpu.reg(&c.r, i.rt).d[0] = cpu.sx32(v)}
 		return
 	case .MTC0:
 		v := u32(t.d[0])
-		if i.rd == 9 {
+		if i.rd == 25 {
+			cpu.perf_write(c, w, v)
+			cpu.spin_dirty |= cpu.SPIN_SIDE
+		} else if i.rd == 9 {
 			// Count's base moves with the cycles, so on every pass of a loop.
 			cpu.count_write(c, v)
 			cpu.spin_dirty |= cpu.SPIN_SIDE
@@ -232,11 +238,11 @@ exec_insn :: proc(i: r5900.Insn) #no_bounds_check {
 		if cpu.state.cop0[12] & 4 != 0 {cpu.state.cop0[12] &~= 4} else {cpu.state.cop0[12] &~= 2}
 	// FPU control and square roots
 	case .CFC1:
-		v: u32 = i.rd == 0 ? 0x2e30 : c.fcr31
+		v: u32 = i.rd < 16 ? 0x2e30 : c.fcr31 | cpu.FCR31_ONES
 		if i.rt != 0 {cpu.reg(&c.r, i.rt).d[0] = cpu.sx32(v)}
 		return
 	case .CTC1:
-		if i.rd == 31 {c.fcr31 = u32(t.d[0])}
+		if i.rd == 31 {c.fcr31 = u32(t.d[0]) & cpu.FCR31_WRITE}
 		return
 	case .SQRT_S:  c.f[i.sa].f = cpu.fpu_sqrt(c.f[i.rt].f); return
 	case .RSQRT_S: c.f[i.sa].f = cpu.fpu_rsqrt(c.f[i.rd].f, c.f[i.rt].f); return
@@ -439,11 +445,17 @@ exec_base :: proc(i: r5900.Insn) #no_bounds_check {
 	}
 }
 
-// Condition line of a COP0/COP2 branch: CPCOND0 (DMA idle) and VU0 busy
-// are both false here.
+// Condition line of a COP0/COP2 branch. CPCOND0 is true once every channel
+// D_PCR names has its D_STAT bit set, so also when it names none; VU0 is
+// never busy here.
 bc_cond :: proc(w: u32) -> bool {
 	switch (w >> 26) & 3 {
-	case 0: return (w >> 16) & 1 == 1 // bc0t: DMA done
+	case 0: // bc0t, bc0f
+		// Another channel's end or the guest's own write changes it: a loop
+		// on it is no pure function of its state.
+		cpu.spin_dirty |= cpu.SPIN_SIDE
+		cond := (mem.dmac_stat | ~mem.hw_reg(0xe020)^) & 0x3ff == 0x3ff
+		return cond == ((w >> 16) & 1 == 1)
 	}
 	return (w >> 16) & 1 == 0 // bc2f: VU0 not running
 }
