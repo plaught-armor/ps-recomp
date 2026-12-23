@@ -249,8 +249,13 @@ syscall :: proc(pc: u32) {
 	}
 	switch abs(n) {
 	case 0x01: reset_ee(a0)
-	case 0x02: // SetGsCrt(interlace, mode, field)
+	case 0x02:
+		// SetGsCrt(interlace, mode, ffmd): the mode, and SMODE2's INT and
+		// FFMD (1 frame, 0 field) as asked, DPMS 0. ps2sdk's programs leave
+		// SMODE2 to it (libgs and graph pass the register's own values);
+		// the display's timing registers it also loads are not read here.
 		fmt.eprintfln("kernel: SetGsCrt(%d, %d, %d)", a0, a1, a2)
+		(^u64)(&mem.gsregs[0x20])^ = u64(a0 & 1 | (a2 & 1) << 1)
 		video_set(a1 & 0xff == 0x03 || a1 & 0xff == 0x53 || a1 & 0xff == 0x73) // PAL, 576p, DVD PAL
 	// They return only under FLAT, with v0 set for the new program.
 	case 0x06: load_exec(a0, a1, a2); return

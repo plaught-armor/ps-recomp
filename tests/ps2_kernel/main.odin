@@ -973,6 +973,15 @@ video_test :: proc() {
 	frames(PAL, "576p from a blank")
 	sys(0x02, 1, 2, 1)
 	frames(NTSC, "NTSC from PAL")
+
+	// SMODE2: INT and FFMD as asked, in any mode, what it held gone; a
+	// program's own write after the call stands until the next.
+	smode2 := (^u64)(&mem.gsregs[0x20])
+	for c in ([?][4]u32{{1, 2, 1, 3}, {1, 2, 0, 1}, {0, 2, 1, 2}, {0, 0x50, 0, 0}, {1, 3, 1, 3}, {1, 0x51, 0, 1}, {1, 2, 1, 3}}) {
+		smode2^ = 0xf
+		sys(0x02, c[0], c[1], c[2])
+		if smode2^ != u64(c[3]) {fail("fail: SetGsCrt(%d, %x, %d): SMODE2 %x, want %x", c[0], c[1], c[2], smode2^, c[3])}
+	}
 	fmt.println("ok PAL and NTSC timing")
 }
 
