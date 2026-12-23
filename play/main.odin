@@ -426,10 +426,14 @@ play :: proc(image: string) -> int {
 	if !has_id {
 		return 1
 	}
+	if port != nil && !port_takes(port, image, cnf) {
+		return PORT_REFUSED
+	}
 	dir, has_dir := core.disc_dir(id)
 	if !has_dir {
 		return 1
 	}
+	port_begin(dir)
 	// The player's saved settings for this disc, then for every disc; not
 	// for a COMPAT run, whose result comes from the environment alone.
 	if core.env("COMPAT") != "1" && !core.settings_apply(dir) {
@@ -613,6 +617,10 @@ play :: proc(image: string) -> int {
 		disc_id            = id,
 		mods_native        = mods_native,
 		mods_native_failed = mods_native_failed,
+	}
+	if port != nil {
+		b.title = strings.clone_to_cstring(port.name)
+		b.setup, b.hooks = port.setup, port.hooks
 	}
 	when core.NATIVE_ARCH == core.NATIVE_ARCH_WASM32 {
 		switches_dir = dir

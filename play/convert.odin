@@ -46,6 +46,8 @@ convert :: proc(image, out, vu0, vu1: string, hooks := "", vu_only := false) -> 
 		o.values["vu_status"] = "all"
 	}
 	if hooks != "" {o.values["mod_hooks"] = hooks}
+	if !port_options(&o, out) {return 1}
+	defer port_options_done(out)
 	b := mips.option(o, "backend")
 	if vu_only {
 		if b != "r5900" {mips.fail("%s: a %s disc has no VU microprograms", image, b)}
@@ -309,6 +311,7 @@ convert_here :: proc(image, tmp: string, caps: [2]string, hooks: string) -> ([]u
 convert_store_mode :: proc(image: string) -> int {
 	id, cnf, _, ok := identify(image)
 	if !ok {return 1}
+	if port != nil && !port_takes(port, image, cnf) {return PORT_REFUSED}
 	dir, has_dir := core.disc_dir(id)
 	if !has_dir {return 1}
 	if core.COMMIT == "dev" {
@@ -338,8 +341,8 @@ native_cached :: proc(dir: string, ps2_disc: bool) -> bool {
 // fingerprint, and the blob is compiled again; one that only repeats
 // records does not (vu.capture_fingerprint). A PS2 disc whose mods hook EE
 // functions adds " mod_hooks <hash>" (native_hooks), so a blob built for no
-// mods keeps its key; hooks is that set's file (native_hooks). Temp
-// allocated.
+// mods keeps its key; hooks is that set's file (native_hooks). A port adds
+// its tables (port_key). Temp allocated.
 native_captures :: proc(dir: string, ps2_disc: bool) -> (set: string, caps: [2]string, hooks: string) {
 	set, caps = vu_captures(dir)
 	h: u64
@@ -347,6 +350,7 @@ native_captures :: proc(dir: string, ps2_disc: bool) -> (set: string, caps: [2]s
 		set = fmt.tprintf("%s%smod_hooks %016x", set, set == "" ? "" : " ", h)
 	}
 	if ps2_disc {set = ee_key(set)}
+	if p := port_key(); p != "" {set = fmt.tprintf("%s%s%s", set, set == "" ? "" : " ", p)}
 	return
 }
 
