@@ -33,7 +33,7 @@ const version = () => fetch("commit.txt").then((r) => (r.ok ? r.text() : "?")).t
 export function tryGpu({ screen, control, system, log }) {
 	if (!TRY) return null;
 	const mode = saved();
-	if (system === "ps1") says("off", "a PS1 disc");
+	if (system === "ps1") says("off", PS1);
 	else if (mode === "off") says("off", "the graphics chip is off in Options");
 	else return gsGpuStart({ screen, later: control, trust: new Trust(CHECK, version, mode === "on"), log, onState: says });
 	return null;
@@ -41,15 +41,17 @@ export function tryGpu({ screen, control, system, log }) {
 
 // Which of the two draws, for the options of a running game.
 const DRAWS = {
-	making: "Drawing now: the processor, while the graphics chip is made ready.",
-	checking: "Drawing now: the processor, while the graphics chip's pictures are checked.",
-	drawing: "Drawing now: the graphics chip.",
+	making: "Drawn by the processor until the graphics chip is ready.",
+	checking: "Drawn by the processor while the graphics chip is checked.",
+	drawing: "Drawn by the graphics chip.",
 };
+const PS1 = "a PS1 disc";
 const draws = make("p", { id: "try-draws" });
 export let drawing = { state: "off", why: "" };
 function says(state, why) {
 	drawing = { state, why };
-	draws.textContent = DRAWS[state] ?? `Drawing now: the processor (${why}).`;
+	draws.textContent = DRAWS[state] ?? `Drawn by the processor: ${why}.`;
+	draws.hidden = why === PS1; // which has no choice
 }
 
 function make(tag, set = {}, ...inner) {

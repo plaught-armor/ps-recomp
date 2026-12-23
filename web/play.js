@@ -704,7 +704,8 @@ async function startAudio(rate) {
 let worker = null;
 let present = null;
 // ?gpu=1: the WebGPU GS draws PS2 games where the browser has it, from their
-// first frame. A test version uses it by itself (web/try.js).
+// first frame; gpu=later: once it is ready, as a test version does by itself
+// (web/try.js).
 const gpuWanted = params.get("gpu");
 let gpu = null; // web/gs-gpu-page.js's, for the run
 let done = null;
@@ -1038,9 +1039,10 @@ function start(msg) {
 	$("start").disabled = true;
 	$("log").textContent = "";
 	const canvas = $("screen");
-	const gpuLater = gpuWanted === null && phone !== null && !test && netRoom === null;
-	if (gpuLater) gpu = tryGpu({ screen: canvas, control: shared.control, system: phone.system, log });
-	else if (gpuWanted === "1") gpu = gsGpuStart({ screen: canvas, opts: test ? JSON.parse(params.get("gpuopts") ?? "{}") : {}, waitMs: test ? Number(params.get("gpuwait") ?? 30000) : undefined, log });
+	const byItself = gpuWanted === null && phone !== null && !test && netRoom === null;
+	const gpuLater = byItself || gpuWanted === "later";
+	if (byItself) gpu = tryGpu({ screen: canvas, control: shared.control, system: phone.system, log });
+	else if (gpuWanted === "1" || gpuLater) gpu = gsGpuStart({ screen: canvas, later: gpuLater ? shared.control : null, opts: test ? JSON.parse(params.get("gpuopts") ?? "{}") : {}, waitMs: test ? Number(params.get("gpuwait") ?? 30000) : undefined, log });
 	present = new Present(canvas, shared.present);
 	canvas.focus();
 	phone?.started(canvas, gpu?.picture);

@@ -96,10 +96,10 @@ const CASES = {
 	async right() {
 		await open();
 		let page = await play(await library());
-		check((await draws(page)).includes("the processor, while"), "right: the game begins at once, on the processor", await draws(page));
+		check((await draws(page)).startsWith("Drawn by the processor "), "right: the game begins at once, on the processor", await draws(page));
 		check(await says(page, /check's pictures are right/), "right: the check passes", await log(page));
 		check(await says(page, /frame \d+: the host's GPU draws/), "right: the running game changes over", await log(page));
-		await page.waitForFunction(() => document.getElementById("try-draws").textContent === "Drawing now: the graphics chip.", null, { timeout: LONG });
+		await page.waitForFunction(() => document.getElementById("try-draws").textContent === "Drawn by the graphics chip.", null, { timeout: LONG });
 		check(await moves(page, "right"), "right: the graphics chip's picture moves");
 		check((await kept(page)).verdict === "right", "right: the check's result is kept", await kept(page));
 		await page.click("#ph-menu-open");
@@ -131,7 +131,7 @@ const CASES = {
 		await page.close();
 		page = await play(await library());
 		check(await says(page, /the check of its pictures failed/), "wrong: the next run does not try", await log(page));
-		check(/processor \(the check/.test(await draws(page)), "wrong: and Options says why", await draws(page));
+		check(/processor: the check/.test(await draws(page)), "wrong: and Options says why", await draws(page));
 		return page;
 	},
 	// A shader the browser cannot compile.
@@ -152,7 +152,7 @@ const CASES = {
 		await play(page);
 		check(await says(page, /frame \d+: the host's GPU draws/), "lost: On draws with no check", await log(page));
 		check(!(await log(page)).includes("the check's pictures"), "lost: none was made");
-		await page.waitForFunction(() => document.getElementById("try-draws").textContent === "Drawing now: the graphics chip.", null, { timeout: LONG });
+		await page.waitForFunction(() => document.getElementById("try-draws").textContent === "Drawn by the graphics chip.", null, { timeout: LONG });
 		const crash = async () => (await browser.newBrowserCDPSession()).send("Browser.crashGpuProcess").catch(() => {});
 		await crash();
 		check(await says(page, /consumer is gone: the software GS draws/), "lost: the processor takes over", await log(page));
@@ -160,7 +160,7 @@ const CASES = {
 		await page.close();
 		page = await library();
 		await play(page);
-		await page.waitForFunction(() => document.getElementById("try-draws").textContent === "Drawing now: the graphics chip.", null, { timeout: LONG });
+		await page.waitForFunction(() => document.getElementById("try-draws").textContent === "Drawn by the graphics chip.", null, { timeout: LONG });
 		await page.evaluate(() => {
 			Object.defineProperty(document, "hidden", { value: true, configurable: true });
 		});
