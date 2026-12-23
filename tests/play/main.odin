@@ -71,6 +71,9 @@
 //   parent as a compat child does, runs: the child ends within
 //   ORPHAN_WITHIN (test_orphan). So does the conversion of a run that is
 //   stopped while it converts.
+// - progress: a conversion asked for its progress (PS_PROGRESS) prints how much
+//   of the code is compiled, never less than before and at the end all of it;
+//   one not asked prints none (test_progress).
 // - library: play.library_add, library_load and library_remove
 //   (test_library).
 // - documents: discs by URI through a documents.tsv written as Android's
@@ -265,6 +268,7 @@ main :: proc() {
 	test_quit()
 	// Without threads (core.THREADS) a compat child cannot watch its parent.
 	if core.THREADS {test_orphan()}
+	test_progress()
 	test_line_row()
 	test_check()
 	test_perf_record()
@@ -2231,6 +2235,34 @@ test_orphan :: proc() {
 		check(name, gone, fmt.tprintf("%s: the child still runs %v after its parent ended", what, ORPHAN_WITHIN))
 		if !gone {
 			kill_fake_compile(pid_path)
+		}
+	}
+}
+
+test_progress :: proc() {
+	name := "progress"
+	self, serr := os.get_executable_path(context.temp_allocator)
+	path := write(name, labeled(cnf_disc(), "PROGRESS"))
+	out, _ := filepath.join({tmp, "progress.blob"}, context.temp_allocator)
+	defer os.unset_env(core.env_name(play.PROGRESS))
+	for asked in ([?]bool{false, true}) {
+		if asked {os.set_env(core.env_name(play.PROGRESS), "1")}
+		state, stdout, stderr, err := os.process_exec({command = {self, "--convert", path, out, "", ""}}, context.temp_allocator)
+		check(name, serr == nil && err == nil && state.exit_code == 0, fmt.tprintf("the conversion failed: %v %s", err, stderr))
+		lines, last, total := 0, -1, 0
+		text := string(stdout)
+		for line in strings.split_lines_iterator(&text) {
+			if !strings.has_prefix(line, "\x02") {continue}
+			done_text, _, total_text := strings.partition(line[1:], " ")
+			done, ok1 := strconv.parse_int(done_text, 10)
+			of, ok2 := strconv.parse_int(total_text, 10)
+			check(name, ok1 && ok2 && done >= last && done <= of && (total == 0 || of == total), fmt.tprintf("line %q after %d of %d", line, last, total))
+			lines, last, total = lines + 1, done, of
+		}
+		if asked {
+			check(name, lines > 0 && last == total, fmt.tprintf("%d lines, the last %d of %d", lines, last, total))
+		} else {
+			check(name, lines == 0, "a conversion not asked for its progress prints it")
 		}
 	}
 }
