@@ -37,11 +37,15 @@ TRIALS :: 64
 
 main :: proc() {
 	failed := 0
+	// gs_scanout write <dir>: 8 trials of each format in one .gss file
+	// (docs/gs-stream.md).
+	writing := len(os.args) == 3 && os.args[1] == "write"
 	for bands in ([?]int{1, 4}) {
 		gs.band_set(bands)
 		for i in 0 ..< len(gs.vram) {gs.vram[i] = u32(rnd())}
+		if writing {gs.gss_case_begin()}
 		for psm in PSMS {
-			for t in 0 ..< TRIALS {
+			for t in 0 ..< (writing ? 8 : TRIALS) {
 				fbp := rndn(0x200)
 				fbw := 1 + rndn(0x3f)
 				dbx := t % 4 == 0 ? 2048 - 1 - rndn(64) : rndn(0x800)
@@ -76,6 +80,7 @@ main :: proc() {
 				if bad > 0 {failed += 1}
 			}
 		}
+		if writing {os.exit(gs.gss_case_end(os.args[2], "scanout") && failed == 0 ? 0 : 1)}
 	}
 	gs.band_set(1)
 	if failed > 0 {
