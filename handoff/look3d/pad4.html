@@ -1,0 +1,3 @@
+<!doctype html><meta charset=utf-8><style>body{margin:0;background:#000;width:393px}img,canvas{display:block;width:393px}img{aspect-ratio:4/3;object-fit:cover}</style><img id=g><canvas id=c></canvas><script src=delaunator.min.js></script><script type=module>
+import{pad3}from'./pad4.js';const q=new URLSearchParams(location.search),ps1=q.has('1'),n=k=>q.has(k)?+q.get(k):undefined;g.src=ps1?'game1.jpg':'game2.jpg';const W=393,H=786-295,t0=performance.now();
+const r=pad3({W,H,ps1,dark:!ps1,down:q.get('d')?.split(','),tl:q.has('t')?[.5,-.8]:0,tilt:n('tilt'),cy:n('cy'),dist:n('dist'),scale:n('scale')});r.out(c);c.style.height=H+'px';window.info=[r.tris,r.w,r.h,Math.round(performance.now()-t0),JSON.stringify(r.hit)];document.title='ok'</script>
