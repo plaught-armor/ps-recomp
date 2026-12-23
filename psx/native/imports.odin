@@ -98,5 +98,6 @@ imports :: proc(types: ^map[string]typeid = nil) -> map[string]u64 {
 	// wasm32 call of R3000_SIGS' signature for it: the same type.
 	#assert(type_of(run_events) == type_of(io.run_events))
 	f(&m, types, "io.run_events", io.run_events)
+	f(&m, types, "io.run_events_at", run_events_at)
 	return m
 }

@@ -77,12 +77,15 @@ when core.FLAT {
 
 when core.FLAT {
 	// Run the executable's entry pc as the main thread (slot 0), and the
-	// threads it switches to, until the entry returns.
-	flat_main :: proc(pc: u32) {
+	// threads it switches to, until the entry returns. loaded: a state was
+	// put in place (state_stream), and its threads go on instead.
+	flat_main :: proc(pc: u32, loaded := false) {
 		when core.FLAT {
-			threads[0].entry = pc
-			cpu.flat_start(&flat.ctx[0], pc)
-			flat.boot = true
+			if !loaded {
+				threads[0].entry = pc
+				cpu.flat_start(&flat.ctx[0], pc)
+				flat.boot = true
+			}
 			for {
 				i := cur_thread
 				if !flat_run_current() {continue}

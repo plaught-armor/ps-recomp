@@ -139,6 +139,7 @@ vblank_event :: proc() {
 	io.schedule_period(.VBlank, io.video_vblank(gpu.gp.mode & 0x08 != 0, gpu.gp.mode & 0x20 != 0, gpu.gp.odd))
 	io.irq_raise(.VBlank)
 	bios.bios_pad_vblank()
+	when core.FLAT {state_vblank()}
 	host.platform_frame()
 }
 

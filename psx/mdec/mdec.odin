@@ -3,6 +3,8 @@
 // reads and DMA1, which waits when the game asks before data exists.
 package psx_mdec
 
+import "core:mem"
+import "ps:core"
 import io "../io"
 import cpu "../cpu"
 
@@ -365,4 +367,12 @@ movie_playing :: proc() -> bool {
 // The present at which the last movie frame began to decode; 0 before any.
 decoded_at :: proc() -> u64 {
 	return mdec.last_decode
+}
+
+// The decoder's part of a PS1 state (psx/state.odin).
+state_stream :: proc(s: ^core.State_Stream) {
+	core.stream_struct(s, &mdec, mem.ptr_to_bytes(&mdec.input), mem.ptr_to_bytes(&mdec.table), mem.ptr_to_bytes(&mdec.output))
+	core.stream_dyn(s, &mdec.input)
+	core.stream_dyn(s, &mdec.table)
+	core.stream_dyn(s, &mdec.output)
 }

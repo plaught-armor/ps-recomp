@@ -61,6 +61,15 @@ state: Cpu
 // Cycle count at which run_events must next be called.
 next_event: u64
 
+// Where the guest code goes on after the run_events being called, set by a
+// caller that knows and has every register in state; 0 when it does not. A
+// state can be taken there (psx/state.odin).
+event_pc: u32
+
+// Guest calls open that host code made and goes on after (call_callback):
+// no state holds that host code.
+callbacks: int
+
 Func_Proc :: #type proc()
 
 Func_Entry :: struct {

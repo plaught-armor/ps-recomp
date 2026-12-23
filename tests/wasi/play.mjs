@@ -25,6 +25,11 @@
 // high-water: wasm memory only grows) and the shim's call counts to
 // stderr, and exits with play's exit code.
 //
+// PLAY_STATES=<n>=<file>,... writes the state the page would keep, asked
+// for at the run's n'th vblank, and PLAY_STATE=<file> goes on from one
+// (core/state_host.odin): tests/wasi/state.mjs compares the two ways to
+// one vblank. The vblanks before the state's count, for both.
+//
 // With PS_NET_PEER set, netplay runs over UDP from a worker_thread
 // (netlink.mjs), so the peer can be another play.mjs or a native play.
 // The build id is the module's (web/net.js buildId), so against a native
@@ -163,6 +168,32 @@ const learn = new LearnImports((records, interp, buffer, gen, cpu) => {
 	new Worker(new URL("learnlink.mjs", import.meta.url), { workerData: { buffer, gen, module, limits, records, interp, cpu } }).unref();
 	return true;
 });
+const keep = new Map((env.PLAY_STATES ?? "").split(",").filter(Boolean).map((s) => [Number(s.split("=")[0]), s.split("=")[1]]));
+let held = env.PLAY_STATE ? readFileSync(env.PLAY_STATE) : null;
+let asked = null;
+let vblanks = 0;
+const state = keep.size === 0 && held === null ? NO_STATE : {
+	poll: () => {
+		if (held !== null) return 2;
+		vblanks++;
+		asked = keep.get(vblanks) ?? asked;
+		return asked === null ? 0 : 1;
+	},
+	put: (p, n, frame) => {
+		stderr.write(`play.mjs: state of vblank ${vblanks} (frame ${frame}), ${n} bytes: ${asked}\n`);
+		writeFileSync(asked, new Uint8Array(memory.buffer, p, n).slice());
+		asked = null;
+	},
+	size: () => held.length,
+	get: (p, n) => (new Uint8Array(memory.buffer, p, n).set(held), n),
+	loaded: (ok) => {
+		stderr.write(`play.mjs: state ${ok ? "loaded" : "refused"}\n`);
+		held = null;
+		vblanks = Number(env.PLAY_STATE_AT ?? 0);
+		if (!ok) exit(1);
+	},
+	refuse: (p, n) => stderr.write(`play.mjs: no state at vblank ${vblanks}: ${new TextDecoder().decode(new Uint8Array(memory.buffer, p, n).slice())}\n`),
+};
 const instance = await WebAssembly.instantiate(module, {
 	...wasi.imports,
 	...(memory && { env: { memory } }),
@@ -173,7 +204,7 @@ const instance = await WebAssembly.instantiate(module, {
 	// No mid-run VU conversion here: Node runs interpret the programs.
 	"system:ps_vu": NO_VU,
 	"system:ps_band": bands?.imports ?? NO_BAND,
-	"system:ps_state": NO_STATE,
+	"system:ps_state": state,
 });
 sdl.attach(instance);
 native.attach(instance);

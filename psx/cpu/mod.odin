@@ -159,7 +159,9 @@ mod_inner_at :: proc(run: int) -> Mod_Inner {
 call_callback :: proc(addr: u32) {
 	mark := mod_inner_at(-1)
 	mod_inner = &mark
+	callbacks += 1
 	call(addr)
+	callbacks -= 1
 	mod_inner = mark.prev
 }
 

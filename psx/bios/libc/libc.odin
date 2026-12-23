@@ -6,6 +6,7 @@
 // (SDL) side.
 package psx_libc
 
+import "ps:core"
 import cpu "../../cpu"
 
 // Lengths above this are negative to retail, which tests them signed.
@@ -852,4 +853,10 @@ resize :: proc(ptr, size: u32) -> u32 {
 		return ptr
 	}
 	return 0 if h &~ 1 < n else ptr
+}
+
+// The heaps' part of a PS1 state (psx/state.odin).
+state_stream :: proc(s: ^core.State_Stream) {
+	core.stream_plain(s, &user_heap)
+	core.stream_plain(s, &kernel_heap)
 }

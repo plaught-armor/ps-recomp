@@ -897,6 +897,9 @@ wait_event :: proc(h: u32) -> u32 {
 			return 0
 		}
 		cpu.state.cycles = max(cpu.state.cycles, cpu.next_event)
+		// The registers are the call's still: a state taken here makes it
+		// again, B(0Ah) by the vector.
+		if cpu.state.r[9] == 0x0a && cpu.state.r[4] == h {cpu.event_pc = 0xb0}
 		io.run_events()
 	}
 	if e.status != EV_READY {

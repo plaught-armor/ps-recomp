@@ -70,6 +70,8 @@ exec_state: struct {
 	// with again.
 	stack: [2]u32,
 	depth: int,
+	// Exec calls open whose caller goes on after: none past a LoadExec.
+	waits: int,
 }
 
 // The executable psx.run booted, for LoadExec to fall back on.
@@ -166,7 +168,9 @@ exec :: proc(hdr, argc, argv: u32) {
 	inner := cpu.mod_inner
 	cpu.mod_inner = nil
 	exec_state.depth += 1
+	if hdr != KERNEL_EXEC {exec_state.waits += 1}
 	cpu.call(cpu.r32(hdr + EXEC_PC0))
+	if hdr != KERNEL_EXEC {exec_state.waits -= 1}
 	exec_state.depth -= 1
 	cpu.mod_inner = inner
 	r[29] = cpu.r32(save)
@@ -192,6 +196,7 @@ load_exec :: proc(name: string, sp_addr, sp_size: u32) -> ! {
 		core.tracef(.Bios, "LoadExec %s depth %d host stack %#x", name, exec_state.depth, uintptr(&probe))
 	}
 	saved := exec_state.stack
+	exec_state.waits = 0
 	cpu.exit_critical()
 	if exec_load(name, KERNEL_EXEC, true) == 1 {
 		exec_state.stack = {sp_addr, sp_size}

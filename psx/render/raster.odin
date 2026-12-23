@@ -26,6 +26,7 @@
 // next one is drawn, does not wait.
 package psx_render
 
+import "core:mem"
 import "base:intrinsics"
 import "core:os"
 import "core:sync"
@@ -1204,4 +1205,29 @@ line_issue :: proc(t: ^Target, e: ^Plot_Env, m: ^Prim_Mode, a, b: Vertex) {
 band_run :: proc(lo, hi, band, bands: i32) -> (i32, i32) {
 	n := hi - lo
 	return lo + i32(i64(n) * i64(band) / i64(bands)), lo + i32(i64(n) * i64(band + 1) / i64(bands))
+}
+
+// VRAM's and the draw state's part of a PS1 state (psx/state.odin). A load
+// writes VRAM as an upload does, which the larger picture follows at the
+// console's own detail until the game draws over it.
+state_stream :: proc(s: ^core.State_Stream) {
+	raster_sync()
+	if s.load {
+		if s.bad || len(s.src) - s.pos < size_of(vram) {
+			s.bad = true
+			return
+		}
+		gpu = {}
+		rows := s.src[s.pos:][:size_of(vram)]
+		for y in 0 ..< i32(VRAM_H) {
+			row: [VRAM_W]u16
+			copy(mem.slice_to_bytes(row[:]), rows[int(y) * size_of(row):][:size_of(row)])
+			vram_put_run(0, y, row[:])
+		}
+		s.pos += size_of(vram)
+		raster_sync()
+	} else {
+		core.stream_bytes(s, mem.slice_to_bytes(vram[:]))
+	}
+	core.stream_plain(s, &gpu)
 }

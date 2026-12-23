@@ -2,6 +2,7 @@
 // from the disc image.
 package psx_spu
 
+import "core:mem"
 import "core:fmt"
 
 import "ps:core"
@@ -568,5 +569,37 @@ dma_cdrom :: proc(c: ^io.Dma_Channel) {
 	}
 	if dma_cdrom_hook != nil {
 		dma_cdrom_hook(0x80000000 | c.madr & 0x1ffffc, n * 4)
+	}
+}
+
+// The sound's and the drive's part of a PS1 state (psx/state.odin). The disc
+// itself is the host's.
+state_stream :: proc(s: ^core.State_Stream) {
+	spu_sync()
+	core.stream_plain(s, &spu)
+	core.stream_plain(s, &xa)
+	core.stream_plain(s, &reverb)
+	// data is a part of fifo or nothing.
+	data := [2]i64{i64(uintptr(raw_data(cd.data)) - uintptr(&cd.fifo)) if len(cd.data) > 0 else 0, i64(len(cd.data))}
+	core.stream_plain(s, &data)
+	queued := u32(len(cd.queue))
+	core.stream_plain(s, &queued)
+	core.stream_struct(s, &cd, mem.ptr_to_bytes(&cd.disc), mem.ptr_to_bytes(&cd.params), mem.ptr_to_bytes(&cd.response), mem.ptr_to_bytes(&cd.queue), mem.ptr_to_bytes(&cd.data))
+	core.stream_dyn(s, &cd.params)
+	core.stream_dyn(s, &cd.response)
+	if s.load {
+		if s.bad || data[0] < 0 || data[1] < 0 || data[0] + data[1] > SECTOR_SIZE {
+			s.bad = true
+			return
+		}
+		cd.data = cd.fifo[data[0]:][:data[1]]
+		for &it in cd.queue {delete(it.bytes)}
+		clear(&cd.queue)
+		for _ in 0 ..< queued {append(&cd.queue, Cd_Int{})}
+	}
+	for &it in cd.queue {
+		core.stream_plain(s, &it.kind)
+		core.stream_plain(s, &it.delay)
+		core.stream_dyn(s, &it.bytes)
 	}
 }

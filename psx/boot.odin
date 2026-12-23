@@ -183,7 +183,12 @@ run :: proc(b: Boot) -> bool {
 	cpu.state.r[29] = sp
 	cpu.state.r[30] = sp
 	cpu.cop0.sr = 0x40000401
-	when core.FLAT {bios.flat_main(pc)} else {cpu.call(pc)}
+	when core.FLAT {
+		state_init()
+		bios.flat_main(pc, state_resume())
+	} else {
+		cpu.call(pc)
+	}
 	return true
 }
 

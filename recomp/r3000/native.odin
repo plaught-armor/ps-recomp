@@ -89,6 +89,7 @@ R3000_SIGS := [?]native.Sig {
 	{"gte.cmd_rtpt", 1, false},
 	{"gte.cmd_mvmva", 1, false},
 	{"io.run_events", 0, false},
+	{"io.run_events_at", 1, false},
 }
 
 // An Asm for R3000 native code (a disc's, learned runs', mods'): native_ram's
@@ -130,11 +131,19 @@ address :: proc(a: ^native.Asm, i: Insn) {
 	}
 }
 
+// The events check of code that goes on at pc, or with reg at the one in T.
+// A wasm32 build's gives that pc to the runtime: a state is taken there
+// (psx/state.odin) though the code's own frames cannot be kept.
 @(private = "file")
-events :: proc(a: ^native.Asm) {
+events :: proc(a: ^native.Asm, pc: u32, reg := false) {
 	skip := native.new_label(a)
 	native.br_state64_below(a, CYCLES, "cpu.next_event", skip)
-	native.call(a, "io.run_events")
+	if a.arch == .Wasm32 {
+		if reg {native.mov(a, .A, .T)} else {native.mov_imm(a, .A, pc)}
+		native.call(a, "io.run_events_at", .A)
+	} else {
+		native.call(a, "io.run_events")
+	}
 	native.bind(a, skip)
 }
 
@@ -973,7 +982,7 @@ native_func :: proc(a: ^native.Asm, f: ^Func, patches: []Patch, cycles: int, exa
 	}
 	coldsort.sort(pcs[:])
 	at := native.func_begin(a, "cpu.state")
-	events(a)
+	events(a, f.entry)
 	go(a, f, labels, f.entry)
 	// Open ifs: the label each one ends at, or -1 for a group (Branch,
 	// Jump_Reg) that only scopes t.
@@ -1028,7 +1037,7 @@ native_func :: proc(a: ^native.Asm, f: ^Func, patches: []Patch, cycles: int, exa
 			native.ret(a)
 			native.bind(a, back)
 			native.mov(a, .T, .A)
-			events(a)
+			events(a, 0, reg = true)
 			if lookup < 0 {lookup = native.new_label(a)}
 			native.jmp(a, lookup)
 			leaves = true
@@ -1040,7 +1049,7 @@ native_func :: proc(a: ^native.Asm, f: ^Func, patches: []Patch, cycles: int, exa
 			native.br_byte_clear(a, s.cond, "", skip)
 			append(&ifs, skip)
 		case .Goto:
-			if s.check {events(a)}
+			if s.check {events(a, s.target)}
 			go(a, f, labels, s.target)
 			leaves = true
 		case .Call:
@@ -1061,7 +1070,7 @@ native_func :: proc(a: ^native.Asm, f: ^Func, patches: []Patch, cycles: int, exa
 			native.call(a, "cpu.tail_call", .A, .B, .C)
 			native.br_cmp_imm(a, .Eq, .A, 1, skip)
 			native.mov(a, .T, .A)
-			events(a)
+			events(a, 0, reg = true)
 			if lookup < 0 {lookup = native.new_label(a)}
 			native.jmp(a, lookup)
 			native.bind(a, skip)
@@ -1092,7 +1101,7 @@ native_func :: proc(a: ^native.Asm, f: ^Func, patches: []Patch, cycles: int, exa
 			native.call(a, "cpu.call", .A)
 			native.bind(a, skip)
 		case .Goto_Reg:
-			events(a)
+			events(a, 0, reg = true)
 			if lookup < 0 {lookup = native.new_label(a)}
 			native.jmp(a, lookup)
 			leaves = true

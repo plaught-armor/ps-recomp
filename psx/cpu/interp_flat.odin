@@ -37,6 +37,9 @@ import "ps:core"
 // FLAT_DEPTH_MAX, past which guest recursion is fatal.
 FLAT_DEPTH_MIN :: 64
 FLAT_DEPTH_MAX :: 32768
+// frame_ret of a run whose callers have no record, and the ret of its first
+// (flat_start_at): no code returns to it.
+FLAT_OPEN :: 0xffffffff
 // Continuations one run can hold at once.
 FLAT_HOST :: 4
 // Words of a continuation's state.
@@ -202,6 +205,42 @@ when core.FLAT {
 		x.ended = false
 		x.frame_ret, x.tail_depth = 0, 0
 		x.task = false
+	}
+
+	// Set up x to go on at pc, in the middle of code whose callers have no
+	// record (a state's, psx/state.odin): the guest's own stack and $ra are
+	// all there is of them, so a return past the first record is the jump it
+	// is on the console, to code interpreted from there on.
+	flat_start_at :: proc(x: ^Flat_Ctx, pc: u32) {
+		flat_start(x, pc)
+		x.enter = false
+		if len(x.frames) == 0 {flat_grow(x)}
+		x.frames[0] = {ret = FLAT_OPEN, kind = .Base}
+		x.depth = 1
+		x.start, x.frame_ret = pc, FLAT_OPEN
+		// A function's entry or a BIOS vector: enter it.
+		x.goto_owed, x.goto_next = true, 0
+	}
+
+	// Where run x, stopped, goes on, for flat_start_at. link: its thread's
+	// $ra, where the host callee that stopped it returns.
+	flat_stopped_at :: proc(x: ^Flat_Ctx, link: u32) -> u32 {
+		if x.enter || x.goto_owed || x.depth == 0 || !x.frames[x.depth - 1].host {return x.pc}
+		return link
+	}
+
+	// Why no state can be taken in the running code; "" when one can. Native
+	// code and what it called can be dropped (flat_start_at); host code that
+	// called guest code cannot, nor a run held.
+	flat_unsaved :: proc() -> string {
+		switch {
+		case callbacks > 0: return "the game's handler runs"
+		case flat_held > 0 || task_holding(): return "a thread is held inside converted code"
+		case mod_depth > 0 || mod_inner != nil: return "a mod's code runs"
+		case flat_own == nil: return "no code runs"
+		case flat_own.hosts > 0: return "a call of the game's waits"
+		}
+		return ""
 	}
 
 	// Let go of x's shadow stack.
@@ -535,7 +574,9 @@ when core.FLAT {
 		when core.COMPAT_COUNT {core.compat_entry(addr, learn_cpu)}
 		x.pc, x.start = addr, addr
 		flat_learn_begin(f, addr)
+		event_pc = addr
 		events_due()
+		event_pc = 0
 	}
 
 	// A game's own task switch (task_switch): the host callee of the call
@@ -617,6 +658,13 @@ when core.FLAT {
 			x.pc, x.start = f.ret, f.start
 			switch f.kind {
 			case .Base:
+				if f.ret == FLAT_OPEN {
+					// Its caller's code goes on, as on the console.
+					x.depth += 1
+					frame_ret = FLAT_OPEN
+					x.pc, x.start = state.r[31], state.r[31]
+					return
+				}
 				x.ended = true
 				return
 			case .Call:
@@ -745,6 +793,7 @@ when core.FLAT {
 		}
 		if (check || target <= pc) && state.cycles >= next_event {
 			x.goto_owed, x.goto_next = true, pc + 8
+			event_pc = target
 			run_events()
 			return false
 		}

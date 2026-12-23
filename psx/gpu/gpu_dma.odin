@@ -1,6 +1,7 @@
 // GPU and OTC DMA: ordering-table clears and the GPU's packet walk.
 package psx_gpu
 
+import "core:mem"
 import "ps:core"
 import cpu "../cpu"
 import io "../io"
@@ -117,4 +118,13 @@ dma_gpu :: proc(c: ^io.Dma_Channel) {
 			}
 		}
 	}
+}
+
+// The GPU's part of a PS1 state (psx/state.odin).
+state_stream :: proc(s: ^core.State_Stream) {
+	core.stream_plain(s, &display)
+	core.stream_struct(s, &gp, mem.ptr_to_bytes(&gp.cmd))
+	core.stream_dyn(s, &gp.cmd)
+	core.stream_plain(s, &ot_ranges)
+	render.state_stream(s)
 }

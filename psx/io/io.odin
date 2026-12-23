@@ -3,6 +3,7 @@
 package psx_io
 
 import "core:fmt"
+import "core:mem"
 import "core:strconv"
 
 import "ps:core"
@@ -200,6 +201,8 @@ event_handlers: [Event]proc()
 
 // Called by recompiled code when cpu.state.cycles reaches next_event.
 run_events :: proc() {
+	pc := cpu.event_pc
+	cpu.event_pc = 0
 	if events_frozen {
 		// Inside a frozen-time pass; checkpoint_restore reschedules.
 		cpu.next_event = EVENT_OFF
@@ -232,8 +235,16 @@ run_events :: proc() {
 	for t in events {
 		cpu.next_event = min(cpu.next_event, t)
 	}
+	when core.FLAT {
+		// Before the interrupts due: they are the state's, delivered after.
+		if core.snap_op != .None && state_hook != nil {state_hook(pc)}
+	}
 	irq_check()
 }
+
+// Set by package psx: a state is asked for (core.state_host_frame), at an
+// events check of code that goes on at pc (0: not known).
+state_hook: proc(pc: u32)
 
 events_init :: proc() {
 	for &t in events {
@@ -639,3 +650,16 @@ dma_words :: proc(c: ^Dma_Channel) -> u32 {
 	return (c.bcr & 0xffff) * (c.bcr >> 16)
 }
 
+// The part of a PS1 state (psx/state.odin) kept here. The host paces on
+// video.elapsed, so a load leaves its count.
+state_stream :: proc(s: ^core.State_Stream) {
+	core.stream_struct(s, &video, mem.ptr_to_bytes(&video.elapsed))
+	core.stream_plain(s, &events)
+	core.stream_plain(s, &irq_regs)
+	core.stream_plain(s, &timers)
+	core.stream_plain(s, &dma)
+	core.stream_plain(s, &clock_mul)
+	if !s.load {return}
+	cpu.next_event = EVENT_OFF
+	for t in events {cpu.next_event = min(cpu.next_event, t)}
+}

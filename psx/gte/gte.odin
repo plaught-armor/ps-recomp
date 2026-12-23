@@ -6,6 +6,7 @@
 // input that does not overflow an intermediate term.
 package psx_gte
 
+import "ps:core"
 import "base:intrinsics"
 import "core:fmt"
 import "core:math"
@@ -990,4 +991,9 @@ gte_cmd :: proc(cmd: u32) #no_bounds_check {
 		}
 	}
 	flag_sum()
+}
+
+// The GTE's part of a PS1 state (psx/state.odin).
+state_stream :: proc(s: ^core.State_Stream) {
+	core.stream_plain(s, &state)
 }

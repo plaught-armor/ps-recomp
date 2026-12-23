@@ -10,6 +10,8 @@
 // but does not slow its calls for good.
 package psx_cpu
 
+import "ps:core"
+
 // Pages holding a function of the fixed table, still undemoted.
 code_pages: [RAM_PAGES]bool
 
@@ -174,4 +176,16 @@ demoted_hook :: proc(addr: u32, fn: Func_Proc) -> (original: Func_Proc, ok: bool
 // overlay or demoted one whose code is in RAM.
 has_func :: proc(addr: u32) -> bool {
 	return is_ram_addr(addr) && dispatch.fixed[fn_index(addr)] != nil || resolve_overlay(addr) != nil
+}
+
+// The CPU's and RAM's part of a PS1 state (psx/state.odin). A load touches
+// every page first, as a write does, so code compiled for other words is
+// left out, and comes back where RAM holds its words (code_promote).
+state_stream :: proc(s: ^core.State_Stream) {
+	if s.load {ram_touch(0, RAM_SIZE)}
+	core.stream_bytes(s, ram[:])
+	core.stream_plain(s, &scratch)
+	core.stream_plain(s, &state)
+	core.stream_plain(s, &cop0)
+	core.stream_plain(s, &presents)
 }

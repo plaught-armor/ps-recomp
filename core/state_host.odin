@@ -37,6 +37,22 @@ when ODIN_OS == .WASI {
 	}
 }
 
+// A console that registers no snapshot regions (the PS1) makes and loads its
+// states itself: the bytes appended to d, and those of d put in place, or
+// why not, with nothing changed.
+state_host_build: proc(d: ^[dynamic]u8)
+state_host_apply: proc(d: []u8) -> string
+
+// Such a console's snap_yield: the operation asked for, done now.
+state_host_serve :: proc() {
+	context.allocator = long_allocator()
+	#partial switch snap_op {
+	case .Host_Save: state_host_save()
+	case .Host_Load: state_host_load()
+	}
+	snap_op = .None
+}
+
 // At each vblank, before the snapshot operation it may ask for: whether one
 // is now due. frame is the count a state's header and log name.
 state_host_frame :: proc(frame: u64) -> bool {
@@ -65,7 +81,14 @@ state_host_refuse :: proc(why: string) {
 state_host_save :: proc() {
 	when ODIN_OS == .WASI {
 		t := time.tick_now()
-		d := state_build()
+		d: []u8
+		if state_host_build != nil {
+			clear(&state_buf)
+			state_host_build(&state_buf)
+			d = state_buf[:]
+		} else {
+			d = state_build()
+		}
 		host_put(raw_data(d), i32(len(d)), i32(state_frame))
 		if !state_host_said {
 			state_host_said = true
@@ -87,11 +110,16 @@ state_host_load :: proc() {
 		// state_buf holds it, so the saves after it take no more memory. It
 		// is reserved at the size a save here needs.
 		if n > 0 {
-			if cap(state_buf) == 0 {state_build()}
-			if resize(&state_buf, n) == nil && host_get(raw_data(state_buf), i32(n)) == i32(n) {
-				ok = state_load_bytes("the state kept", state_buf[:])
-			} else {
+			if cap(state_buf) == 0 && state_host_build == nil {state_build()}
+			if resize(&state_buf, n) != nil || host_get(raw_data(state_buf), i32(n)) != i32(n) {
 				fmt.eprintln("state: the state kept cannot be read")
+			} else if state_host_apply == nil {
+				ok = state_load_bytes("the state kept", state_buf[:])
+			} else if why := state_host_apply(state_buf[:]); why != "" {
+				fmt.eprintfln("state: the state kept is not loaded: %s", why)
+			} else {
+				ok = true
+				fmt.eprintfln("state: loaded the state kept, %d KiB", n >> 10)
 			}
 		}
 		host_loaded(1 if ok else 0)

@@ -66,3 +66,10 @@ load_learned_blob :: proc(blob: []u8, name: string) -> bool {
 
 @(private)
 run_events :: proc() {cpu.run_events()}
+
+// The events check of a wasm32 blob, which goes on at pc after it.
+@(private)
+run_events_at :: proc(pc: u32) {
+	cpu.event_pc = pc
+	cpu.run_events()
+}
