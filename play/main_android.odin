@@ -64,6 +64,7 @@ SDL_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {
 	// Netplay is off (ps2/host/net.odin): its rollback is untested here, and
 	// tracks 4K pages, so a 16K-page kernel refuses it (core rb_start).
 	fmt.eprintfln("android: netplay is off (untested on Android); rollback needs 4K pages, this kernel has %d", core.android_page_size())
+	bundled_discs()
 	args := make([]string, max(int(argc), 1))
 	args[0] = "libmain.so"
 	for i in 1 ..< int(argc) {

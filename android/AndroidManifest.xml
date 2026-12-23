@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The ps-recomp Android app (android/build.sh). extractNativeLibs puts the
      libraries in nativeLibraryDir as files, which the child executable
-     libplay.so must be to be exec'd (core/self.odin). -->
+     libplay.so must be to be exec'd (core/self.odin). build.sh adds the
+     version. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.psrecomp.play"
-    android:versionCode="1"
-    android:versionName="0.1">
+    package="org.psrecomp.play">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
 
