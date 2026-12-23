@@ -25,6 +25,8 @@ ONE_SPV := #load("shaders/gsc/one.spv") // serial and ordered
 @(private = "file")
 SETUP_SPV := #load("shaders/gsc/setup.spv")
 @(private = "file")
+BINS_SPV := #load("shaders/gsc/bins.spv")
+@(private = "file")
 MEM_SPV := #load("shaders/gsc/mem.spv")
 @(private = "file")
 PROBE_SPV := #load("shaders/gsc/probe.spv")
@@ -86,6 +88,7 @@ gv: struct {
 	opts:       Gsc_Opts,
 	vram, snap: Buf,
 	made:       Buf, // what the setup makes of a submission's triangles
+	cells:      Buf, // the cells' lists
 	screen:     Buf,
 	back:       Buf, // readbacks
 	layout:     vk.DescriptorSetLayout,
@@ -93,7 +96,7 @@ gv: struct {
 	pool:       vk.DescriptorPool,
 	cache:      vk.PipelineCache,
 	raster:     [2]vk.ShaderModule, // by .WIDE
-	setup:      vk.Pipeline,
+	setup, bins: vk.Pipeline,
 	fixed:      [Gsc_Pipe]vk.Pipeline,
 	generic:    [2][2]vk.Pipeline, // raster, by .WIDE and .SNAP
 	slots:      [SLOTS]Slot,
@@ -233,10 +236,10 @@ fingerprint :: proc() -> u64 {
 	k := struct #packed {
 		vendor, device, driver, api, version: u32,
 		uuid:                                 [16]u8,
-		code:                                 [6]u64,
+		code:                                 [7]u64,
 	}{p.vendorID, p.deviceID, p.driverVersion, p.apiVersion, GSC_CHECK_VERSION, p.pipelineCacheUUID,
 		{}}
-	for c, i in ([6][]u8{RASTER8_SPV, RASTER16_SPV, ONE_SPV, SETUP_SPV, MEM_SPV, PROBE_SPV}) {k.code[i] = xxhash.XXH3_64_default(c)}
+	for c, i in ([7][]u8{RASTER8_SPV, RASTER16_SPV, ONE_SPV, SETUP_SPV, BINS_SPV, MEM_SPV, PROBE_SPV}) {k.code[i] = xxhash.XXH3_64_default(c)}
 	return xxhash.XXH3_64_default(mem.ptr_to_bytes(&k))
 }
 
@@ -279,14 +282,14 @@ gsc_close :: proc(g: ^Gsc) {
 	delete(gv.runs_back)
 	for p in gv.fixed {if p != 0 {vk.DestroyPipeline(d, p, nil)}}
 	for w in gv.generic {for p in w {if p != 0 {vk.DestroyPipeline(d, p, nil)}}}
-	if gv.setup != 0 {vk.DestroyPipeline(d, gv.setup, nil)}
+	for p in ([2]vk.Pipeline{gv.setup, gv.bins}) {if p != 0 {vk.DestroyPipeline(d, p, nil)}}
 	for &s in gv.slots {
 		if s.fence != 0 {vk.DestroyFence(d, s.fence, nil)}
 		buffer_drop(&s.arena)
 		buffer_drop(&s.unis)
 		buffer_drop(&s.heads)
 	}
-	for b in ([]^Buf{&gv.vram, &gv.snap, &gv.made, &gv.screen, &gv.back}) {buffer_drop(b)}
+	for b in ([]^Buf{&gv.vram, &gv.snap, &gv.made, &gv.cells, &gv.screen, &gv.back}) {buffer_drop(b)}
 	for m in gv.raster {if m != 0 {vk.DestroyShaderModule(d, m, nil)}}
 	if gv.times != 0 {vk.DestroyQueryPool(d, gv.times, nil)}
 	if gv.cache != 0 {vk.DestroyPipelineCache(d, gv.cache, nil)}
@@ -305,14 +308,13 @@ make_all :: proc(cache: []u8) -> bool {
 	gv.vram = buffer(VRAM_WORDS * 4, {.STORAGE_BUFFER, .TRANSFER_SRC, .TRANSFER_DST}, {.DEVICE_LOCAL}) or_return
 	gv.snap = buffer(VRAM_WORDS * 4, {.STORAGE_BUFFER, .TRANSFER_DST}, {.DEVICE_LOCAL}) or_return
 	gv.made = buffer(GSC_TRIS * TRI_WORDS * 4, {.STORAGE_BUFFER}, {.DEVICE_LOCAL}) or_return
+	gv.cells = buffer(GSC_CELL_WORDS * 4, {.STORAGE_BUFFER}, {.DEVICE_LOCAL}) or_return
 	gv.screen = buffer(DISP_W * DISP_H * 4 * GSC_PICS, {.STORAGE_BUFFER}, HOST + {.HOST_CACHED}) or_return
 	gv.back = buffer(VRAM_WORDS * 4, {.TRANSFER_DST}, HOST + {.HOST_CACHED}) or_return
 
-	// gs-gpu-core.wgsl's bindings and gs-gpu-setup.wgsl's, in one layout: the
-	// arena and the triangles' words are bound twice.
 	props: vk.PhysicalDeviceProperties
 	vk.GetPhysicalDeviceProperties(core.vkc.phys, &props)
-	binds: [9]vk.DescriptorSetLayoutBinding
+	binds: [8]vk.DescriptorSetLayoutBinding
 	if props.limits.maxPerStageDescriptorStorageBuffers < len(binds) - 1 {
 		fmt.eprintln("gsc: this device binds only", props.limits.maxPerStageDescriptorStorageBuffers, "storage buffers")
 		return false
@@ -332,7 +334,7 @@ make_all :: proc(cache: []u8) -> bool {
 		pSetLayouts    = &gv.layout,
 	}
 	core.vk_ok(vk.CreatePipelineLayout(d, &pinfo, nil, &gv.pipe_layout), "vkCreatePipelineLayout") or_return
-	sizes := [2]vk.DescriptorPoolSize{{.STORAGE_BUFFER, 8 * SLOTS}, {.UNIFORM_BUFFER_DYNAMIC, SLOTS}}
+	sizes := [2]vk.DescriptorPoolSize{{.STORAGE_BUFFER, 7 * SLOTS}, {.UNIFORM_BUFFER_DYNAMIC, SLOTS}}
 	dinfo := vk.DescriptorPoolCreateInfo {
 		sType         = .DESCRIPTOR_POOL_CREATE_INFO,
 		maxSets       = SLOTS,
@@ -369,18 +371,17 @@ make_all :: proc(cache: []u8) -> bool {
 			pSetLayouts        = &gv.layout,
 		}
 		core.vk_ok(vk.AllocateDescriptorSets(d, &sinfo, &s.set), "vkAllocateDescriptorSets") or_return
-		bufs := [9]vk.DescriptorBufferInfo {
+		bufs := [8]vk.DescriptorBufferInfo {
 			{gv.vram.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE)},
 			{s.arena.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE)},
 			{s.unis.buf, 0, 96},
 			{gv.screen.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE)},
 			{gv.snap.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE)},
-			{s.arena.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE)},
 			{gv.made.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE)},
 			{s.heads.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE)},
-			{gv.made.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE)},
+			{gv.cells.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE)},
 		}
-		writes: [9]vk.WriteDescriptorSet
+		writes: [8]vk.WriteDescriptorSet
 		for &w, i in writes {
 			w = {
 				sType           = .WRITE_DESCRIPTOR_SET,
@@ -436,7 +437,10 @@ generics :: proc(g: ^Gsc) -> bool {
 	}
 	m := module(ONE_SPV) or_return
 	defer vk.DestroyShaderModule(core.vkc.device, m, nil)
+	b := module(BINS_SPV) or_return
+	defer vk.DestroyShaderModule(core.vkc.device, b, nil)
 	k := generic_key(g, false)
+	gv.bins = pipeline(b, "bins", &k) or_return
 	gv.fixed[.Serial] = pipeline(m, "serial", &k) or_return
 	k = generic_key(g, true)
 	k.flags |= 1 << u32(Gsc_Flag.ORDERED)
@@ -611,9 +615,19 @@ submit :: proc(g: ^Gsc) {
 		vk.CmdBindDescriptorSets(s.cmd, .COMPUTE, gv.pipe_layout, 0, 1, &s.set, 1, &off)
 		vk.CmdDispatch(s.cmd, (tris + 63) / 64, 1, 1)
 	}
+	if len(g.bins) > 0 { // nor do these, but the triangles
+		if tris > 0 {barrier(s.cmd, {.COMPUTE_SHADER}, {.COMPUTE_SHADER}, {.SHADER_WRITE}, {.SHADER_READ})}
+		vk.CmdBindPipeline(s.cmd, .COMPUTE, gv.bins)
+		for b in g.bins {
+			off := b[0] * GSC_UNIFORM_WORDS * 4
+			vk.CmdBindDescriptorSets(s.cmd, .COMPUTE, gv.pipe_layout, 0, 1, &s.set, 1, &off)
+			vk.CmdDispatch(s.cmd, b[1], 1, 1)
+		}
+	}
+	ahead := tris > 0 || len(g.bins) > 0
 	for &c, i in g.cmds {
 		if c.pipe == .Pages {
-			if i > 0 || tris > 0 {barrier(s.cmd, {.COMPUTE_SHADER, .TRANSFER}, {.TRANSFER}, {.SHADER_WRITE, .TRANSFER_WRITE}, {.TRANSFER_READ, .TRANSFER_WRITE})}
+			if i > 0 || ahead {barrier(s.cmd, {.COMPUTE_SHADER, .TRANSFER}, {.TRANSFER}, {.SHADER_WRITE, .TRANSFER_WRITE}, {.TRANSFER_READ, .TRANSFER_WRITE})}
 			for r in g.runs[c.x:][:c.y] {
 				at := vk.BufferCopy{vk.DeviceSize(r[0]) * 8192, vk.DeviceSize(r[0]) * 8192, vk.DeviceSize(r[1]) * 8192}
 				vk.CmdCopyBuffer(s.cmd, gv.vram.buf, gv.snap.buf, 1, &at)
@@ -621,7 +635,7 @@ submit :: proc(g: ^Gsc) {
 			copied = true
 			continue
 		}
-		if i > 0 || tris > 0 {
+		if i > 0 || ahead {
 			barrier(s.cmd, copied ? {.COMPUTE_SHADER, .TRANSFER} : {.COMPUTE_SHADER}, {.COMPUTE_SHADER}, copied ? {.SHADER_WRITE, .TRANSFER_WRITE} : {.SHADER_WRITE}, {.SHADER_READ, .SHADER_WRITE})
 			copied = false
 		}

@@ -6,10 +6,11 @@
 // - Primitives gather in a batch, across state changes, while none reads or
 //   writes a word another of the batch writes other than at its own pixel
 //   (fits, word_fits). A batch is one dispatch.
-// - The CPU bins a batch to 8x8 tiles, each a workgroup that loads its
-//   pixels, runs its primitives in order and stores the pixels once.
-// - Of a triangle the CPU looks at its box and tiles alone; its edges, area
-//   and depth are made on the GPU ahead of the frame.
+// - The CPU sorts a batch into bins of 32x32 pixels, the GPU those into cells
+//   of 4x4. An 8x8 tile is a workgroup that loads its pixels, runs its
+//   cells' primitives in order and stores the pixels once.
+// - Of a triangle the CPU looks at its box alone; its edges, area and depth
+//   are made on the GPU ahead of the frame.
 // - Uploads that miss the open batch's pages run ahead of it.
 // - What samples or overlaps its own words is cut into steps of pixels that
 //   do not wait for each other (feedback, ordered).
@@ -77,6 +78,15 @@ TRI_BASE :: 1 << 19
 GSC_TRIS :: 1 << 16 // a submission
 GSC_HEAD_WORDS :: 8
 TRI_WORDS :: 48
+// A bin's size, log2, its record, and its cells (4x4 pixels, CELL of
+// shaders/gsc): what their lists may take in a submission.
+@(private = "file")
+BIN :: 5
+@(private = "file")
+BIN_WORDS :: 8
+@(private = "file")
+CELLS :: 64
+GSC_CELL_WORDS :: 1 << 22
 @(private = "file")
 SPRITE_WORDS :: 20
 @(private = "file")
@@ -224,6 +234,8 @@ Gsc :: struct {
 	tri_sent:    u32, // of them, set up by an earlier send
 	cmds:        [dynamic]Gsc_Cmd,
 	runs:        [dynamic][2]u32, // page, pages
+	bins:        [dynamic][2]u32, // batches' bins to sort ahead of cmds: uniforms' index, bins
+	cells_at:    u32, // words of the cells' lists given out
 	soft:        bool, // the device's f32 is not to be trusted
 	states:      [GSS_STATES]State,
 	cluts:       [GSS_CLUTS]Clut,
@@ -239,10 +251,9 @@ Gsc :: struct {
 	n_targets:   int,
 	t:           u32, // the target the last primitive fits in
 	n_prims:     int,
-	sx, sy:      u32, // a tile's size, log2: 8x8, or 16x8 with a 16-bit buffer
-	pairs:       [dynamic][2]u32, // tile (target, y, x), list entry
-	tile_count:  []u32,
-	tiles_used:  []u32,
+	pairs:       [dynamic][2]u32, // bin (target, y, x), list entry
+	bin_count:   []u32,
+	bins_used:   []u32,
 	a, b, da, db: u32,
 	fclass, zclass: i32,
 	need_f, need_z, big, tri, snap, wordy: bool,
@@ -535,10 +546,11 @@ gsc_make :: proc() -> ^Gsc {
 	g.words = make([]u32, GSC_ARENA)
 	g.uniforms = make([]u32, (GSC_UNIFORMS + 1) * GSC_UNIFORM_WORDS)
 	g.heads = make([]u32, GSC_TRIS * GSC_HEAD_WORDS)
-	g.tile_count = make([]u32, TARGETS << 16)
-	g.tiles_used = make([]u32, TARGETS << 16)
+	g.bin_count = make([]u32, TARGETS << 16)
+	g.bins_used = make([]u32, TARGETS << 16)
 	g.stamps = make([]u32, VRAM_WORDS)
 	g.cmds.allocator, g.runs.allocator, g.pairs.allocator = context.allocator, context.allocator, context.allocator
+	g.bins.allocator = context.allocator
 	g.uploads.allocator, g.groups.allocator, g.serials.allocator = context.allocator, context.allocator, context.allocator
 	g.kept.allocator = context.allocator
 	g.tex_sets.allocator = context.allocator
@@ -551,8 +563,9 @@ gsc_free :: proc(g: ^Gsc) {
 	delete(g.words)
 	delete(g.uniforms)
 	delete(g.heads)
-	delete(g.tile_count)
-	delete(g.tiles_used)
+	delete(g.bin_count)
+	delete(g.bins_used)
+	delete(g.bins)
 	delete(g.stamps)
 	delete(g.cmds)
 	delete(g.runs)
@@ -584,7 +597,7 @@ gsc_dispatch :: proc(g: ^Gsc, pipe: Gsc_Pipe, x, y, first, count: u32, a: u32 = 
 gsc_submit :: proc(g: ^Gsc) {
 	flush(g)
 	send(g)
-	g.at, g.n_tri, g.tri_sent = 0, 0, 0
+	g.at, g.n_tri, g.tri_sent, g.cells_at = 0, 0, 0, 0
 	g.epoch += 1
 	if g.epoch == 0 { // 0 marks a state in no arena
 		g.epoch = 1
@@ -609,6 +622,7 @@ send :: proc(g: ^Gsc) {
 	}
 	clear(&g.cmds)
 	clear(&g.runs)
+	clear(&g.bins)
 	g.n_uniform = 0
 }
 
@@ -616,7 +630,10 @@ send :: proc(g: ^Gsc) {
 @(private = "file")
 room :: #force_inline proc(g: ^Gsc, words: u32) {
 	align(g)
-	if g.at + u32(len(g.pairs)) * 5 + u32(len(g.uploads)) + words + SLACK > GSC_ARENA || g.n_uniform > GSC_UNIFORMS - 256 || g.n_tri > GSC_TRIS - 64 {gsc_submit(g)}
+	// A pair can become a list entry, a bin and a word in each of its cells,
+	// and one primitive 4096 of them.
+	n := u32(len(g.pairs))
+	if g.at + n * (BIN_WORDS + 1) + u32(len(g.uploads)) + words + SLACK > GSC_ARENA || g.cells_at + 2 * (n + 4096) * CELLS > GSC_CELL_WORDS || g.n_uniform > GSC_UNIFORMS - 256 || g.n_tri > GSC_TRIS - 64 {gsc_submit(g)}
 }
 
 // Records are read four words at a time.
@@ -664,12 +681,12 @@ flush_before :: proc(g: ^Gsc) #no_bounds_check {
 }
 
 // Ends the open batch: what goes ahead of it, then its primitives, each
-// tile's in their order.
+// bin's in their order.
 @(private = "file")
 flush :: proc(g: ^Gsc) #no_bounds_check {
 	flush_before(g)
 	if g.n_prims == 0 {return}
-	w, count, used, pairs := raw_data(g.words), raw_data(g.tile_count), raw_data(g.tiles_used), g.pairs[:]
+	w, count, used, pairs := raw_data(g.words), raw_data(g.bin_count), raw_data(g.bins_used), g.pairs[:]
 	n := u32(0)
 	for p in pairs {
 		if count[p[0]] == 0 {
@@ -679,15 +696,17 @@ flush :: proc(g: ^Gsc) #no_bounds_check {
 		count[p[0]] += 1
 	}
 	first := g.at
-	list := first + n * 4
+	list := first + n * BIN_WORDS
 	for t, i in used[:n] {
-		r := w[first + u32(i) * 4:]
+		r := w[first + u32(i) * BIN_WORDS:]
 		tg := &g.targets[t >> 16]
 		c := count[t]
 		r[0] = t & 255 | (t >> 8 & 255) << 16
 		r[1] = list
 		r[2] = c
 		r[3] = tg.fbp >> 5 | u32(max(tg.zbp, 0)) >> 5 << 9 | tg.fbw << 18
+		r[4] = g.cells_at
+		g.cells_at += CELLS * (c + 1)
 		count[t] = list // where its next primitive goes
 		list += c
 	}
@@ -699,10 +718,6 @@ flush :: proc(g: ^Gsc) #no_bounds_check {
 	for t in used[:n] {count[t] = 0}
 	g.at = list
 	align(g)
-	if n == 0 { // triangles between the pixels
-		batch_reset(g)
-		return
-	}
 	if g.wordy {
 		g.snap = true
 		snap_pages(g, &g.read_bits)
@@ -711,14 +726,20 @@ flush :: proc(g: ^Gsc) #no_bounds_check {
 	zc := g.zclass < 0 ? Z_NONE : u32(g.zclass)
 	zs := gsc_fields[.ZPSM][1]
 	a := g.a &~ (7 << zs) | zc << zs
+	// 8x8 tiles hold no whole block of a 16-bit buffer; 16x8 do.
+	wide := g.fclass & 2 != 0 || zc & 6 == 2
 	fl :: proc(f: Gsc_Flag, on: bool) -> u32 {return u32(on) << u32(f)}
 	da := g.da &~ 0x3f
 	key := Gsc_Key {
 		a &~ da, g.b &~ g.db, da, g.db,
-		fl(.SOFT, g.soft) | fl(.BIGTRI, g.big) | fl(.HAS_TRI, g.tri) | fl(.SNAP, g.snap) | fl(.NEEDF, g.need_f) | fl(.NEEDZ, g.need_z) | fl(.WIDE, g.sx == 4),
+		fl(.SOFT, g.soft) | fl(.BIGTRI, g.big) | fl(.HAS_TRI, g.tri) | fl(.SNAP, g.snap) | fl(.NEEDF, g.need_f) | fl(.NEEDZ, g.need_z) | fl(.WIDE, wide),
 	}
-	for i := u32(0); i < n; i += 65535 {
-		gsc_dispatch(g, .Raster, min(n - i, 65535), 1, first + 4 * i, n, a, u32(g.need_f) | u32(g.need_z) << 1, key = key)
+	tiles := u32(wide ? 8 : 16) // a bin's
+	most := 65535 / tiles
+	for i := u32(0); i < n; i += most {
+		k := min(n - i, most)
+		gsc_dispatch(g, .Raster, k * tiles, 1, first + BIN_WORDS * i, k, a, u32(g.need_f) | u32(g.need_z) << 1, key = key)
+		append(&g.bins, [2]u32{g.n_uniform - 1, k})
 	}
 	g.stats.batches += 1
 	g.stats.prims += u64(g.n_prims)
@@ -1252,21 +1273,21 @@ add :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) -> boo
 	// The case of most primitives.
 	pg := Box{box.x0 >> 6, box.y0 >> 5, box.x1 >> 6, box.y1 >> 5}
 	if g.last == st && g.last_batch == g.batch && pg.x0 >= g.last_box.x0 && pg.y0 >= g.last_box.y0 && pg.x1 <= g.last_box.x1 && pg.y1 <= g.last_box.y1 {
-		enter(g, st, p, v, box, kind)
+		enter(g, st, p, box, kind)
 		return true
 	}
 	px := (box.x1 - box.x0 + 1) * (box.y1 - box.y0 + 1)
 	words := kind == .Sprite && st.fine && !st.odd && st.levels == 0 && st.s[24] < 64 && layouts[st.s[24]].ok && px <= WORD_PIXELS
 	if g.wordy {
 		if words && word_fits(g, st, p, box) {
-			enter(g, st, p, v, box, kind)
+			enter(g, st, p, box, kind)
 			return true
 		}
 		flush(g)
 	}
 	if !st.odd && fits(g, st, p, v, box, kind) {
 		if len(g.serials) > 0 {flush(g)} // no batch is open: the uploads before them, then they
-		enter(g, st, p, v, box, kind)
+		enter(g, st, p, box, kind)
 		return true
 	}
 	if words && g.conflict == .Texture {
@@ -1274,20 +1295,20 @@ add :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) -> boo
 		batch_reset(g)
 		if word_fits(g, st, p, box) {
 			if len(g.serials) > 0 {flush_before(g)}
-			enter(g, st, p, v, box, kind)
+			enter(g, st, p, box, kind)
 			return true
 		}
 		batch_reset(g)
 		if fits(g, st, p, v, box, kind) { // it met another's pages, not its own
 			if len(g.serials) > 0 {flush_before(g)}
-			enter(g, st, p, v, box, kind)
+			enter(g, st, p, box, kind)
 			return true
 		}
 	}
 	if g.n_prims > 0 {
 		flush(g)
 		if !st.odd && fits(g, st, p, v, box, kind) {
-			enter(g, st, p, v, box, kind)
+			enter(g, st, p, box, kind)
 			return true
 		}
 	}
@@ -1315,7 +1336,7 @@ add :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) -> boo
 		g.t = 0
 		g.targets[0] = {st.s[1], st.s[2], st.uses_z ? i32(st.s[6]) : -1}
 		g.n_targets = 1
-		enter(g, st, p, v, box, kind)
+		enter(g, st, p, box, kind)
 		g.big = kind == .Tri
 		g.snap = how == .Snap
 		flush(g)
@@ -1457,10 +1478,7 @@ fits :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) -> bo
 joins :: proc(g: ^Gsc, st: ^State) -> int #no_bounds_check {
 	g.conflict = .None
 	if g.fclass >= 0 && g.fclass != i32(st.a & 7) {return -1}
-	if st.uses_z {
-		// A batch of 8x8 tiles takes no 16-bit depth.
-		if g.zclass >= 0 ? g.zclass != z_class(st) : z_class(st) >= 2 && g.n_prims > 0 && g.sx == 3 {return -1}
-	}
+	if st.uses_z && g.zclass >= 0 && g.zclass != z_class(st) {return -1}
 	for t, i in g.targets[:g.n_targets] {
 		if t.fbp == st.s[1] && t.fbw == st.s[2] && (!st.uses_z || t.zbp < 0 || t.zbp == i32(st.s[6])) {return i}
 	}
@@ -1620,14 +1638,10 @@ sprite_texels :: proc(g: ^Gsc, st: ^State, p: u32, box: Box) -> int #no_bounds_c
 	return int(x.near) + 2 * int(x.bil)
 }
 
-// Adds a primitive that fits to the batch, on each tile it can reach.
+// Adds a primitive that fits to the batch, on each bin its box reaches.
 @(private = "file")
-enter :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) #no_bounds_check {
-	if g.n_prims == 0 {
-		g.a, g.b = st.a, st.b
-		// 8x8 tiles hold no whole block of a 16-bit buffer; 16x8 do.
-		g.sx, g.sy = frame_tall(st) || (st.uses_z && z_class(st) >= 2) ? 4 : 3, 3
-	}
+enter :: proc(g: ^Gsc, st: ^State, p: u32, box: Box, kind: Kind) #no_bounds_check {
+	if g.n_prims == 0 {g.a, g.b = st.a, st.b}
 	g.n_prims += 1
 	g.da |= g.a ~ st.a
 	g.db |= g.b ~ st.b
@@ -1636,49 +1650,17 @@ enter :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) #no_
 	g.need_f ||= st.need_f
 	g.need_z ||= st.uses_z
 	g.tri ||= kind == .Tri
-	sx, sy := g.sx, g.sy
-	tx0, tx1, ty0, ty1 := box.x0 >> sx, box.x1 >> sx, box.y0 >> sy, box.y1 >> sy
-	most := int((tx1 - tx0 + 1) * (ty1 - ty0 + 1))
-	base := g.t << 16
+	tx0, tx1, ty0, ty1 := box.x0 >> BIN, box.x1 >> BIN, box.y0 >> BIN, box.y1 >> BIN
 	n := len(g.pairs)
+	most := int((tx1 - tx0 + 1) * (ty1 - ty0 + 1))
 	if n + most > cap(g.pairs) {reserve(&g.pairs, max(n + most, 2 * cap(g.pairs), 1 << 15))}
 	out := raw_data(g.pairs)
-	// An entry is the primitive's place and, for the pixels to look at first,
-	// its box in the tile in eighths of it.
 	entry := kind == .Tri ? p : p >> 2
-	ux, uy := sx - 3, sy - 3
-	left, right := (u32(box.x0) >> ux & 7) << 20, (u32(box.x1) >> ux & 7) << 26
-	top, bottom := (u32(box.y0) >> uy & 7) << 23, (u32(box.y1) >> uy & 7) << 29
-	if most == 1 { // most of a game's
-		out[n] = {base | u32(ty0 << 8 | tx0), entry | left | top | right | bottom}
-		(^mem.Raw_Dynamic_Array)(&g.pairs).len = n + 1
-		return
-	}
-	// A large triangle: only the tiles no edge leaves outside, each edge
-	// tried at the tile's corner furthest inside it.
-	e, dx, dy: [3]i64
-	if kind == .Tri && most > 3 {
-		b, d := round(v, head(g, p)[0])
-		c := [4][^]u32{b, d, v, b}
-		for i in 0 ..< 3 {
-			px, py := i32(c[i][0]), i32(c[i][1])
-			ex, ey := i32(c[i + 1][0]) - px, i32(c[i + 1][1]) - py
-			l := edge_from(px, py, ex, ey) - i64(max(ex, 0)) * (1 << sy - 1) + i64(min(ey, 0)) * (1 << sx - 1)
-			dx[i], dy[i] = -i64(ey) << sx, i64(ex) << sy
-			e[i] = dy[i] * i64(ty0) + dx[i] * i64(tx0) - l
-		}
-	}
 	for ty in ty0 ..= ty1 {
-		k := e
-		row := entry | (ty == ty0 ? top : 0) | (ty == ty1 ? bottom : 7 << 29)
 		for tx in tx0 ..= tx1 {
-			if k[0] | k[1] | k[2] >= 0 {
-				out[n] = {base | u32(ty << 8 | tx), row | (tx == tx0 ? left : 0) | (tx == tx1 ? right : 7 << 26)}
-				n += 1
-			}
-			k += dx
+			out[n] = {g.t << 16 | u32(ty << 8 | tx), entry}
+			n += 1
 		}
-		e += dy
 	}
 	(^mem.Raw_Dynamic_Array)(&g.pairs).len = n
 }

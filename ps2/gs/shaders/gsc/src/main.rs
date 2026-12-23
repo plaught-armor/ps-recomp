@@ -129,6 +129,11 @@ fn compile(name: &str, src: &str, zero: bool) -> Vec<u32> {
 	layouts(&spv::write_vec(&module, &info, &options, None).unwrap_or_else(|e| panic!("{name}: {e}")))
 }
 
+// The shaders' bindings by gsc_vulkan.odin's layout. WGSL wants one for each
+// way a buffer is declared: the arena as words and as fours (1 and 5), what
+// the setup makes (6 and 8) and the bins' lists (9 and 10) written and read.
+const BINDINGS: [u32; 11] = [0, 1, 2, 3, 4, 1, 5, 6, 5, 7, 7];
+
 // naga gives every array and struct a buffer's layout, which is only valid
 // on a type that is in a buffer (VUID-StandaloneSpirv-None-10684); drivers
 // that check refuse the module. Drops it from the others.
@@ -141,6 +146,7 @@ fn layouts(words: &[u32]) -> Vec<u32> {
 	const MEMBER_DECORATE: u32 = 72;
 	const LAYOUT: [u32; 4] = [4, 5, 6, 7]; // RowMajor, ColMajor, ArrayStride, MatrixStride
 	const OFFSET: u32 = 35;
+	const BINDING: u32 = 33;
 	const BUFFERS: [u32; 2] = [2, 12]; // Uniform, StorageBuffer
 	let mut ops = Vec::new();
 	let mut at = 5;
@@ -178,7 +184,9 @@ fn layouts(words: &[u32]) -> Vec<u32> {
 			MEMBER_DECORATE => LAYOUT.contains(&op[3]) || op[3] == OFFSET,
 			_ => false,
 		};
-		if !layout || inside.contains(&op[1]) {
+		if op[0] & 0xffff == DECORATE && op[2] == BINDING {
+			out.extend_from_slice(&[op[0], op[1], op[2], BINDINGS[op[3] as usize]]);
+		} else if !layout || inside.contains(&op[1]) {
 			out.extend_from_slice(op);
 		}
 	}
@@ -254,10 +262,11 @@ fn main() {
 	// so there is a module a tile size, as gs-gpu.js picks them.
 	let base = |one: bool| format!("const ONE = {one};\n{}{core}{}", prelude(&fields), wgsl("pixel"));
 	for (name, wide) in [("raster8", 8), ("raster16", 16)] {
-		let src = format!("const TW = {wide}u;\nconst TH = 8u;\nconst QUADS = true;\nconst LATE = true;\nconst PART = 0u;\n{}{}", base(false), wgsl("raster"));
+		let src = format!("const TW = {wide}u;\nconst TH = 8u;\nconst CELL = 4u;\nconst LATE = true;\nconst PART = 0u;\n{}{}", base(false), wgsl("raster"));
 		save(name, specialize(&compile(name, &src, false)));
 	}
-	save("one", specialize(&compile("one", &format!("{}{}{}", base(true), wgsl("serial"), wgsl("ordered")), false)));
+	save("bins", specialize(&compile("bins", &format!("const CELL = 4u;\n{}{}", base(false), wgsl("bin")), false)));
+	save("one", specialize(&compile("one", &format!("const CELL = 4u;\n{}{}{}", base(true), wgsl("serial"), wgsl("ordered")), false)));
 	let hard = "fn SOFT() -> bool {return false;}\n";
 	save("mem", compile("mem", &format!("{hard}{core}{}", wgsl("mem")), true));
 	save("setup", compile("setup", &format!("{hard}{core}{}", wgsl("setup")), true));
