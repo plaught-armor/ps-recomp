@@ -624,8 +624,8 @@ static void draw_hud(void) {
 		rect(0, 0, video.width, 448, rgba(10, 14, 30, 34), BLEND_MIX);
 		text_mid(118, 2.2f, cream, "WINDWARD LIGHT");
 		text_mid(172, 0.8f, orange, "CARRY THE TEN SHARDS TO THE DARK LIGHTHOUSE");
-		if (mode_time % 80 < 56) text_mid(300, 1.1f, cream, loaded.magic ? "START: CONTINUE" : "PRESS START");
-		if (loaded.magic) text_mid(330, 0.8f, cream, "TRIANGLE: NEW WALK");
+		if (mode_time % 80 < 56) text_mid(300, 1.1f, cream, loaded.magic && !loaded.lit ? "START: CONTINUE" : "PRESS START");
+		if (loaded.magic && !loaded.lit) text_mid(330, 0.8f, cream, "TRIANGLE: NEW WALK");
 		text_mid(396, 0.65f, rgba(230, 226, 220, 90), "LEFT STICK: RUN   X: JUMP   RIGHT STICK: LOOK");
 		if (save.best) sprintf(s, "BEST %s", clock_text(save.best)), text_mid(424, 0.65f, rgba(230, 226, 220, 90), s);
 	} else {
