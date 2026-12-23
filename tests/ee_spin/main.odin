@@ -11,6 +11,13 @@
 // loop that polls one of them is skipped, one that polls GIF_STAT, a timer or COP0 Count is
 // not.
 //
+// Then loops that poll GS_CSR for one of its bits, some counting their passes
+// in a register, are ended by everything that changes it: vblank (VSINT and
+// FIELD), a FINISH held for a later cycle, and an interrupt handler that
+// raises SIGNAL or clears a bit. Each must be skipped, and end at the same
+// cycle with the same count as without the skip; one that writes the register
+// in each pass is never skipped. HSINT is not emulated: nothing sets it.
+//
 // Last, two threads at one priority hand the EE back and forth with
 // RotateThreadReadyQueue: the main thread polls the flag between rotates,
 // the other only rotates. Each pass goes round both threads, and must be
@@ -26,6 +33,8 @@ import "core:os"
 import "ps:core"
 import "ps:ps2"
 import cpu "ps:ps2/cpu"
+import "ps:ps2/dma"
+import "ps:ps2/gs"
 import kernel "ps:ps2/kernel"
 import "ps:ps2/mem"
 import "ps:recomp/mips"
@@ -98,6 +107,41 @@ handler :: proc() {
 	if n_calls == len(ALARMS) {mem.wr32(FLAG, 1)}
 }
 
+// A loop that polls GS_CSR until bit is set, or with clear until it is not.
+Poll :: struct {
+	name:    string,
+	bit:     u32,
+	clear:   bool,
+	extra:   []u32, // more of each pass
+	event:   enum {Vblank, Finish, Signal, Clear},
+	skipped: bool,
+}
+
+poll_event: type_of(Poll{}.event)
+CSR :: u32(0x12001000)
+POLL_AT :: u32(700) // the handler's alarm, in lines, past the first vblanks
+FINISH_AT :: u64(1234567) // the held FINISH's cycle
+
+// The interrupt that ends a poll, and changes GS_CSR as a guest's handler does.
+poll_handler :: proc() {
+	n_calls += 1
+	#partial switch poll_event {
+	case .Signal: gs.gs_write(gs.GS_SIGNAL, 1 << 32 | 1)
+	case .Clear:  mem.wr32(CSR, 8)
+	}
+}
+
+// t4 = 0x12000000, then t1 = GS_CSR, t0 = t1 & bit, the extra words, and back.
+poll_program :: proc(p: Poll) -> []u32 {
+	words := make([dynamic]u32)
+	append(&words, lui(12, CSR >> 16), addiu(13, 0, 0))
+	append(&words, lw(9, 0x1000, 12), 0x0c << 26 | 9 << 21 | 8 << 16 | p.bit)
+	append(&words, ..p.extra)
+	back := beqz_back(u32(len(p.extra)) + 2)
+	append(&words, p.clear ? back | 1 << 26 : back, 0, JR_RA, 0) // bne for clear
+	return words[:]
+}
+
 // The loop at CODE + 0x100 * k: t2 = FLAG and t3 = 0x10000000, then the body,
 // then lw t0, (t2) and beqz back, and return.
 program :: proc(l: Loop) -> []u32 {
@@ -111,7 +155,7 @@ program :: proc(l: Loop) -> []u32 {
 main :: proc() {
 	ps2.init()
 	kernel.k.threads[1].co = &core.co_main_thread
-	cpu.text_range(CODE, HANDLER + 4)
+	cpu.text_range(CODE, HANDLER + 0x104)
 	cpu.register(HANDLER, handler)
 
 	loops := [?]Loop {
@@ -133,7 +177,20 @@ main :: proc() {
 	// The rotating threads' loops, after the others: the main thread's
 	// rotates, then polls the flag; the other's only rotates, at one site
 	// or at two in turn.
-	programs: [len(loops) + 3][]u32
+	count := addiu(13, 13, 1)
+	polls := [?]Poll {
+		{"CSR for VSINT", 8, false, {}, .Vblank, true},
+		{"CSR for VSINT, counted", 8, false, {count}, .Vblank, true},
+		{"CSR for FIELD", 0x2000, false, {}, .Vblank, true},
+		{"CSR for FINISH", 2, false, {}, .Finish, true},
+		{"CSR for FINISH, counted", 2, false, {count}, .Finish, true},
+		{"CSR for SIGNAL", 1, false, {}, .Signal, true},
+		{"CSR for SIGNAL, counted", 1, false, {count}, .Signal, true},
+		{"CSR until cleared", 8, true, {}, .Clear, true},
+		{"CSR written each pass", 2, false, {addiu(14, 0, 4), sw(14, 0x1000, 12)}, .Finish, false},
+	}
+	programs: [len(loops) + 3 + len(polls)][]u32
+	for p, k in polls {programs[len(loops) + 3 + k] = poll_program(p)}
 	for l, k in loops {programs[k] = program(l)}
 	programs[len(loops)] = {lui(10, FLAG >> 16), addiu(3, 0, 0x2b), addiu(4, 0, PRIO), SYSCALL, lw(8, 0, 10), beqz_back(4), 0, JR_RA, 0}
 	programs[len(loops) + 1] = {addiu(3, 0, 0x2b), addiu(4, 0, PRIO), SYSCALL, b_back(3), 0, JR_RA, 0}
@@ -219,6 +276,56 @@ main :: proc() {
 				fmt.eprintfln("FAIL %s: skipped %d cycles on, %d off; want skipped %v", name, on_skipped, off.skipped, l.skipped)
 			}
 			fmt.printfln("%-17s cycles %d, skipped %d (%.1f%%)", name, on.state.cycles, on_skipped, 100 * f64(on_skipped) / f64(on.state.cycles))
+		}
+	}
+
+	cpu.register(HANDLER + 0x100, poll_handler)
+	for p, k in polls {
+		at := len(loops) + 3 + k
+		for interp in ([2]bool{false, true}) {
+			name := interp ? fmt.tprintf("%s, interp", p.name) : p.name
+			Poll_Result :: struct {
+				state:      cpu.Cpu,
+				frame:      u64,
+				intc, csr:  u32,
+				n_calls:    int,
+			}
+			got: [2]Poll_Result
+			took: [2]u64
+			for on, n in ([2]bool{true, false}) {
+				cpu.state = start
+				kernel.k.vblank_start, kernel.k.vblank_end, kernel.k.frame, kernel.k.next_alarm = vblank_start, vblank_end, frame, next_alarm
+				mem.intc_stat, mem.intc_pending, mem.gs_csr = intc_stat, 0, p.clear ? 8 : 0
+				dma.hold = {}
+				n_calls, poll_event = 0, p.event
+				#partial switch p.event {
+				case .Signal, .Clear: kernel.set_alarm(p.event == .Clear ? 100 : POLL_AT, HANDLER + 0x100, 0)
+				case .Finish:
+					dma.hold.fin[0], dma.hold.fin_n = FINISH_AT, 1
+					cpu.state.next_event = min(cpu.state.next_event, FINISH_AT)
+				}
+				ps2.spin_on, ps2.spin_tick = on, 1
+				skipped := cpu.spin_cycles
+				if interp {
+					cpu.interp_hook(CODE + 0x100 * u32(at))
+				} else {
+					run := cast(proc())rawptr(code.base + uintptr(code.funcs[at].off))
+					run()
+				}
+				got[n] = {cpu.state, kernel.k.frame, mem.intc_stat, mem.gs_csr, n_calls}
+				took[n] = cpu.spin_cycles - skipped
+			}
+			if !runtime.memory_equal(&got[0], &got[1], size_of(Poll_Result)) {
+				failed += 1
+				fmt.eprintfln("FAIL %s: skip on and off differ: cycles %d %d, count %d %d, csr %x %x, frame %d %d", name,
+					got[0].state.cycles, got[1].state.cycles, cpu.reg(&got[0].state.r, 13).d[0], cpu.reg(&got[1].state.r, 13).d[0],
+					got[0].csr, got[1].csr, got[0].frame, got[1].frame)
+			}
+			if took[1] != 0 || (took[0] != 0) != p.skipped {
+				failed += 1
+				fmt.eprintfln("FAIL %s: skipped %d cycles on, %d off; want skipped %v", name, took[0], took[1], p.skipped)
+			}
+			fmt.printfln("%-32s cycles %d, count %d, skipped %d", name, got[0].state.cycles, cpu.reg(&got[0].state.r, 13).d[0], took[0])
 		}
 	}
 
