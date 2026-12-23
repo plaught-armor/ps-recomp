@@ -60,6 +60,21 @@ Wasm :: struct {
 	jump:     Wasm_Call,
 	jump_at:  Label,
 	has_jump: bool,
+	// The shared far routine of ps2_mul's product (wasm_ps2.odin), placed
+	// after it.
+	far_at:   Label,
+	has_far:  bool,
+	// The open function's locals past the fixed ones (wa_new_local), and
+	// the constants and lane masks it keeps in some (wasm_ps2.odin); 0 is
+	// no local.
+	locals:   [dynamic]u8, // their types
+	consts:   bit_set[Wasm_Const],
+	const_at: [Wasm_Const]int,
+	dest_at:  [16]int,
+	shared_math: bool, // the open function calls the ps2_* routines (Asm.shared_math)
+	math:     [Wasm_Math]Label, // the routines' labels; bound when math_used
+	math_used: bit_set[Wasm_Math],
+	routine:  bool, // a ps2_* routine is being emitted
 }
 
 // What the shared in-line call routine checks and keeps: a guest CPU's
@@ -162,10 +177,19 @@ L_ACC :: 14 // mac64's sum
 L_W :: 15
 @(private = "file")
 L_C64 :: 16 // Asm.cached64
-@(private = "file")
+@(private)
 L_V :: 17 // V0 to V4
-@(private = "file")
+@(private)
 L_VT :: 22
+@(private = "file")
+L_NEW :: 23 // the first of wa_new_local's
+
+// A new local of type t in the open function.
+@(private)
+wa_new_local :: proc(a: ^Asm, t: u8) -> int {
+	append(&a.wa.locals, t)
+	return L_NEW + len(a.wa.locals) - 1
+}
 
 // Locals of a slow routine: a and b, then 3 i32, 2 i64 and 1 v128.
 @(private = "file")
@@ -183,11 +207,11 @@ S_W :: 5
 @(private = "file")
 S_X :: 6
 
-@(private = "file")
+@(private)
 I32 :: 0x7f
 @(private = "file")
 I64 :: 0x7e
-@(private = "file")
+@(private)
 V128 :: 0x7b
 @(private = "file")
 VOID :: 0x40
@@ -199,11 +223,11 @@ OP_UNREACHABLE :: 0x00
 OP_BLOCK :: 0x02
 @(private = "file")
 OP_LOOP :: 0x03
-@(private = "file")
+@(private)
 OP_IF :: 0x04
-@(private = "file")
+@(private)
 OP_ELSE :: 0x05
-@(private = "file")
+@(private)
 OP_END :: 0x0b
 @(private = "file")
 OP_BR :: 0x0c
@@ -219,7 +243,7 @@ OP_CALL :: 0x10
 OP_CALL_INDIRECT :: 0x11
 @(private = "file")
 OP_SELECT :: 0x1b
-@(private = "file")
+@(private)
 I32_LOAD :: 0x28
 @(private = "file")
 I64_LOAD :: 0x29
@@ -229,17 +253,17 @@ I32_LOAD8_S :: 0x2c
 I32_LOAD8_U :: 0x2d
 @(private = "file")
 I32_LOAD16_S :: 0x2e
-@(private = "file")
+@(private)
 I32_LOAD16_U :: 0x2f
 @(private = "file")
 I64_LOAD32_U :: 0x35
-@(private = "file")
+@(private)
 I32_STORE :: 0x36
 @(private = "file")
 I64_STORE :: 0x37
 @(private = "file")
 I32_STORE8 :: 0x3a
-@(private = "file")
+@(private)
 I32_STORE16 :: 0x3b
 @(private = "file")
 I64_STORE32 :: 0x3e
@@ -265,7 +289,7 @@ I32_CLZ :: 0x67
 I32_ADD :: 0x6a
 @(private = "file")
 I32_SUB :: 0x6b
-@(private = "file")
+@(private)
 I32_AND :: 0x71
 @(private = "file")
 I32_SHL :: 0x74
@@ -305,29 +329,29 @@ I32_REINTERPRET :: 0xbc
 F32_REINTERPRET :: 0xbe
 
 // SIMD opcodes, after the 0xfd prefix.
-@(private = "file")
+@(private)
 V_LOAD :: 0x00
 @(private = "file")
 V_LOAD32_SPLAT :: 0x09
-@(private = "file")
+@(private)
 V_STORE :: 0x0b
 @(private = "file")
 V_SHUFFLE :: 0x0d
-@(private = "file")
+@(private)
 V_I32_SPLAT :: 0x11
 @(private = "file")
 V_F32_LT :: 0x43
 @(private = "file")
 V_NOT :: 0x4d
-@(private = "file")
+@(private)
 V_AND :: 0x4e
 @(private = "file")
 V_ANDNOT :: 0x4f
-@(private = "file")
+@(private)
 V_OR :: 0x50
-@(private = "file")
+@(private)
 V_XOR :: 0x51
-@(private = "file")
+@(private)
 V_BITSELECT :: 0x52
 @(private = "file")
 V_I16_SUB_SAT_S :: 0x92
@@ -343,19 +367,19 @@ V_I32_ABS :: 0xa0
 V_I32_BITMASK :: 0xa4
 @(private = "file")
 V_I32_SHR_S :: 0xac
-@(private = "file")
+@(private)
 V_I32_ADD :: 0xae
-@(private = "file")
+@(private)
 V_I32_SUB :: 0xb1
-@(private = "file")
+@(private)
 V_TRUNC_SAT :: 0xf8
 @(private = "file")
 V_F64_LT :: 0x49
-@(private = "file")
+@(private)
 V_F64_MUL :: 0xf2
 @(private = "file")
 V_DEMOTE :: 0x5e
-@(private = "file")
+@(private)
 V_PROMOTE :: 0x5f
 @(private = "file")
 V_CONVERT :: 0xfa
@@ -462,7 +486,7 @@ wa_uleb_len :: proc(v: u64) -> int {
 	return n
 }
 
-@(private = "file")
+@(private)
 wa_uleb :: proc(buf: ^[dynamic]u8, v: u64) {
 	v := v
 	for {
@@ -490,7 +514,7 @@ wa_sleb :: proc(buf: ^[dynamic]u8, v: i64) {
 	}
 }
 
-@(private = "file")
+@(private)
 wa_local :: proc(a: ^Asm, op: u8, l: int) {
 	w := &a.wa
 	// local.set l right before, in the same item (w.mark), and local.get l
@@ -518,21 +542,21 @@ wa_local :: proc(a: ^Asm, op: u8, l: int) {
 	if op == 0x21 {w.set_lo, w.set_hi = lo, len(a.code)} else {w.set_hi = -1}
 }
 
-@(private = "file")
+@(private)
 wa_get :: proc(a: ^Asm, l: int) {wa_local(a, 0x20, l)}
-@(private = "file")
+@(private)
 wa_set :: proc(a: ^Asm, l: int) {wa_local(a, 0x21, l)}
-@(private = "file")
+@(private)
 wa_tee :: proc(a: ^Asm, l: int) {wa_local(a, 0x22, l)}
 @(private = "file")
 wa_global :: proc(a: ^Asm, k: int) {wa_local(a, 0x23, k)}
 
-@(private = "file")
+@(private)
 wa_reg :: proc(r: Reg) -> int {return L_REG + int(r)}
-@(private = "file")
+@(private)
 wa_vreg :: proc(v: Vreg) -> int {return L_V + int(v)}
 
-@(private = "file")
+@(private)
 wa_i32 :: proc(a: ^Asm, v: u32) {
 	emit8(a, 0x41)
 	wa_sleb(&a.code, i64(i32(v)))
@@ -545,34 +569,34 @@ wa_i64 :: proc(a: ^Asm, v: i64) {
 }
 
 // A load or store: its memarg, the alignment's log2 and the offset.
-@(private = "file")
+@(private)
 wa_mem :: proc(a: ^Asm, op: u8, align: u32, off: u32) {
 	emit8(a, op)
 	wa_uleb(&a.code, u64(align))
 	wa_uleb(&a.code, u64(off))
 }
 
-@(private = "file")
+@(private)
 wa_simd :: proc(a: ^Asm, op: u32) {
 	emit8(a, 0xfd)
 	wa_uleb(&a.code, u64(op))
 }
 
-@(private = "file")
+@(private)
 wa_simd_mem :: proc(a: ^Asm, op: u32, align: u32, off: u32) {
 	wa_simd(a, op)
 	wa_uleb(&a.code, u64(align))
 	wa_uleb(&a.code, u64(off))
 }
 
-@(private = "file")
+@(private)
 wa_shuffle :: proc(a: ^Asm, lanes: [16]u8) {
 	wa_simd(a, V_SHUFFLE)
 	lanes := lanes
 	emit8(a, ..lanes[:])
 }
 
-@(private = "file")
+@(private)
 wa_splat :: proc(a: ^Asm, v: u32) {
 	wa_i32(a, v)
 	wa_simd(a, V_I32_SPLAT)
@@ -584,7 +608,7 @@ wa_state :: proc(a: ^Asm) {wa_global(a, a.wa.st)}
 
 // A call to the function label l is bound to: a 5-byte slot, written as the
 // bound index's shortest uleb in wasm_finish.
-@(private = "file")
+@(private)
 wa_call_label :: proc(a: ^Asm, l: Label) {
 	emit8(a, OP_CALL)
 	append(&a.wa.calls, Wasm_Fix{len(a.code), l})
@@ -606,7 +630,7 @@ wa_type :: proc(a: ^Asm, params: []u8, result: u8) -> int {
 // ---------------------------------------------------------------- items
 
 // The code since the last item becomes one.
-@(private = "file")
+@(private)
 wa_flush :: proc(a: ^Asm) {
 	w := &a.wa
 	if len(a.code) > w.mark {
@@ -714,6 +738,7 @@ wasm_func_begin :: proc(a: ^Asm, state: string) -> int {
 	w.ctx_only = a.ctx_only
 	w.mark = len(a.code)
 	w.set_hi = -1
+	w.shared_math = a.shared_math
 	cache_sync(a, false)
 	return idx
 }
@@ -2169,8 +2194,19 @@ wasm_finalize :: proc(a: ^Asm) {
 	by_open(cons[:], order)
 	body := &w.out
 	lo := len(body)
-	wa_uleb(body, 3)
+	groups := 3
+	for t, k in w.locals {groups += int(k == 0 || w.locals[k - 1] != t)}
+	wa_uleb(body, u64(groups))
 	append(body, 13 if a.ctx_only else 12, I32, 3, I64, 6, V128)
+	for k := 0; k < len(w.locals); {
+		n := 1
+		for k + n < len(w.locals) && w.locals[k + n] == w.locals[k] {n += 1}
+		wa_uleb(body, u64(n))
+		append(body, w.locals[k])
+		k += n
+	}
+	wa_const_init(w, body)
+	wa_dest_init(w, body)
 	if n_regions > 1 {
 		append(body, OP_LOOP, VOID)
 		for _ in 0 ..< n_regions {append(body, OP_BLOCK, VOID)}
@@ -2266,6 +2302,8 @@ wasm_finalize :: proc(a: ^Asm) {
 	clear(&w.items)
 	clear(&w.calls)
 	clear(&w.at_item)
+	clear(&w.locals)
+	w.consts, w.dest_at = {}, {}
 	clear(&a.code)
 	w.mark = 0
 	w.set_hi = -1
@@ -2285,6 +2323,22 @@ wa_section :: proc(m: ^[dynamic]u8, id: u8, body: []u8) {
 	append(m, id)
 	wa_uleb(m, u64(len(body)))
 	append(m, ..body)
+}
+
+// a.code as the body of a routine of its own, with n v128 locals.
+@(private = "file")
+wasm_routine :: proc(a: ^Asm, n: u8, type: int) {
+	w := &a.wa
+	w.n_funcs += 1
+	emit8(a, OP_END)
+	lo := len(w.out)
+	wa_uleb(&w.out, 1)
+	append(&w.out, n, V128)
+	at := len(w.out)
+	append(&w.out, ..a.code[:])
+	for c in w.calls {append(&w.fixes, Wasm_Fix{at + c.at, c.label})}
+	clear(&w.calls)
+	append(&w.bodies, Wasm_Body{lo, len(w.out), type})
 }
 
 wasm_finish :: proc(a: ^Asm) -> []u8 {
@@ -2327,6 +2381,24 @@ wasm_finish :: proc(a: ^Asm) -> []u8 {
 		append(&w.out, 3, I32)
 		append(&w.out, ..a.code[:])
 		append(&w.bodies, Wasm_Body{lo, len(w.out), wa_type(a, {I32, I32}, 0)})
+	}
+	// The float routines (wasm_ps2.odin), of type (a, b: v128) -> v128, the
+	// far one last, as the others call it.
+	v2 := []u8{V128, V128}
+	for op in Wasm_Math {
+		if op not_in w.math_used {continue}
+		bind_at(a, w.math[op], w.n_funcs)
+		clear(&a.code)
+		w.set_hi = -1 // no fusion with the last routine's set
+		wa_emit_math(a, op)
+		wasm_routine(a, 3, wa_type(a, v2, V128))
+	}
+	if w.has_far {
+		bind_at(a, w.far_at, w.n_funcs)
+		clear(&a.code)
+		w.set_hi = -1
+		wa_emit_far(a)
+		wasm_routine(a, 2, wa_type(a, v2, V128))
 	}
 	clear(&a.code)
 	// Each call's 5-byte slot shrinks to its index's shortest uleb when the
