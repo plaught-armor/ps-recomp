@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 18:08 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 18:36 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -45,12 +45,12 @@ message, so the next one to read it knows why.
 |---|---|---|
 | `claude/phone-join` | The web player with saves, touch, the GS stream, the free discs and faster VU maths together | Round one done and checked at 4a72466 (`handoff/join.md`). Round two in progress: the conversion bug below, then portweb, ps1exact, ps2exact |
 | `claude/android-app` | The Android app: speed helps, a phone check, a bundled free game | Builds. **Never run on a phone** |
-| `claude/phone-gsgpu` | The WebGPU GS | Done at 38d51db, off by default: `play.html?gpu=1` or `?gpu=exact`. Word-exact on a CPU stand-in for a GPU. **Not run on a real GPU**, so no speed is known |
+| `claude/phone-gsgpu` | The WebGPU GS | Done at 38d51db, off by default: `play.html?gpu=1` or `?gpu=exact`. Word-exact on a CPU stand-in for a GPU. Right on a real phone too, and fast enough for most scenes there (below) |
 | `claude/phone-ps1exact` | PS1: BIOS calls, plain interpreter, GPU, timers, CD, MDEC, pads, and a small free PS1 game | Done at fbc630b. No commercial game tried |
 | `claude/phone-ps2exact` | PS2: PAL timing, EFU, FPU, VIF, IOP and kernel calls | Done at a25da7a. No commercial game tried |
 | `claude/phone-portweb` | A port (its hooks, patch and options) as a web page | Done |
 | bof4-recomp `claude/browser` | Breath of Fire IV as such a page | Done, but the real game was **not seen running**: no disc there |
-| `claude/phone-speedpage` | A page that times the WebGPU GS on a device and checks its pictures, on scenes recorded from the free discs. Version 1 timed other things | Version 2 done at c1951d7. No result from a real GPU yet. It contains `phone-gsgpu` |
+| `claude/phone-speedpage` | A page that times the WebGPU GS on a device and checks its pictures, on scenes recorded from the free discs. Version 1 timed other things | Version 2 done at c1951d7. Result below. It contains `phone-gsgpu` |
 
 Parts already inside `claude/phone-join`: the owner's card217 commit f68640f,
 then `phone-saves`, `phone-touch`, `phone-gsstream`, `phone-homebrew`,
@@ -80,6 +80,21 @@ then `phone-saves`, `phone-touch`, `phone-gsstream`, `phone-homebrew`,
   times slower (18.1 and 17.3 ms) and 1.2% of frames were on time. The likely
   reason is the phone lowering its clock when work comes in bursts. That is a
   guess; the app's performance hints are there to test it.
+- **The WebGPU GS on a real phone** (Android, Chrome 161, Arm Valhall GPU, speed
+  page version 2). Every picture right. A frame may take 16.7 ms:
+
+  | Scene | GPU ms a frame | Frames on time at 60 Hz |
+  |---|---|---|
+  | windward, a small game | 11.3 | 99.5% |
+  | field | 7.3 | 100% |
+  | ct16 | 10.6 | 98.7% |
+  | fill, 16 see-through layers | 18.5 | 70.8% |
+  | heavy, made up | 20.6 | 78.7% |
+  | rtt, reads the frame it draws: `exact` | 261 | 6.4% |
+  | the same: `gpu=1` | 12.9 | 90.8% |
+
+  Recording took the processor 5 to 17 ms a frame on top. The game's own code
+  was not running, so this is the drawing alone.
 - 49 PS1 and PS2 discs on 25954f9, 3,600 frames each: all start, none crash.
   14 ended on a picture that no longer changed: waiting for Start, or stuck,
   not known which.
@@ -142,7 +157,8 @@ The machine was overloaded throughout, so treat its times as rough.
 
 1. The owner's result from the Android phone check, then tune the app by it.
 2. The rest of the merges above, one web build, the full `tests/run.py`.
-3. The WebGPU GS on a real GPU: first the speed page's result from the owner's
-   phone, then a free disc, then games. If it is fast, the Android app is next
-   for it: `handoff/android.md` lists what that takes.
-4. Breath of Fire IV with the disc: `handoff/bof4-browser-test.md`.
+3. Make frames that read themselves fast without losing exactness (rtt: 261 ms),
+   and bring `fill` and `heavy` under 16.7 ms.
+4. Bring this renderer to the Android app: `handoff/android.md` lists what that
+   takes. Then a free disc on the phone, then games.
+5. Breath of Fire IV with the disc: `handoff/bof4-browser-test.md`.
