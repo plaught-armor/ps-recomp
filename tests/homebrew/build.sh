@@ -36,7 +36,7 @@ disc() { # <name> <serial, AAAA_NNN.NN> <pak> <vmode> <source or -D flag ...>
 	shift 4
 	dvp-as "$here/engine/vu1.vsm" -o "$tmp/vu1.o"
 	local flags=() src=("$here"/engine/*.c)
-	for s in "$@"; do case $s in -*) flags+=("$s") ;; *) src+=("$here/$s") ;; esac done
+	for s in "$@"; do case $s in -*) flags+=("$s") ;; /*) src+=("$s") ;; *) src+=("$here/$s") ;; esac done
 	for s in "${src[@]}"; do
 		${ee}gcc "${cflags[@]}" "${flags[@]}" -c "$s" -o "$tmp/$name.$(basename "$s").o"
 		o+=("$tmp/$name.$(basename "$s").o")

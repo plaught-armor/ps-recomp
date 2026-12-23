@@ -34,8 +34,8 @@ void boot(void) {
 	// version; players before that was answered hang there. The buffers here
 	// are whole cache lines, so either version's layout reads the same.
 	extern int initVersionCdvdfsv;
-	initVersionCdvdfsv = 0x200;
 	sceCdInit(SCECdINIT);
+	if (!initVersionCdvdfsv) initVersionCdvdfsv = 0x200;
 }
 
 void pak_load(const char *name) {

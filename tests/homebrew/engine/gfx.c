@@ -6,6 +6,7 @@
 #define REG32(a) (*(volatile u32 *)(a))
 #define REG64(a) (*(volatile u64 *)(a))
 #define GS_PMODE REG64(0x12000000)
+#define GS_SMODE2 REG64(0x12000020)
 #define GS_DISPFB2 REG64(0x12000090)
 #define GS_DISPLAY2 REG64(0x120000a0)
 #define GS_BGCOLOR REG64(0x120000e0)
@@ -199,6 +200,7 @@ void video_init(const Video *v) {
 	__asm__ volatile("sync.p");
 	GsPutIMR(0x7f00);
 	SetGsCrt(!v->low, v->pal ? 3 : 2, v->field || v->low); // interlaced: whole lines a field, or every other
+	GS_SMODE2 = (v->low ? 0 : 1) | (v->field || v->low ? 2 : 0); // the kernel's SetGsCrt does this too, but not every player's
 	int lines = v->field ? v->height * 2 : v->height;
 	GS_PMODE = 0xff66; // circuit 2 alone
 	GS_DISPFB2 = dispfb(fb_page[0]);

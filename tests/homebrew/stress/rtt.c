@@ -17,14 +17,17 @@ static Texture target_texture(int page, int w, int h, int psm, int lw, int lh) {
 	return t;
 }
 
-// A whole copy of t into the current target, w by h.
+// A whole copy of t into the current target, w by h. UV has no sign, so a
+// copy that starts left of or above the texture starts that much later.
 static void copy(const Texture *t, int w, int h, float u, float v, float du, float dv, u32 color, u64 alpha) {
-	int x = (2048 - w / 2) * 16, y = (2048 - h / 2) * 16;
+	int x = (2048 - w / 2) * 16, y = (2048 - h / 2) * 16, x1 = x + w * 16, y1 = y + h * 16;
+	if (u < 0) x -= (int)(u * 16 * w / du), du += u, u = 0;
+	if (v < 0) y -= (int)(v * 16 * h / dv), dv += v, v = 0;
 	u64 r[] = {
 		0, GS_TEXFLUSH, t->tex0, GS_TEX0_1, t->tex1, GS_TEX1_1, 5, GS_CLAMP_1, alpha, GS_ALPHA_1, TEST_ZALWAYS, GS_TEST_1,
 		PRIM_SPRITE | PRIM_TME | PRIM_FST | PRIM_ABE, GS_PRIM, color, GS_RGBAQ,
 		(int)(u * 16) | (u64)(int)(v * 16) << 16, GS_UV, x | (u64)y << 16, GS_XYZ2,
-		(int)((u + du) * 16) | (u64)(int)((v + dv) * 16) << 16, GS_UV, (x + w * 16) | (u64)(y + h * 16) << 16, GS_XYZ2,
+		(int)((u + du) * 16) | (u64)(int)((v + dv) * 16) << 16, GS_UV, x1 | (u64)y1 << 16, GS_XYZ2,
 		0, GS_CLAMP_1,
 	};
 	dl_regs(r, 13);
@@ -135,7 +138,7 @@ int main(void) {
 		dl_reg(0, GS_TEXFLUSH);
 		hud_begin();
 		for (int y = 0; y < 28; y++) {
-			float bend = 2.5f * fsin(now * 4 + y * 0.45f) * fsin(PI * y / 28);
+			float bend = 2.5f * (1 + fsin(now * 4 + y * 0.45f)) * fsin(PI * y / 28); // never left of the edge: UV has no sign
 			sprite(&band, 0, 150 + y * 4, 512, 154 + y * 4, 0.5f + bend, 0.5f + y * 4, 512.5f + bend, 4.5f + y * 4, rgba(128, 128, 128, 128), COPY);
 		}
 
