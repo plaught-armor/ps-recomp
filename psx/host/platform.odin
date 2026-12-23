@@ -275,7 +275,10 @@ platform_init :: proc(title: cstring) -> bool {
 		core.touch_init()
 		core.touch_port = touch_port
 	}
-	host.window = sdl.CreateWindow(title, sdl.WINDOWPOS_CENTERED, sdl.WINDOWPOS_CENTERED, WINDOW_W * 2, WINDOW_H * 2, flags)
+	size := [2]i32{WINDOW_W * 2, WINDOW_H * 2}
+	// TOUCH_UI: a phone's screen, to see its controls on.
+	if core.touch_window != {} {size = core.touch_window}
+	host.window = sdl.CreateWindow(title, sdl.WINDOWPOS_CENTERED, sdl.WINDOWPOS_CENTERED, size.x, size.y, flags)
 	if host.window == nil {
 		fmt.eprintln("SDL_CreateWindow:", sdl.GetError())
 		return false
