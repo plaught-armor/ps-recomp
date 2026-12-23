@@ -222,6 +222,7 @@ tc_flush :: proc() {
 	scan_ok = false
 	tc_drop_all(&tc_main)
 	band_flush()
+	if gss_on {gss_replaced()}
 }
 
 // Drops every entry of tc.

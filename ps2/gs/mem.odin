@@ -403,6 +403,9 @@ xfer_start :: #force_no_inline proc(dir: u32) {
 			hw_copy(sbp, sbw, spsm, dbp, dbw, dpsm, sx, sy, dx, dy, w, h)
 			return
 		}
+		sent := gss_on && gss_copy(sbp, sbw, spsm, dbp, dbw, dpsm, sx, sy, dx, dy, w, h)
+		if sent && gss_live {return}
+		if gss_on && !sent {gss_need_rect(spsm, sbp, sbw, sx, sy, w, h, .Copy)}
 		band_read(spsm, sbp, sbw, sx, sy, w, h)
 		tc_write_rect(dbp, dbw, dpsm, dx, dy, w, h)
 		for y in 0 ..< h {
@@ -411,6 +414,7 @@ xfer_start :: #force_no_inline proc(dir: u32) {
 				write_raw(dpsm, dbp, dbw, (dx + x) & 2047, (dy + y) & 2047, v)
 			}
 		}
+		if gss_on && !sent && w != 0 {gss_wrote(dpsm, dbp, dbw, dx, dy, w, 0, w * h)}
 	case:
 		xfer.active = false
 	}
@@ -480,7 +484,10 @@ transfer :: proc(data: []u8) {
 readback :: proc(dst: []u8) {
 	when ODIN_ARCH != .wasm32 {gst_join(.Readback)}
 	t := &xfer
-	if t.active && t.out {band_join()}
+	if t.active && t.out {
+		band_join()
+		if gss_on {gss_need_rect(t.psm, t.bp, t.bw, t.x0, t.y0, t.w, t.h, .Host)}
+	}
 	bpp := psm_bits(t.psm)
 	for &b in dst {
 		for t.nbits < 8 && t.active && t.out {
@@ -509,7 +516,7 @@ xfer_stats: struct {
 @(private)
 transfer_cpu :: proc(data: []u8) {
 	tc_write_rect(xfer.bp, xfer.bw, xfer.psm, xfer.x0, xfer.y0, xfer.w, xfer.h)
-	transfer_sw(data)
+	if gss_on {gss_transfer(data)} else {transfer_sw(data)}
 }
 
 // IMAGE data into vram through the software path's loops, advancing xfer.
@@ -861,6 +868,7 @@ clut_load :: proc(tex0: u64) #no_bounds_check {
 	// CSM2 reads one row of a cbw-wide buffer; CSM1 at most 4 blocks.
 	if csm2 {shown_read(cbp, cbw, cpsm, cov, 1)} else {shown_read_blocks(cbp, cbp + 4)}
 	if csm2 {band_read(cpsm, cbp, cbw, cou * 16, cov, n, 1)} else {band_read_blocks(cbp, cbp + 4)}
+	if gss_on {gss_need_clut(cpsm, cbp, cbw, cou, cov, csm2, n)}
 	// A load that changes what a draw reads moves ctx_gen: draw keeps its
 	// context, hw_state its CLUT copy and the texture cache its decoded
 	// tiles while ctx_gen holds. Here: the copy named (a hit or a dispatch
