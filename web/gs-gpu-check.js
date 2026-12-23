@@ -1,20 +1,25 @@
 // The WebGPU GS's check of itself (web/gs-gpu.js), before it draws a game
 // nobody asked it to draw: a few small scenes, of random but valid states,
 // which must come out as the software GS draws them, local memory and the
-// picture, word for word. The scenes begin as the Android player's
+// picture, word for word. The scenes are made as the Android player's are
 // (ps2/gs/gsc_live.odin there); the software GS's answer is kept here as two
 // hashes, which tests/gsgpu/check.mjs makes again with tests/gs_stream/gs.mjs.
 import { OP, VRAM_WORDS } from "./gs-gpu.js";
 
 export const WANT = {
-	memory: "ed7185f80b61dc4b4b8499655c564719",
-	picture: "d1f8d8791339f8f72a14bebe612c25ea",
+	memory: "1fd30b6fc8cf0e5fc0a78a641d068516",
+	picture: "b86fb5a62a512908ede069a4dda47845",
 };
 
 // Pipelines of their own the check compiles, at most: they are made from the
 // same text as the rest, so a few show what the compiler does with it.
 const OWN = 6;
 const SCENES = 96;
+// Pages the scenes draw at, eight one after another on each, so that what
+// comes later leaves something of the first to see: the frame, and the depth
+// 16 on. The texels are at TEXELS.
+const PLACES = [0, 32, 64, 96, 160, 192, 224, 256, 288, 320, 352, 384];
+const TEXELS = 128;
 
 const CT32 = 0, CT24 = 1, CT16 = 2, CT16S = 0x0a, T8 = 0x13, T4 = 0x14, T8H = 0x1b, T4HH = 0x2c;
 const Z32 = 0x30, Z24 = 0x31, Z16 = 0x32, Z16S = 0x3a;
@@ -41,17 +46,18 @@ export function checkStream() {
 	const w = [];
 	const op = (kind, words) => w.push((kind | (words << 8)) >>> 0);
 
-	// A random context drawing 256 x 128 pixels at pages 0 (the frame) and 64
-	// (depth), its texture from page 128 on, or from the frame.
-	const state = (slot, feedback) => {
+	// A random context drawing 256 x 128 pixels at a page, its texture the
+	// noise, or the frame.
+	const state = (slot, feedback, page) => {
 		const s = new Array(64).fill(0);
 		let f = rnd() & ~((1 << 9) | (1 << 18) | (1 << 20));
+		s[1] = page * 32;
 		s[2] = 4;
 		s[3] = one(CT32, CT32, CT24, CT16, CT16S);
 		if (rnd() % 4 === 0) s[4] = rnd();
 		const narrow = s[3] === CT16 || s[3] === CT16S;
 		s[5] = narrow ? ((s[4] >>> 3) & 0x1f) | ((s[4] >>> 6) & 0x3e0) | ((s[4] >>> 9) & 0x7c00) | ((s[4] >>> 16) & 0x8000) : s[4];
-		s[6] = 64 * 32;
+		s[6] = (page + 16) * 32;
 		s[7] = one(Z32, Z24, Z16, Z16S);
 		s[8] = rnd() % 9;
 		s[9] = 255 - (rnd() % 9);
@@ -84,7 +90,7 @@ export function checkStream() {
 			s[35] = 16 + (rnd() % 100);
 			s[36] = rnd() & 255;
 			s[37] = rnd() & 255;
-			s[42] = feedback ? 0 : 128 * 32;
+			s[42] = (feedback ? page : TEXELS) * 32;
 			s[49] = feedback ? 4 : 2;
 			f |= 1 << 18;
 			if ([T8, T4, T8H, T4HH].includes(s[24])) s[57] = 1;
@@ -100,7 +106,7 @@ export function checkStream() {
 		op(OP.UPLOAD, 2 + 129 * 32);
 		w.push(32);
 		for (let b = 0; b < 32; b++) {
-			w.push((128 + p) * 32 + b);
+			w.push((TEXELS + p) * 32 + b);
 			for (let i = 0; i < 64; i++) w.push(rnd());
 			for (let i = 0; i < 64; i++) w.push(0xffffffff);
 		}
@@ -110,7 +116,7 @@ export function checkStream() {
 	for (let i = 0; i < 512; i++) w.push(rnd());
 	for (let scene = 0; scene < SCENES; scene++) {
 		const slot = scene % 64;
-		state(slot, scene % 6 === 5);
+		state(slot, scene % 6 === 5, PLACES[scene >> 3]);
 		const [kind, each] = KINDS[rnd() % KINDS.length];
 		const n = (3 + (rnd() % 6)) * each;
 		op(OP.DRAW, 5 + 10 * n);

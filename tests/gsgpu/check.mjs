@@ -63,7 +63,7 @@ async function run(own) {
 		const t1 = performance.now();
 		// A fault in the states' own pipelines alone: their text changed once
 		// the others are made.
-		if (own) g.shaders = { ...g.shaders, pixel: g.shaders.pixel.replace("(t.rgb * c) >> vec3<u32>(7u)", "(t.rgb * c) >> vec3<u32>(6u)") };
+		if (own) g.shaders = { ...g.shaders, pixel: g.shaders.pixel.replace("var c = s.rgb;", "var c = s.rgb ^ vec3<i32>(1);") };
 		const why = await check(g).catch((e) => `threw ${e.message}`);
 		const t2 = performance.now();
 		const left = (await g.readVram()).some((v) => v !== 0);
