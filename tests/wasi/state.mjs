@@ -9,11 +9,12 @@
 // disc it compares their bytes. A PS2 state's hold where the machine's
 // objects lie in memory, which is not the same in the two runs, so it
 // compares the hashes PS_DUMP_HASH writes at each present after the state
-// instead, which needs PS_HEADLESS=0 and a disc that draws. It exits 1 at a
+// instead, of memory and cycles, and the pictures PS_SHOT takes there at two
+// vblanks, which needs PS_HEADLESS=0 and a disc that draws. It exits 1 at a
 // difference, or with nothing to compare. The disc is converted first, so
 // the runs are the page's; CONVERT=0 leaves it interpreted.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { argv, env, execPath, exit } from "node:process";
 
@@ -23,11 +24,13 @@ if (disc === undefined) {
 	exit(2);
 }
 const at = Number(atArg), then = Number(thenArg);
+const SHOTS = [then - 10, then + 50];
 const play = (name, more, frames) => {
 	const dir = join(out, name);
+	rmSync(dir, { recursive: true, force: true });
 	mkdirSync(dir, { recursive: true });
 	const r = spawnSync(execPath, [join(import.meta.dirname, "play.mjs"), wasm, dir, disc, String(frames)], {
-		env: { PS_DUMP_EVERY: "1", ...env, ...more }, encoding: "utf8", maxBuffer: 1 << 28,
+		env: { PS_DUMP_EVERY: "1", PS_SHOT: SHOTS.join(","), ...env, ...more }, encoding: "utf8", maxBuffer: 1 << 28,
 	});
 	const said = r.stderr.split("\n").filter((l) => /^(play\.mjs: (state|no state|exit)|state:|native: \d)/.test(l));
 	console.log(`${name}: ${said.join("\n  ")}`);
@@ -61,6 +64,12 @@ const hashes = (dir) => new Map(readFileSync(join(dir, "hashes.tsv"), "utf8").tr
 const x = hashes(one), y = hashes(two);
 const both = [...y.keys()].filter((k) => x.has(k));
 const off = both.filter((k) => x.get(k) !== y.get(k));
-console.log(`${both.length} hashes (picture, memory, cycles) of the vblanks after the state compared, ${off.length} differ${off.length > 0 ? `, the first at ${off[0]}:\n  ${x.get(off[0])}\n  ${y.get(off[0])}` : ""}`);
+console.log(`${both.length} hashes (memory, cycles) of the vblanks after the state compared, ${off.length} differ${off.length > 0 ? `, the first at ${off[0]}:\n  ${x.get(off[0])}\n  ${y.get(off[0])}` : ""}`);
 if (both.length === 0) console.log("nothing to compare: the disc draws nothing in these vblanks");
-exit(both.length > 0 && off.length === 0 ? 0 : 1);
+const pictures = SHOTS.map((n) => [one, two].map((dir) => {
+	const f = join(dir, `shot_${n}.ppm`);
+	return existsSync(f) ? readFileSync(f) : null;
+}));
+const same = pictures.filter(([p, q]) => p !== null && q !== null && p.equals(q)).length;
+console.log(`${same} of ${SHOTS.length} pictures the same`);
+exit(both.length > 0 && off.length === 0 && same === SHOTS.length ? 0 : 1);
