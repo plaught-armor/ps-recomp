@@ -154,6 +154,17 @@ icons :: proc() {
 	said("icon_ps2", wasm.icon_ps2(0, 0, i32(len(ico))), ico[:], 0, 0, f64(len(ico)))
 }
 
+// What can be read and pressed now.
+list :: proc() {
+	p := ([^]u8)(wasm.words())
+	b := p[:wasm.words_len()]
+	if len(os.args) > 2 {
+		fmt.eprintf("--- picture %d\n%s", shots, string(b))
+	}
+	said("words", 0, b)
+	said("words_rev", wasm.words_rev(), nil)
+}
+
 size :: proc(sw, sh: int, dpi: f32) {
 	w, h = sw, sh
 	wasm.size(i32(w), i32(h), dpi)
@@ -233,6 +244,96 @@ main :: proc() {
 		act(7)
 		draw(ms) // the question
 		act(10)
+		// What only a page has: its own rows, a kept place, a steady line, its
+		// panels, one too high for the picture, the loading room and the pad.
+		library(strings.concatenate({games(3), "game\tk\tKept\tps2\ndisc\tSLUS-7\t\t12\tkept today 12:30\n"}, context.temp_allocator))
+		{
+			str := "Windward Light\ttoday 12:30"
+			b := make([]u8, len(str) + 64 * 48 * 3, context.temp_allocator)
+			copy(b, str)
+			for i in len(str) ..< len(b) {
+				b[i] = u8(i * i / 97)
+			}
+			give(b)
+			wasm.resume(i32(len(str)), 64, 48)
+			said("resume", 0, b, f64(len(str)), 64, 48)
+		}
+		rows("version", "Test version 1234567. Your normal player is not touched.", wasm.version)
+		rows("heading", "A Port", wasm.heading)
+		rows("options", "row\t7\tHelp\t\t0\nrow\t8\tNew graphics\tOn\t4", wasm.options)
+		wasm.inset(30, 0, 20, 12)
+		said("inset", 0, nil, 30, 0, 20, 12)
+		wasm.choose(3, 0)
+		said("choose", 0, nil, 3, 0)
+		draw(ms)
+		list()
+		act(16)
+		draw(ms)
+		list()
+		act(10)
+		act(12)
+		draw(ms) // the copy goes too
+		act(10)
+		act(16)
+		act(7)
+		draw(ms) // Start over?
+		act(2)
+		act(7)
+		for _ in 0 ..< 4 {
+			act(2)
+		}
+		draw(ms)
+		list()
+		said("press", wasm.press(901), nil, 901)
+		PANEL := "head\tHelp\nsub\tHow it works\ntext\tDrop a disc here, or choose one. Nothing leaves this device, and a game goes on where it was left.\ntext\tKeys\tarrows\nrow\t1\tSound\tOn\t4\nrow\t2\tScale\t2x\t8\nrow\t3\tNothing here\t\t2\nrow\t4\tStop\t\t17\n"
+		rows("panel", PANEL, wasm.panel)
+		draw(ms)
+		list()
+		act(1)
+		act(1)
+		act(3)
+		wasm.choose_row(1)
+		said("choose_row", 0, nil, 1)
+		rows("panel", strings.concatenate({PANEL, strings.repeat("text\tA line of help that is long enough to need a second line on a small picture.\n", 14, context.temp_allocator)}, context.temp_allocator), wasm.panel)
+		draw(ms)
+		wasm.over(1)
+		said("over", 0, nil, 1)
+		for _ in 0 ..< 6 {
+			act(2)
+		}
+		draw(ms)
+		list()
+		wasm.over(0)
+		said("over", 0, nil, 0)
+		rows("panel", "", wasm.panel)
+		rows("room", "step\tGetting the game ready\ntitle\tWindward Light\ndetail\tPass 2 of 5\nprogress\t0.4\nbutton\t5\tStop\nbutton\t6\tPlay now, slower", wasm.room)
+		draw(ms)
+		draw(ms + 40)
+		draw(ms + 80_000)
+		list()
+		act(4)
+		act(7)
+		draw(ms)
+		rows("room", "step\tReading the disc\nstill\t1", wasm.room)
+		draw(ms)
+		rows("room", "", wasm.room)
+		for skin in 0 ..< 4 {
+			for part in 0 ..< 21 {
+				for held in 0 ..< 2 {
+					pw, ph := 90 + si * 13 + part % 3 * 20, 90 + si * 7
+					p := ([^]u8)(wasm.pad(i32(part), i32(pw), i32(ph), i32(skin), i32(held)))
+					sum := hash.hash_bytes(.SHA256, p[:pw * ph * 4], context.temp_allocator)
+					said("pad", 0, sum, f64(part), f64(pw), f64(ph), f64(skin), f64(held))
+				}
+			}
+		}
+		rows("version", "", wasm.version)
+		rows("heading", "", wasm.heading)
+		rows("options", "", wasm.options)
+		wasm.resume(0, 0, 0)
+		said("resume", 0, nil, 0, 0, 0)
+		wasm.inset(0, 0, 0, 0)
+		said("inset", 0, nil, 0, 0, 0, 0)
 		// Many, a press held on one, a drag, and the last: the blank disc.
 		library(games(60))
 		draw(ms)

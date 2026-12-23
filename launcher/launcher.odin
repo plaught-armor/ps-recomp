@@ -54,66 +54,24 @@ Action :: enum {
 	Quit,
 }
 
-// What is open over the screen: nothing, the action list (Options, or a long
-// press), the question Remove asks first, or what is on the memory cards.
-// While one is open, every action but Quit goes to it
-// (popup_step): Up/Down move, Ok picks, Back closes.
-Popup :: enum {
-	None,
-	Actions,
-	Confirm,
-	Saves,
-}
-
-// An action list's row; each picks an action step already does.
-Popup_Item :: enum {
-	Settings, // list: Menu
-	All_Settings, // list: Menu, then Menu again for the all discs scope
-	Export, // list: Export
-	Remove, // list: Confirm first, when Remove would remove
-	Clear, // settings: Remove
-	Scope, // settings: Menu
-	Library, // settings: Back
-	Keep, // Confirm: close
-	Remove_Yes, // Confirm: Remove
-	Insert, // Add
-	Close,
-}
-
-// The list's action list has only what can be done with the chosen disc
-// (popup_items).
-POPUP_SETTINGS := [?]Popup_Item{.Clear, .Scope, .Library}
-// Keep first: the row a key's Ok picks at once removes nothing.
-POPUP_CONFIRM := [?]Popup_Item{.Keep, .Remove_Yes}
-
-@(private = "file")
-POPUP_LABELS := [Popup_Item]string {
-	.Settings     = "Settings",
-	.All_Settings = "Settings for all discs",
-	.Export       = "Export",
-	.Remove       = "Remove this disc",
-	.Clear        = "Clear this setting",
-	.Scope        = "", // popup_label: the other scope
-	.Library      = "Back to the library",
-	.Keep         = "Keep",
-	.Remove_Yes   = "Remove",
-	.Insert       = "Insert a disc",
-	.Close        = "Back",
-}
-
-// What the host does after a step.
+// What the host does after a step. A page has them by number
+// (docs/launcher-module.md).
 Command :: enum u8 {
 	None,
 	Quit,
-	Launch, // run the selected disc
+	Launch, // run the selected disc, from where it was left when a place is kept
+	Restart, // run it from its start
 	Add, // open the file picker
 	Export, // export the selected disc
 	Remove, // take the selected disc out of the library, and give the games again
-	Select, // another disc is chosen: the host may load what it needs of it
 	Settings, // the settings opened, or changed scope: give rows
 	Change, // step setting `row` by `turn`, and give rows again
 	Clear, // take setting `row` out of its scope, and give rows again
 	Saves, // give card_lines
+	Select, // another disc is chosen: the host may load what it needs of it
+	Row, // the host's own row `picked` was chosen, or changed by `turn`
+	Closed, // the host's own panel was closed
+	Continue, // go on from the place shown under the grid
 }
 
 // Where things go on a w x h picture, in pixels; docs/look.md has the sizes in
@@ -141,6 +99,8 @@ Layout :: struct {
 	pitch:     int, // from one grid cell's left to the next's
 	row_pitch: int, // from one grid row's top to the next's
 	grid_x:    int, // the first item's left, the item centred in its cell
+	resume:    Rect, // the Continue row, when there is one
+	version_y: int, // the version line's baseline, on a narrow picture
 	cols:      int,
 	grid_rows: int, // grid rows that fit
 	set:       Rect, // the settings screen's panel
@@ -192,9 +152,12 @@ Game :: struct {
 // What is shown of a disc.
 Disc :: struct {
 	serial:    string,
+	note:      string, // the host's own word on it, after the serial
 	check:     string, // how far a check of the game got, "" for nothing to say
 	missing:   bool,
 	removable: bool,
+	copied:    bool, // removing it deletes the host's own copy of the image: it asks first
+	resumes:   bool, // a place in it is kept, which Launch goes on from
 }
 
 // A row of the settings screen: what it is called, the value that holds, where
@@ -202,6 +165,14 @@ Disc :: struct {
 Setting_Row :: struct {
 	label, value, from: string,
 	locked:             bool,
+}
+
+// The place a game was left, for the row under the grid: a host that can go on
+// from one gives it.
+Resume :: struct {
+	title, when_: string,
+	w, h:         int,
+	rgb:          []u8, // the last picture
 }
 
 State :: struct {
@@ -221,12 +192,22 @@ State :: struct {
 	top:        int, // the list's first row shown
 	screen:     Screen,
 	popup:      Popup, // open over the screen
-	popup_row:  int, // the popup's selected row, in popup_items
+	popup_row:  int, // the popup's selected row
+	popup_y:    int, // how far a popup too high for the picture is scrolled, pixels
+	panel:      Panel, // the host's own (Popup.Host)
+	extra:      []Row, // the host's own rows in Options
+	picked:     int, // the id of Command.Row's
+	inset:      [4]int, // pixels to keep clear: top, right, bottom, left
 	row:        int, // the settings screen's selected row
 	row_top:    int, // the settings screen's first row shown
 	turn:       int, // which way Command.Change goes, -1 or 1
 	scope:      Scope, // the settings screen's file
 	insert:     bool, // the blank disc after the last game is selected, not the game
+	resume:     Resume, // the place shown under the grid, when it has a title
+	on_resume:  bool, // that row is selected, not the game
+	name:       string, // the header's words at the left, "" for "Your games"
+	version:    string, // a steady line above the foot
+	room:       Room, // shown instead of everything else
 	vblank:     u64, // the time, in PAL vblanks: the host's clock, for PS1 icon frames
 	turn_from:  u64, // when the selected item began to turn
 	rest:       bool, // nobody has touched anything for a while: it stands still
@@ -235,7 +216,6 @@ State :: struct {
 	toast:      string, // shown until the next action, in toast_buf
 	toast_buf:  [256]u8,
 	toast_bad:  bool, // it says something went wrong
-	popup_buf:  [8]Popup_Item,
 	layout:     Layout,
 	dpi:        f32, // the display's, 0 on a desktop
 	view:       View, // the picture kept between frames (draw.odin)
@@ -248,6 +228,7 @@ State :: struct {
 destroy :: proc(l: ^State) {
 	runtime.arena_destroy(&l.icon_arena)
 	view_destroy(&l.view)
+	room_destroy(&l.room)
 	l^ = {}
 }
 
@@ -282,7 +263,13 @@ pick :: proc(l: ^State, i: int) -> bool {
 
 // Whether the blank disc is what the foot's buttons are for: selected, or alone.
 inserting :: proc(l: ^State) -> bool {
-	return l.insert || len(l.games) == 0
+	return !l.on_resume && (l.insert || len(l.games) == 0)
+}
+
+// Whether game i is the selected item.
+@(private)
+chosen :: proc(l: ^State, i: int) -> bool {
+	return i == l.game && !l.insert && !l.on_resume
 }
 
 // The pixels in a point of a w x h picture: a phone's by its display's dpi, so
@@ -318,9 +305,24 @@ resize :: proc(l: ^State, w, h: int, dpi: f32 = 0) {
 	}
 	// The header: the title's 2 lines and the details under them, on a narrow
 	// picture 2 lines too.
+	// What a phone's edges take: the same at both sides, so the picture stays
+	// in the middle.
+	side := f32(max(l.inset[1], l.inset[3])) / u
+	margin, top, bottom = margin + side, top + f32(l.inset[0]) / u, bottom + f32(l.inset[2]) / u
 	header := top + 2 * lo.title * 1.15 + lo.small * 1.35 * (2 if lo.narrow else 1)
 	list := header + (8 if low else 14)
 	foot := hp - bottom - 48
+	// What stands between the grid and the foot.
+	floor := foot - 10
+	if l.version != "" && lo.narrow {
+		lo.version_y = px(u, floor - 4)
+		floor -= 24
+	}
+	if l.resume.title != "" {
+		wide := min(wp - 2 * margin, 640)
+		lo.resume = {px(u, (wp - wide) / 2), px(u, floor - 64), px(u, wide), px(u, 64)}
+		floor -= 76
+	}
 	for v in ([?]^f32{&lo.body, &lo.small, &lo.title, &lo.foot, &lo.caption, &lo.heading}) {
 		v^ *= u
 	}
@@ -331,7 +333,7 @@ resize :: proc(l: ^State, w, h: int, dpi: f32 = 0) {
 
 	// The grid. A case point is `k` points; a cell is 4/3 of 100 of them high.
 	lo.cols = GRID_COLS_NARROW if lo.narrow else GRID_COLS
-	pitch := (wp - 20) / f32(lo.cols) if lo.narrow else min((wp - 2 * margin) / f32(lo.cols), 192 if lo.large else 170)
+	pitch := (wp - 20 - 2 * side) / f32(lo.cols) if lo.narrow else min((wp - 2 * margin) / f32(lo.cols), 192 if lo.large else 170)
 	CELL :: f32(400) / 3
 	base, gap: f32 = 1, 12
 	if lo.large {
@@ -339,7 +341,7 @@ resize :: proc(l: ^State, w, h: int, dpi: f32 = 0) {
 	}
 	base = min(base, pitch / CASE_BLOCK)
 	k := base
-	room := foot - 10 - list + gap
+	room := floor - list + gap
 	rows := max(int(room / (CELL * k + gap)), 1)
 	want := (len(l.games) + lo.cols) / lo.cols // the blank disc counted
 	if lo.large {
@@ -353,7 +355,7 @@ resize :: proc(l: ^State, w, h: int, dpi: f32 = 0) {
 		}
 		k, rows = min(k, less), rows + 1
 	}
-	k = max(min(k, (foot - 10 - list) / CELL), 0.25)
+	k = max(min(k, (floor - list) / CELL), 0.25)
 	lo.grid_rows = rows
 	lo.block = max(px(u, CASE_BLOCK * k), 8)
 	lo.pitch = max(px(u, pitch), 1)
@@ -391,6 +393,9 @@ step :: proc(l: ^State, a: Action) -> Command {
 	if a == .Quit {
 		return .Quit
 	}
+	if l.room.on {
+		return room_step(l, a)
+	}
 	if l.popup != .None {
 		return popup_step(l, a)
 	}
@@ -399,6 +404,19 @@ step :: proc(l: ^State, a: Action) -> Command {
 	}
 	if a == .Scroll_Up || a == .Scroll_Down {
 		return scroll(l, -1 if a == .Scroll_Up else 1)
+	}
+	if l.screen == .List && l.on_resume {
+		#partial switch a {
+		case .Ok, .Launch:
+			return .Continue
+		case .Up, .Page_Up, .Left:
+			l.on_resume, l.turn_from = false, l.vblank
+		}
+		return .None
+	}
+	if last := len(l.games) if l.insert || len(l.games) == 0 else l.game; a == .Down && l.screen == .List && l.resume.title != "" && last / max(l.layout.cols, 1) == grid_lines(l) - 1 {
+		l.on_resume = true
+		return .None
 	}
 	if l.screen == .List && inserting(l) {
 		#partial switch a {
@@ -416,12 +434,12 @@ step :: proc(l: ^State, a: Action) -> Command {
 		return .None
 	}
 	if a == .Actions {
-		l.popup, l.popup_row = .Actions, 0
+		popup_open(l, .Actions)
 		return .None
 	}
 	d := &l.about[l.sel]
 	if a == .Saves && l.screen == .List {
-		l.popup, l.popup_row = .Saves, 0
+		popup_open(l, .Saves)
 		l.card_lines = nil
 		return .Saves
 	}
@@ -465,6 +483,10 @@ step :: proc(l: ^State, a: Action) -> Command {
 				return .Settings
 			}
 		case .Remove:
+			if d.copied {
+				popup_open(l, .Confirm)
+				return .None
+			}
 			if d.removable {
 				return .Remove
 			}
@@ -544,6 +566,9 @@ scroll :: proc(l: ^State, rows: int) -> Command {
 		return .None
 	}
 	l.top = clamp(l.top + rows, 0, last)
+	if l.on_resume {
+		return .None
+	}
 	at := len(l.games) if inserting(l) else l.game
 	to := clamp(at / cols, l.top, l.top + shown - 1) * cols + at % cols
 	if to != at {
@@ -569,139 +594,6 @@ pad_x :: proc(l: ^State) -> Action {
 	return .Saves if l.screen == .List else .Menu
 }
 
-// The open popup's rows, none when no popup is open.
-popup_items :: proc(l: ^State) -> []Popup_Item {
-	switch l.popup {
-	case .None:
-		return nil
-	case .Actions:
-		if l.screen == .Settings {
-			return POPUP_SETTINGS[:]
-		}
-	case .Confirm:
-		return POPUP_CONFIRM[:]
-	case .Saves:
-		l.popup_buf[0] = .Close
-		return l.popup_buf[:1]
-	}
-	// The chosen disc's: a missing one can only go.
-	n := 0
-	put :: proc(l: ^State, n: ^int, i: Popup_Item) {
-		l.popup_buf[n^] = i
-		n^ += 1
-	}
-	if len(l.about) > 0 {
-		d := l.about[l.sel]
-		if !d.missing {
-			if .Settings in l.can {
-				put(l, &n, .Settings)
-			}
-			if .All_Settings in l.can {
-				put(l, &n, .All_Settings)
-			}
-			if .Export in l.can {
-				put(l, &n, .Export)
-			}
-		}
-		if d.removable {
-			put(l, &n, .Remove)
-		}
-	}
-	if .Pick in l.can {
-		put(l, &n, .Insert)
-	}
-	put(l, &n, .Close)
-	return l.popup_buf[:n]
-}
-
-// Apply action a to the open popup.
-@(private = "file")
-popup_step :: proc(l: ^State, a: Action) -> Command {
-	items := popup_items(l)
-	assert(len(items) > 0, "an open popup has rows")
-	#partial switch a {
-	case .Up:
-		l.popup_row = (l.popup_row + len(items) - 1) % len(items)
-	case .Down:
-		l.popup_row = (l.popup_row + 1) % len(items)
-	case .Back:
-		l.popup = .None
-	case .Ok:
-		item := items[clamp(l.popup_row, 0, len(items) - 1)]
-		l.popup = .None
-		return popup_pick(l, item)
-	}
-	return .None
-}
-
-// Do what row item picks, the popup closed: the action step does
-// for its keys, but Remove, which asks first when it would remove.
-@(private = "file")
-popup_pick :: proc(l: ^State, item: Popup_Item) -> Command {
-	switch item {
-	case .Settings:
-		return step(l, .Menu)
-	case .All_Settings:
-		// A missing disc's Menu toasts and stays on the list.
-		cmd := step(l, .Menu)
-		if l.screen == .Settings {
-			cmd = step(l, .Menu)
-		}
-		return cmd
-	case .Export:
-		return step(l, .Export)
-	case .Remove:
-		if len(l.about) > 0 && l.about[l.sel].removable {
-			l.popup, l.popup_row = .Confirm, 0
-			return .None
-		}
-		return step(l, .Remove) // its toast says why not
-	case .Clear, .Remove_Yes:
-		return step(l, .Remove)
-	case .Scope:
-		return step(l, .Menu)
-	case .Library:
-		return step(l, .Back)
-	case .Insert:
-		return .Add
-	case .Keep, .Close:
-	}
-	return .None
-}
-
-// Row item's text.
-popup_label :: proc(l: ^State, item: Popup_Item) -> string {
-	if item == .Scope {
-		return "Settings for all discs" if l.scope == .Disc else "Settings for this disc"
-	}
-	return POPUP_LABELS[item]
-}
-
-// The popup's words over its rows: a heading, the game or what else it is for,
-// and lines of text, in temp memory.
-popup_words :: proc(l: ^State) -> (heading, of: string, lines: []string) {
-	if len(l.games) == 0 {
-		return
-	}
-	of = l.games[l.game].title
-	switch l.popup {
-	case .None:
-	case .Actions:
-		heading = "Options"
-		if l.screen == .Settings && l.row < len(l.rows) {
-			heading, of = l.rows[l.row].label, "All discs" if l.scope == .Global else of
-		}
-	case .Confirm:
-		heading = "Remove this disc?"
-		lines = make([]string, 1, context.temp_allocator)
-		lines[0] = "Its saves are kept." if l.about[l.sel].missing else "The disc image and the saves are kept."
-	case .Saves:
-		heading = "Saves"
-		lines = l.card_lines
-	}
-	return
-}
-
 // Show message t until the next action, cut to fit toast_buf.
 say :: proc(l: ^State, t: string, bad := false) {
 	n := copy(l.toast_buf[:], t)
@@ -715,8 +607,8 @@ say :: proc(l: ^State, t: string, bad := false) {
 // Select list row i, kept within the list, with the disc its game has
 // chosen.
 select_row :: proc(l: ^State, row: int) -> Command {
-	if l.insert {
-		l.insert, l.turn_from = false, l.vblank
+	if l.insert || l.on_resume {
+		l.insert, l.on_resume, l.turn_from = false, false, l.vblank
 	}
 	return go(l, row)
 }
@@ -758,6 +650,11 @@ insert_at :: proc(l: ^State, x, y: int) -> bool {
 	return grid_at(l, x, y) == len(l.games)
 }
 
+// Whether picture point (x, y) is on the Continue row.
+resume_at :: proc(l: ^State, x, y: int) -> bool {
+	return l.screen == .List && l.resume.title != "" && rect_has(l.layout.resume, x, y)
+}
+
 @(private = "file")
 grid_at :: proc(l: ^State, x, y: int) -> int {
 	lo := l.layout
@@ -782,7 +679,7 @@ moves :: proc(l: ^State, i: int) -> bool {
 	if i >= len(l.icons) || l.icons[i].kind == .None || l.rest {
 		return false
 	}
-	if i == l.game && !l.insert {
+	if chosen(l, i) {
 		return true
 	}
 	return icon_pace(l.icons[i].frames) > 0 && l.icons[i].kind == .PS1
@@ -794,7 +691,7 @@ moves :: proc(l: ^State, i: int) -> bool {
 next_frame :: proc(l: ^State) -> int {
 	lo := l.layout
 	// Under a popup the grid stands still.
-	if l.screen != .List || l.popup != .None {
+	if l.screen != .List || l.popup != .None || l.room.on {
 		return -1
 	}
 	first := l.top * lo.cols
@@ -804,7 +701,7 @@ next_frame :: proc(l: ^State) -> int {
 		if l.rest {
 			break
 		}
-		if l.icons[i].kind != .None && i == l.game && !l.insert {
+		if l.icons[i].kind != .None && chosen(l, i) {
 			// Every frame pace is a multiple of the spin's.
 			per = SPIN_VBLANKS
 		}

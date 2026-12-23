@@ -8,7 +8,7 @@ const [, , wasm, dir] = process.argv;
 const { instance } = await WebAssembly.instantiate(readFileSync(wasm), {});
 const m = instance.exports;
 const bytes = readFileSync(dir + "/calls.bin");
-const TAKES = new Set(["library", "cover", "icon_ps1", "icon_ps2", "font", "settings", "saves", "notice", "panel", "options", "resume", "version", "room"]);
+const TAKES = new Set(["library", "cover", "icon_ps1", "icon_ps2", "font", "settings", "saves", "notice", "panel", "options", "resume", "version", "room", "heading"]);
 let size = [0, 0], shots = 0, bad = 0, drawing = 0;
 
 for (const line of readFileSync(dir + "/calls.txt", "utf8").trim().split("\n")) {
@@ -31,6 +31,8 @@ for (const line of readFileSync(dir + "/calls.txt", "utf8").trim().split("\n")) 
 	if (name === "draw") drawing += performance.now() - t;
 	if (name === "size") size = args;
 	let same = got === want;
+	if (name === "words") same = Buffer.from(m.memory.buffer, got, m.words_len()).equals(data);
+	if (name === "pad") same = createHash("sha256").update(new Uint8Array(m.memory.buffer, got, args[1] * args[2] * 4)).digest().equals(data);
 	if (same && name === "draw") {
 		shots++;
 		const px = Buffer.from(m.memory.buffer, m.pixels(), size[0] * size[1] * 4);

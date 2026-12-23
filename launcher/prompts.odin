@@ -159,7 +159,12 @@ foot_buttons :: proc(l: ^State, dev: Device, buf: []Foot_Button) -> (out: []Foot
 	} else {
 		// A finger drags the grid, and needs no button to page.
 		paged := grid_lines(l) > lo.grid_rows && l.device != .Touch
-		hints = list_hints(inserting(l), len(l.about) > 0 && l.about[l.sel].missing, len(l.games[l.game].discs) if len(l.games) > 0 else 0, paged, hb[:])
+		if l.on_resume {
+			hb[0] = {{.Enter, .None}, {.Pad_A, .None}, "Continue", .Ok}
+			hints = hb[:1]
+		} else {
+			hints = list_hints(inserting(l), len(l.about) > 0 && l.about[l.sel].missing, len(l.games[l.game].discs) if len(l.games) > 0 else 0, paged, hb[:])
+		}
 	}
 	pad := 6 * lo.u // round each, for a finger
 	gap := 42 * lo.u - 2 * pad if lo.large else 10 * lo.u
@@ -279,21 +284,22 @@ draw_prompt :: proc(cv: Canvas, lo: Layout, p: Prompt, dev: Device, cx, cy, w: f
 	}
 }
 
-// A face button's shape in its colour, `half` from its middle to its edge.
-draw_symbol :: proc(cv: Canvas, b: Face, cx, cy, half, thick: f32) {
+// A face button's shape in its colour, `half` from its middle to its edge; in
+// black for what goes under it.
+draw_symbol :: proc(cv: Canvas, b: Face, cx, cy, half, thick: f32, under := false) {
 	#partial switch b {
 	case .Cross:
 		d := 0.82 * half
-		paint_lines(cv, {{{cx - d, cy - d}, {cx + d, cy + d}}, {{cx - d, cy + d}, {cx + d, cy - d}}}, thick, .Cross)
+		paint_lines(cv, {{{cx - d, cy - d}, {cx + d, cy + d}}, {{cx - d, cy + d}, {cx + d, cy - d}}}, thick, .Black if under else .Cross)
 	case .Circle:
-		paint_ring(cv, cx, cy, 0.95 * half, thick, .Circle)
+		paint_ring(cv, cx, cy, 0.95 * half, thick, .Black if under else .Circle)
 	case .Square:
 		d := 0.8 * half
 		a, b, c, e := [2]f32{cx - d, cy - d}, [2]f32{cx + d, cy - d}, [2]f32{cx + d, cy + d}, [2]f32{cx - d, cy + d}
-		paint_lines(cv, {{a, b}, {b, c}, {c, e}, {e, a}}, thick, .Square)
+		paint_lines(cv, {{a, b}, {b, c}, {c, e}, {e, a}}, thick, .Black if under else .Square)
 	case .Triangle:
 		// Its middle a little low, or it looks high.
 		a, b, c := [2]f32{cx, cy - 0.98 * half}, [2]f32{cx + half, cy + 0.72 * half}, [2]f32{cx - half, cy + 0.72 * half}
-		paint_lines(cv, {{a, b}, {b, c}, {c, a}}, thick, .Triangle)
+		paint_lines(cv, {{a, b}, {b, c}, {c, a}}, thick, .Black if under else .Triangle)
 	}
 }

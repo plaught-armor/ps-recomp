@@ -23,7 +23,7 @@ l: ui.State
 given: [dynamic]u8 // what the page writes (input)
 // The games and all they hold, and each panel's words, let go when others come.
 @(private = "file")
-library_arena, rows_arena, cards_arena, temp_arena: runtime.Arena
+library_arena, rows_arena, cards_arena, panel_arena, options_arena, room_arena, temp_arena: runtime.Arena
 @(private = "file")
 covers: []Cover
 @(private = "file")
@@ -34,6 +34,16 @@ px, rgba: []u32
 changed: [len(ui.View{}.damage)][4]i32
 @(private = "file")
 now: u64
+// A panel over the game's own picture (over).
+@(private = "file")
+is_over: bool
+@(private = "file")
+white, art: []u32
+@(private = "file")
+listed: [dynamic]u8 // words
+// What a finger down asked for that a page may only do when it is lifted.
+@(private = "file")
+owed: ui.Command
 @(private = "file")
 fault_text: [256]u8
 
@@ -92,9 +102,9 @@ init :: proc "c" (flags: i32) {
 			#force_no_inline runtime._startup_runtime()
 		}
 		temp_arena.backing_allocator = context.allocator
-		library_arena.backing_allocator = context.allocator
-		rows_arena.backing_allocator = context.allocator
-		cards_arena.backing_allocator = context.allocator
+		for a in ([?]^runtime.Arena{&library_arena, &rows_arena, &cards_arena, &panel_arena, &options_arena, &room_arena}) {
+			a.backing_allocator = context.allocator
+		}
 	}
 	ui.destroy(&l)
 	l.icon_arena.backing_allocator = context.allocator
@@ -110,6 +120,7 @@ init :: proc "c" (flags: i32) {
 		}
 		return
 	}
+	is_over, owed = false, .None
 	free_games()
 }
 
@@ -201,7 +212,7 @@ library :: proc "c" (n: i32) {
 			index[d] = d
 			serial, check := field(&line), field(&line)
 			flags, _ := strconv.parse_int(field(&line), 10)
-			l.about[d] = {serial, check, flags & 1 != 0, flags & 2 != 0}
+			l.about[d] = {serial = serial, check = check, missing = flags & 1 != 0, removable = flags & 10 != 0, copied = flags & 8 != 0, resumes = flags & 4 != 0, note = field(&line)}
 			d += 1
 			l.games[g].discs = index[first:d]
 		}
@@ -236,7 +247,12 @@ library :: proc "c" (n: i32) {
 @(export = WASM)
 choose :: proc "c" (game, disc: i32) {
 	context = setup()
-	if game >= 0 && int(game) < len(l.games) {
+	if game < 0 {
+		// The place to go on from.
+		l.on_resume = l.resume.title != ""
+		return
+	}
+	if int(game) < len(l.games) {
 		g := l.games[game]
 		ui.pick(&l, g.discs[clamp(int(disc), 0, len(g.discs) - 1)])
 		ui.select_row(&l, int(game))
@@ -331,6 +347,9 @@ notice :: proc "c" (n, bad: i32) {
 ACTIONS := [?]ui.Action{.None, .Up, .Down, .Left, .Right, .Page_Up, .Page_Down, .Ok, .Launch, .Add, .Back, .Menu, .Remove, .Export, .Prev_Disc, .Next_Disc, .Actions, .Saves, .Scroll_Up, .Scroll_Down}
 
 @(private = "file")
+GESTURE :: bit_set[ui.Command]{.Launch, .Restart, .Add, .Export, .Row, .Continue}
+
+@(private = "file")
 do_action :: proc(a: ui.Action) -> i32 {
 	cmd := ui.step(&l, a)
 	free_all(context.temp_allocator)
@@ -361,13 +380,30 @@ pointer :: proc "c" (kind: i32, x, y: f32, clicks: i32, ms: f64) -> i32 {
 	switch kind {
 	case 0:
 		cmd: ui.Command
+		owed = .None
 		a, cmd = ui.pointer_down(&l, int(x), int(y), int(clicks), now)
+		if a == .None {
+			return i32(cmd)
+		}
+		// A page may open a picker, play sound or fill the screen only when the
+		// finger is lifted: it gets those then.
+		c := ui.Command(do_action(a))
+		if c in GESTURE {
+			owed = c
+			return 0
+		}
+		return i32(c)
 	case 1:
 		a = ui.pointer_move(&l, int(x), int(y))
 	case 2:
 		a = ui.pointer_up(&l)
+		if owed != .None {
+			c := owed
+			owed = .None
+			return i32(c)
+		}
 	case 3:
-		l.press = {}
+		l.press, owed = {}, .None
 	}
 	return do_action(a) if a != .None else 0
 }
@@ -388,6 +424,9 @@ next :: proc "c" (ms: f64) -> i32 {
 	context = setup()
 	at := u64(max(ms, 0))
 	wait := ui.press_wait(&l, at)
+	if l.room.on {
+		return -1 if l.room.still else i32(ui.ROOM_PACE)
+	}
 	if n := ui.next_frame(&l); n >= 0 {
 		t := max(int((l.vblank + u64(n)) * ui.PAL_VBLANK_MS) - int(at), 1)
 		wait = t if wait < 0 else min(wait, t)
@@ -403,6 +442,9 @@ draw :: proc "c" (ms: f64) -> i32 {
 	}
 	now = u64(max(ms, 0))
 	ui.clock(&l, now)
+	if is_over {
+		return draw_panel_over()
+	}
 	ui.draw(&l, px)
 	free_all(context.temp_allocator)
 	if l.view.everything {
@@ -419,6 +461,23 @@ draw :: proc "c" (ms: f64) -> i32 {
 		}
 	}
 	return i32(n)
+}
+
+// The open panel and nothing else, with its opacity.
+@(private = "file")
+draw_panel_over :: proc() -> i32 {
+	if len(white) != len(px) {
+		delete(white)
+		white = make([]u32, len(px))
+	}
+	ui.draw_over(&l, px, white)
+	free_all(context.temp_allocator)
+	l.view.onto = nil
+	for c, i in px {
+		rgba[i] = c & 0xff000000 | c >> 16 & 0xff | c & 0xff00 | c << 16 & 0xff0000
+	}
+	changed[0] = {0, 0, i32(l.layout.w), i32(l.layout.h)}
+	return 1
 }
 
 // Put a part of the picture in the order a canvas has: red, green, blue, 255.
@@ -459,6 +518,270 @@ get :: proc "c" (what: i32) -> i32 {
 		return i32(l.scope)
 	case 6:
 		return 1 if l.popup != .None || l.screen != .List else 0
+	case 7:
+		return i32(l.picked)
+	case 8:
+		return i32(l.turn)
 	}
 	return 0
+}
+
+// Rows of the page's own: "row", its id, its label, its value and its flags.
+@(private = "file")
+row_read :: proc(line: ^string) -> (r: ui.Row) {
+	r.id, _ = strconv.parse_int(field(line), 10)
+	r.label, r.value = field(line), field(line)
+	flags, _ := strconv.parse_int(field(line), 10)
+	r.flags = transmute(bit_set[ui.Row_Flag])u8(flags & 31)
+	return
+}
+
+@(export = WASM)
+panel :: proc "c" (n: i32) {
+	context = setup()
+	if n <= 0 {
+		ui.panel_show(&l, nil)
+		return
+	}
+	// The one shown now still tells which row is chosen.
+	@(static) other: runtime.Arena
+	other.backing_allocator = context.allocator
+	other, panel_arena = panel_arena, other
+	alloc := clear_arena(&panel_arena)
+	str := strings.clone(took(n), alloc)
+	lines, rows := make([dynamic]string, alloc), make([dynamic]ui.Row, alloc)
+	p: ui.Panel
+	for whole in strings.split_lines_iterator(&str) {
+		line := whole
+		switch field(&line) {
+		case "head":
+			p.heading = line
+		case "sub":
+			p.of = line
+		case "text":
+			append(&lines, line)
+		case "row":
+			append(&rows, row_read(&line))
+		}
+	}
+	p.lines, p.rows = lines[:], rows[:]
+	ui.panel_show(&l, &p)
+	free_all(context.temp_allocator)
+}
+
+@(export = WASM)
+choose_row :: proc "c" (id: i32) {
+	context = setup()
+	ui.panel_choose(&l, int(id))
+	free_all(context.temp_allocator)
+}
+
+@(export = WASM)
+options :: proc "c" (n: i32) {
+	context = setup()
+	alloc := clear_arena(&options_arena)
+	str := strings.clone(took(n), alloc)
+	rows := make([dynamic]ui.Row, alloc)
+	for whole in strings.split_lines_iterator(&str) {
+		line := whole
+		if field(&line) == "row" {
+			append(&rows, row_read(&line))
+		}
+	}
+	l.extra = rows[:]
+}
+
+@(export = WASM)
+over :: proc "c" (on: i32) {
+	is_over = on != 0
+	l.view.onto = nil
+}
+
+// What stands on the library whatever is chosen, each kept in steady.
+@(private = "file")
+steady: struct {
+	title, when_, version, name: string,
+	rgb:                         []u8,
+}
+
+@(private = "file")
+steady_show :: proc() {
+	l.version, l.name = steady.version, steady.name
+	l.resume.title, l.resume.when_, l.resume.rgb = steady.title, steady.when_, steady.rgb
+	l.on_resume &&= steady.title != ""
+	l.view.age += 1
+	if l.layout.w > 0 {
+		ui.resize(&l, l.layout.w, l.layout.h, l.dpi)
+	}
+	free_all(context.temp_allocator)
+}
+
+@(export = WASM)
+resume :: proc "c" (n, w, h: i32) {
+	context = setup()
+	delete(steady.title)
+	delete(steady.when_)
+	delete(steady.rgb)
+	steady.title, steady.when_, steady.rgb = "", "", nil
+	l.resume.w, l.resume.h = 0, 0
+	line := took(n)
+	steady.title = strings.clone(field(&line))
+	steady.when_ = strings.clone(line)
+	if size := int(w) * int(h) * 3; w > 0 && h > 0 && int(n) + size <= len(given) {
+		steady.rgb = make([]u8, size)
+		copy(steady.rgb, given[n:])
+		l.resume.w, l.resume.h = int(w), int(h)
+	}
+	steady_show()
+}
+
+@(export = WASM)
+version :: proc "c" (n: i32) {
+	context = setup()
+	delete(steady.version)
+	steady.version = strings.clone(took(n))
+	steady_show()
+}
+
+@(export = WASM)
+heading :: proc "c" (n: i32) {
+	context = setup()
+	delete(steady.name)
+	steady.name = strings.clone(took(n))
+	steady_show()
+}
+
+@(export = WASM)
+inset :: proc "c" (top, right, bottom, left: i32) {
+	context = setup()
+	l.inset = {int(top), int(right), int(bottom), int(left)}
+	steady_show()
+}
+
+@(export = WASM)
+room :: proc "c" (n: i32) {
+	context = setup()
+	if n <= 0 {
+		l.room.on = false
+		l.view.onto = nil
+		return
+	}
+	alloc := clear_arena(&room_arena)
+	str := strings.clone(took(n), alloc)
+	r := ui.Room{on = true, progress = -1, ms = l.room.ms}
+	buttons := 0
+	for whole in strings.split_lines_iterator(&str) {
+		line := whole
+		switch field(&line) {
+		case "step":
+			r.step = line
+		case "title":
+			r.title = line
+		case "detail":
+			r.detail = line
+		case "note":
+			r.note = line
+		case "progress":
+			if v, ok := strconv.parse_f64(line); ok {
+				r.progress = f32(v)
+			}
+		case "button":
+			if buttons < len(r.buttons) {
+				id, _ := strconv.parse_int(field(&line), 10)
+				r.buttons[buttons] = {id, line}
+				buttons += 1
+			}
+		case "still":
+			r.still = true
+		}
+	}
+	ui.room_show(&l, r)
+}
+
+@(export = WASM)
+words :: proc "c" () -> rawptr {
+	context = setup()
+	words_list()
+	return raw_data(listed)
+}
+
+@(export = WASM)
+words_len :: proc "c" () -> i32 {
+	return i32(len(listed))
+}
+
+// Another number when words has other words, or puts them elsewhere.
+@(export = WASM)
+words_rev :: proc "c" () -> i32 {
+	context = setup()
+	words_list()
+	h := u32(0x811c9dc5)
+	for b in listed {
+		h = (h ~ u32(b)) * 0x01000193
+	}
+	return i32(h & 0x7fffffff)
+}
+
+@(private = "file")
+words_list :: proc() {
+	clear(&listed)
+	if l.layout.w <= 0 {
+		return
+	}
+	NAMES := [ui.Word_Kind]string{.Heading = "heading", .Text = "text", .Button = "button", .Game = "game", .Row = "row", .Disc = "disc"}
+	number :: proc(n: int) {
+		buf: [24]u8
+		append(&listed, '\t')
+		append(&listed, strconv.write_int(buf[:], i64(n), 10))
+	}
+	for w in ui.words(&l) {
+		append(&listed, NAMES[w.kind])
+		number(w.id)
+		append(&listed, '\t')
+		for i in 0 ..< len(w.label) {
+			// A line of its own, whatever a title holds.
+			append(&listed, w.label[i] if w.label[i] >= ' ' else ' ')
+		}
+		for v in ([?]int{w.r.x, w.r.y, w.r.w, w.r.h}) {
+			number(v)
+		}
+		flags := 0
+		for f, i in ([?]ui.Word_Flag{.Chosen, .Off, .On, .Bad}) {
+			flags |= 1 << uint(i) if f in w.flags else 0
+		}
+		number(flags)
+		append(&listed, '\n')
+	}
+	free_all(context.temp_allocator)
+}
+
+@(export = WASM)
+press :: proc "c" (id: i32) -> i32 {
+	context = setup()
+	l.input_at = now
+	cmd := ui.press(&l, int(id))
+	free_all(context.temp_allocator)
+	return i32(cmd)
+}
+
+@(export = WASM)
+pad :: proc "c" (kind, w, h, skin, held: i32) -> rawptr {
+	context = setup()
+	delete(art)
+	art = make([]u32, max(int(w) * int(h), 1))
+	if kind >= 0 && kind <= i32(max(ui.Pad_Part)) && w > 0 && h > 0 {
+		look: bit_set[ui.Pad_Skin]
+		if skin & 1 != 0 {
+			look += {.PS1}
+		}
+		if skin & 2 != 0 {
+			look += {.Over}
+		}
+		ui.pad_art(art, int(w), int(h), ui.Pad_Part(kind), look, held != 0)
+		for &c in art {
+			c = c & 0xff00ff00 | c >> 16 & 0xff | c << 16 & 0xff0000
+		}
+	}
+	free_all(context.temp_allocator)
+	return raw_data(art)
 }
