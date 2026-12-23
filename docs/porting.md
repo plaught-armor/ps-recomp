@@ -414,6 +414,9 @@ in its own directory. What the build does differently from a native port:
   or the conversion can fail: do not rely on a patch for more than looks.
 - **32 bits.** `int` and pointers have 32 bits in wasm32. Keep guest
   addresses in `u32` and print them as `u32`.
+- **Maths.** There is no C library: LLVM's calls to one are answered by
+  `core/libm_wasi.odin`, and one it does not have leaves the page unable to
+  start (`Import "env" "<name>"`). Add it there.
 - **No `fork`, threads or Vulkan.** `host.preload_fork` returns false;
   work done ahead in a child must also work when needed. The picture is
   drawn on the CPU: leave `render.hardware_renderer` false.
