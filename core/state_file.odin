@@ -86,8 +86,13 @@ state_descs: [dynamic][]u8
 @(private = "file")
 state_nonce: u64
 
-@(private = "file")
+@(private)
 state_buf: [dynamic]u8
+
+// What state_build reserves past the regions and areas: the hooks' data (4
+// MiB of GS memory), the encoded objects and the type tables.
+@(private = "file")
+STATE_ROOM :: 7 << 20
 
 // One region's encoding, before it is known to succeed.
 @(private = "file")
@@ -307,10 +312,32 @@ state_section_end :: proc(d: ^[dynamic]u8, at: int) {
 // From snap_serve, with the host's allocator set.
 @(private)
 state_save :: proc(path: string) {
-	snap_quiet()
 	t := time.tick_now()
+	d := state_build()
+	if err := os.write_entire_file(path, d); err != nil {
+		fmt.eprintfln("state: cannot write %s: %v", path, err)
+		return
+	}
+	// The vblank too: FRAMES and shots count vblanks, PS_STATE presented frames.
+	fmt.eprintfln("state: saved %s at frame %d (vblank %d), %d KiB in %.2f ms", path, state_frame, vblank, len(d) >> 10,
+		time.duration_milliseconds(time.tick_since(t)))
+}
+
+// A state file's bytes for the machine as it is now, in state_buf until the
+// next one.
+@(private)
+state_build :: proc() -> []u8 {
+	snap_quiet()
 	d := &state_buf
 	clear(d)
+	// Room for the whole file at once: grown by doubling, the buffer would
+	// take twice its size, and wasm memory never shrinks.
+	if cap(d) == 0 {
+		n := STATE_ROOM
+		for a in snap_areas {n += len(a)}
+		for r in snap_regions {n += len(r)}
+		reserve(d, n)
+	}
 	h := state_header()
 	put_value(d, &h)
 	s := state_section_begin(d, "plain")
@@ -338,13 +365,7 @@ state_save :: proc(path: string) {
 		if snap_region_info[i].ti != nil && region_in(i) {put_record(d, snap_region_info[i].name, region_hash(i), state_descs[i])}
 	}
 	state_section_end(d, s)
-	if err := os.write_entire_file(path, d[:]); err != nil {
-		fmt.eprintfln("state: cannot write %s: %v", path, err)
-		return
-	}
-	// The vblank too: FRAMES and shots count vblanks, PS_STATE presented frames.
-	fmt.eprintfln("state: saved %s at frame %d (vblank %d), %d KiB in %.2f ms", path, state_frame, vblank, len(d) >> 10,
-		time.duration_milliseconds(time.tick_since(t)))
+	return d[:]
 }
 
 // The codec section: every region that holds pointers and encodes. Returns
@@ -782,27 +803,35 @@ state_check_pointers :: proc(parts: ^State_Parts) -> string {
 // From snap_serve, with the host's allocator set.
 @(private)
 state_load :: proc(path: string) {
-	snap_quiet()
-	t := time.tick_now()
 	data, err := os.read_entire_file(path, context.allocator)
 	if err != nil {
 		fmt.eprintfln("state: cannot read %s: %v", path, err)
 		return
 	}
 	defer delete(data)
+	state_load_bytes(path, data)
+}
+
+// Load a state file's bytes, named name in what is printed; false, after
+// saying why, with nothing changed.
+@(private)
+state_load_bytes :: proc(name: string, data: []u8) -> bool {
+	snap_quiet()
+	t := time.tick_now()
 	defer state_cross = false
 	parts: State_Parts
 	if why := state_check(data, &parts); why != "" {
-		fmt.eprintfln("state: %s not loaded: %s", path, why)
-		return
+		fmt.eprintfln("state: %s not loaded: %s", name, why)
+		return false
 	}
 	for n in parts.notes {fmt.eprintfln("state: %s", n)}
 	if why := state_apply(&parts); why != "" {
-		fmt.eprintfln("state: %s not loaded: %s", path, why)
-		return
+		fmt.eprintfln("state: %s not loaded: %s", name, why)
+		return false
 	}
-	fmt.eprintfln("state: loaded %s%s, %d KiB in %.2f ms", path, " (a FLAT build's)" if state_cross else "", len(data) >> 10,
+	fmt.eprintfln("state: loaded %s%s, %d KiB in %.2f ms", name, " (a FLAT build's)" if state_cross else "", len(data) >> 10,
 		time.duration_milliseconds(time.tick_since(t)))
+	return true
 }
 
 // Put a checked file's state in place: records in build order (checked),

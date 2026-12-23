@@ -434,6 +434,7 @@ vblank_work :: proc() {
 	cpu.prof_end(.PRESENT, pt)
 	core.compat_vblank(u64(vblank), w > 0 && h > 0, mem.ram)
 	if vblog[1] > 0 && frame >= vblog[0] && frame <= vblog[1] {vblog_line(w, h)}
+	core.state_host_frame(u64(frame))
 	if w > 0 && h > 0 {
 		frame += 1
 		if stats || core.gamedata.on {stats_frame()}

@@ -45,6 +45,8 @@ Snap_Op :: enum {
 	Rewind, // rollback: go back rb_back frames
 	State_Save, // write a state file to state_path (state_file.odin)
 	State_Load, // load the state file at state_path
+	Host_Save, // hand a state file to the host's store (state_host.odin)
+	Host_Load, // load the state file the host's store holds
 }
 
 // Set by the host at a frame boundary: the operation done (at the
@@ -345,6 +347,8 @@ snap_serve :: proc() {
 	case .State_Load:
 		state_load(state_path)
 		heap_trim()
+	case .Host_Save: state_host_save()
+	case .Host_Load: state_host_load()
 	}
 	snap_op = .None
 }
