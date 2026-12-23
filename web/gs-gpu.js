@@ -26,7 +26,7 @@ const PAGES = 512;
 const STATE_WORDS = 64;
 const TILE = 16;
 
-const SHADERS = ["core", "pixel", "raster", "serial", "mem", "probe", "show"];
+const SHADERS = ["core", "pixel", "raster", "serial", "ordered", "mem", "probe", "show"];
 
 // The state's fields a pipeline may have compiled in: word (0: gA, 1: gB),
 // shift and width. gs-gpu-pixel.wgsl reads each as F_<name>().
@@ -184,6 +184,17 @@ function wrapOne(i, mode, size, mn, mx) {
 	return (i & mn) | mx;
 }
 
+// Which filters a state's samples of level 0 may take: MMAG's, or MMIN's.
+function filters(st) {
+	const mmin = st.s[39];
+	const flat = (st.flags & F_FLAT) !== 0;
+	const down = !flat && (mmin === 1 || mmin >= 4);
+	return {
+		near: (st.flags & F_BILINEAR) === 0 || (!flat && !down),
+		bil: (st.flags & F_BILINEAR) !== 0 || down,
+	};
+}
+
 // ------------------------------------------------------------------- state
 
 const f64 = new Float64Array(1);
@@ -203,11 +214,17 @@ class State {
 		this.batch = -1; // the batch its texture is registered in
 	}
 
+	// The state as it is, whatever its slot is set to later.
+	kept() {
+		return (this.copy ??= Object.assign(Object.create(State.prototype), this, { s: this.s.slice() }));
+	}
+
 	set(words, at) {
 		const s = this.s;
 		s.set(words.subarray(at, at + STATE_WORDS));
 		this.epoch = -1;
 		this.batch = -1;
+		this.copy = null;
 		const f = s[0];
 		this.flags = f;
 		this.fbp = s[1];
@@ -301,6 +318,7 @@ function prelude(k) {
 		`const BIGTRI = ${k.big};`,
 		`const HAS_TRI = ${k.tri};`,
 		`const SNAP = ${k.snap};`,
+		`const ORDERED = ${k.ordered ?? false};`,
 	];
 	for (const name in SPEC) {
 		const [w, sh, n] = SPEC[name];
@@ -370,7 +388,9 @@ class PassTimes {
 // ------------------------------------------------------------------- GsGpu
 
 const ARENA_WORDS = 1 << 22; // 16 MiB: a submission's records, at most
-const ARENA_SLACK = 1 << 17; // room a primitive and a flush can take
+// Pixels ordered() schedules at once, two words each.
+const ORDER_PIXELS = 1 << 17;
+const ARENA_SLACK = (1 << 17) + 2 * ORDER_PIXELS; // room a primitive and a flush can take
 const MAX_TARGETS = 8;
 const UNIFORM_STEP = 256;
 const UNIFORMS = 4096; // dispatches a submission, at most
@@ -478,7 +498,7 @@ export class GsGpu {
 		this.screenAt = 0; // which half of `screen` holds the last picture
 		this.shown = null;
 		this.unknownOps = new Set();
-		this.stats = { batches: 0, prims: 0, pairs: 0, dispatches: 0, serial: 0, snaps: 0, uploads: 0, submits: 0, special: 0, own: 0 };
+		this.stats = { batches: 0, prims: 0, pairs: 0, dispatches: 0, serial: 0, ordered: 0, steps: 0, snaps: 0, uploads: 0, submits: 0, special: 0, own: 0 };
 	}
 
 	async init() {
@@ -511,13 +531,14 @@ export class GsGpu {
 		await this.probe();
 		if (this.opts.soft) this.soft = true;
 		const mem = this.module(`const SOFT = false;\n${this.shaders.core}${this.shaders.mem}`);
-		const [upload, copy, scanout, raster, snap, serial] = await Promise.all([
+		const [upload, copy, scanout, raster, snap, serial, ordered] = await Promise.all([
 			this.pipeline(mem, "upload"), this.pipeline(mem, "copy"), this.pipeline(mem, "scanout"),
 			this.compile({ ...GENERIC, soft: this.soft, snap: false }, "raster"),
 			this.compile({ ...GENERIC, soft: this.soft, snap: true }, "raster"),
 			this.compile({ ...GENERIC, soft: this.soft, snap: false }, "serial"),
+			this.compile({ ...GENERIC, soft: this.soft, snap: true, ordered: true }, "ordered"),
 		]);
-		this.fixed = { upload, copy, scanout, raster, snap, serial };
+		this.fixed = { upload, copy, scanout, raster, snap, serial, ordered };
 		if (this.opts.canvas) await this.attach(this.opts.canvas);
 		if (this.opts.timestamps && d.features.has("timestamp-query")) this.times = new PassTimes(d);
 	}
@@ -583,6 +604,7 @@ export class GsGpu {
 
 	// Records a dispatch of n workgroups: U.first, U.count, U.a, U.b, and v.
 	dispatch(pipe, n, first, count, a = 0, b = 0, y0 = 0, y1 = 0, v = null, ny = 1) {
+		if (this.nUniform === UNIFORMS) this.send();
 		const o = (this.nUniform * UNIFORM_STEP) / 4;
 		const u = this.uniforms;
 		u[o] = first;
@@ -602,8 +624,15 @@ export class GsGpu {
 	// follow it.
 	submit(extra) {
 		this.flush();
-		const d = this.device;
 		if (this.cmds.length === 0 && !extra) return;
+		this.send(extra);
+		this.at = 0;
+		this.epoch++;
+	}
+
+	// The same, but the arena's records stay for what follows.
+	send(extra) {
+		const d = this.device;
 		const q = d.queue;
 		if (this.at > 0) q.writeBuffer(this.arena, 0, this.words, 0, this.at);
 		if (this.nUniform > 0) q.writeBuffer(this.uniform, 0, this.uniforms, 0, (this.nUniform * UNIFORM_STEP) / 4);
@@ -632,8 +661,6 @@ export class GsGpu {
 		this.stats.submits++;
 		this.cmds.length = 0;
 		this.nUniform = 0;
-		this.at = 0;
-		this.epoch++;
 	}
 
 	// The room one more primitive or record needs, plus the lists of a flush.
@@ -754,35 +781,170 @@ export class GsGpu {
 		return fallback;
 	}
 
+	// Draws the listed primitives, whose pixels may reach each other's words,
+	// as if one pixel after another: ordered() where the CPU can tell which
+	// words each pixel touches, else one invocation.
 	flushSerial() {
 		const l = this.serialList;
 		if (l.length === 0) return;
 		this.serialList = [];
 		this.serialPixels = 0;
-		let first = this.at;
-		for (const s of l) this.words[this.at++] = s.p;
-		if (l.length > 1) {
-			this.dispatch(this.fixed.serial, 1, first, l.length, l[0].a, 0, 0, 2047);
-			return;
+		for (let i = 0; i < l.length; ) {
+			let n = i;
+			while (n < l.length && l[n].known) n++;
+			if (n > i) this.ordered(l.slice(i, n));
+			for (i = n; i < l.length && !l[i].known; i++) this.serially(l[i]);
 		}
-		const { p, a, x0, x1, y0, y1 } = l[0];
+	}
+
+	serially({ p, st, x0, x1, y0, y1 }) {
+		const first = this.at;
+		this.words[this.at++] = p;
+		this.stats.serial += (x1 - x0 + 1) * (y1 - y0 + 1);
 		const rows = Math.max(1, Math.floor(SERIAL_PIXELS / (x1 - x0 + 1)));
-		for (let y = y0; y <= y1; y += rows) {
-			if (this.nUniform > UNIFORMS - 16) { // too long for one submission: go on in the next
-				const w = this.words;
-				const keep = w.slice(p, p + TRI_WORDS), st = w.slice(keep[1], keep[1] + STATE_WORDS), clut = w.slice(keep[4], keep[4] + 512);
-				this.submit();
-				w.set(st, 0);
-				w.set(clut, STATE_WORDS);
-				keep[1] = 0;
-				keep[4] = STATE_WORDS;
-				w.set(keep, STATE_WORDS + 512);
-				first = STATE_WORDS + 512 + TRI_WORDS;
-				w[first] = STATE_WORDS + 512;
-				this.at = first + 1;
+		for (let y = y0; y <= y1; y += rows) this.dispatch(this.fixed.serial, 1, first, 1, st.a, 0, y, Math.min(y + rows - 1, y1));
+	}
+
+	// Draws primitives pixel by pixel in the GS's order, as many pixels at once as
+	// do not wait for each other. A pixel that touches a word an earlier one
+	// writes goes in a later step than it; a texel nobody earlier wrote comes
+	// from a copy of memory made first, so what overwrites it later need not
+	// wait. Each step is a dispatch over its pixels: gs-gpu-ordered.wgsl.
+	ordered(list) {
+		this.order ??= { wrote: new Uint32Array(VRAM_WORDS), read: new Uint32Array(VRAM_WORDS), serial: 0, prim: new Uint32Array(ORDER_PIXELS), at: new Uint32Array(ORDER_PIXELS), step: new Uint16Array(ORDER_PIXELS), tex: new Int32Array(8), pages: new Uint32Array(PAGES) };
+		const o = this.order;
+		const { wrote, read, tex, pages } = o;
+		const M = VRAM_WORDS - 1;
+		const top = this.at;
+		let n = 0, steps = 0, tag = 0;
+		const begin = () => {
+			// A word's step is its low 12 bits, with the run's number above.
+			if (++o.serial === 1 << 20) {
+				wrote.fill(0);
+				read.fill(0);
+				o.serial = 1;
 			}
-			this.dispatch(this.fixed.serial, 1, first, 1, a, 0, y, Math.min(y + rows - 1, y1));
+			tag = o.serial * 4096;
+			n = steps = 0;
+			pages.fill(0);
+		};
+		const end = () => {
+			if (n === 0) return;
+			if (this.at + 2 * n > ARENA_WORDS) {
+				this.send(); // the lists after `top` are done with
+				this.at = top;
+			}
+			this.snapPages(pages);
+			const count = new Uint32Array(steps + 2), w = this.words;
+			for (let i = 0; i < n; i++) count[o.step[i] + 1]++;
+			for (let i = 1; i <= steps + 1; i++) count[i] += count[i - 1];
+			const from = count.slice(), base = this.at;
+			for (let i = 0; i < n; i++) {
+				const k = base + 2 * count[o.step[i]]++;
+				w[k] = o.prim[i];
+				w[k + 1] = o.at[i];
+			}
+			this.at += 2 * n;
+			for (let k = 1; k <= steps; k++) this.dispatch(this.fixed.ordered, Math.ceil((from[k + 1] - from[k]) / 64), base + 2 * from[k], from[k + 1] - from[k], list[0].st.a);
+			this.stats.ordered += n;
+			this.stats.steps += steps;
+		};
+		begin();
+		for (const { p, st, kind, x0, y0, x1, y1 } of list) {
+			const s = st.s;
+			const F = places(s[3]), Z = st.usesZ ? places(s[7]) : null, T = st.tme ? places(s[24]) : null;
+			const texels = this.texelsOf(st, p, kind, x0, y0);
+			const scan = s[21] >= 2 ? s[21] - 2 : -1;
+			for (let y = y0; y <= y1; y++) {
+				if ((y & 1) === scan) continue;
+				for (let x = x0; x <= x1; x++) {
+					const taps = texels(x, y, tex);
+					if (taps < 0) continue;
+					if (n === ORDER_PIXELS || steps > 4000) {
+						end();
+						begin();
+					}
+					const f = (st.fbp * 64 + ((y >> F.py) * st.fbw + (x >> F.px)) * 2048 + F.word[((y & ((1 << F.py) - 1)) << F.px) | (x & 63)]) & M;
+					const z = Z === null ? -1 : (st.zbp * 64 + ((y >> Z.py) * st.fbw + (x >> Z.px)) * 2048 + Z.word[((y & ((1 << Z.py) - 1)) << Z.px) | (x & 63)]) & M;
+					let step = Math.max(wrote[f] - tag, read[f] - tag, 0);
+					if (z >= 0) step = Math.max(step, wrote[z] - tag, read[z] - tag);
+					let live = 0;
+					for (let k = 0; k < taps; k++) {
+						const u = tex[2 * k], v = tex[2 * k + 1];
+						const t = (tex[2 * k] = (s[42] * 64 + ((v >> T.py) * (s[49] >> T.half) + (u >> T.px)) * 2048 + T.word[((v & ((1 << T.py) - 1)) << T.px) | (u & ((1 << T.px) - 1))]) & M);
+						if (wrote[t] > tag) {
+							live |= 1 << k;
+							step = Math.max(step, wrote[t] - tag);
+						} else pages[t >> 11] = 1;
+					}
+					const at = tag + ++step;
+					for (let k = 0; k < taps; k++) if ((live & (1 << k)) !== 0 && read[tex[2 * k]] < at) read[tex[2 * k]] = at;
+					wrote[f] = at;
+					if (z >= 0) wrote[z] = at;
+					if (step > steps) steps = step;
+					o.prim[n] = p;
+					o.at[n] = x | (y << 11) | (live << 22);
+					o.step[n++] = step;
+				}
+			}
 		}
+		end();
+	}
+
+	// (x, y, out) => how many texels the primitive at p samples at a pixel of
+	// its box, their coordinates in out in the shader's order; 0 without a
+	// texture, -1 where it does not draw. The shader's arithmetic, in JS.
+	texelsOf(st, p, kind, x0, y0) {
+		const { words: w, ints: iw, floats: f } = this;
+		const s = st.s, fst = (st.flags & F_FST) !== 0;
+		const flat = (st.flags & F_FLAT) !== 0, mmin = s[39];
+		const put = (out, u, v, q) => {
+			let bil = (st.flags & F_BILINEAR) !== 0;
+			if (!flat) {
+				let lod = s[41] << 19;
+				if ((st.flags & F_LCM) === 0) {
+					f32[3] = q;
+					lod = (lod + (Math.min(Math.max((127 << 23) - (f32w[3] & 0x7fffffff), -(16 << 23)), 16 << 23) << s[40])) | 0;
+				}
+				if (lod > 0) bil = mmin === 1 || mmin >= 4;
+			}
+			const wx = (i) => wrapOne(i, s[30], s[25], s[32], s[33]), wy = (i) => wrapOne(i, s[31], s[26], s[34], s[35]);
+			if (!bil) {
+				out[0] = wx(Math.floor(u) | 0);
+				out[1] = wy(Math.floor(v) | 0);
+				return 1;
+			}
+			const a = Math.floor(fround(fround(u - 0.5) + 0.001953125)) | 0, b = Math.floor(fround(fround(v - 0.5) + 0.001953125)) | 0;
+			out[0] = out[4] = wx(a);
+			out[2] = out[6] = wx(a + 1);
+			out[1] = out[3] = wy(b);
+			out[5] = out[7] = wy(b + 1);
+			return 4;
+		};
+		if (kind !== 3) {
+			if (!st.tme) return () => 0;
+			const q = kind === 1 ? f[p + 10] : f[p + 16];
+			const scale = (t, size) => (fst ? t : fround(fround(t / (q || 1)) * size));
+			if (kind === 1) return (x, y, out) => put(out, scale(f[p + 8], s[25]), scale(f[p + 9], s[26]), fst ? 1 : q || 1);
+			const at = (i, k) => fround(f[p + 12 + k] + fround(f[p + 13 + k] * fround(fround(i - f[p + 8 + k]) / f[p + 9 + k])));
+			return (x, y, out) => put(out, scale(at(x, 0), s[25]), scale(at(y, 2), s[26]), fst ? 1 : q || 1);
+		}
+		const e = [0, 1, 2].map((i) => ({ x: -iw[p + 9 + 2 * i], y: iw[p + 8 + 2 * i], from: iw[p + 5 + i], k: iw[p + 36 + i] * 4294967296 + w[p + 14 + i] }));
+		const inv = (w[p + 17] * 4294967296 + w[p + 18]) * 2 ** iw[p + 19];
+		const l = [0, 0, 0];
+		return (x, y, out) => {
+			for (let i = 0; i < 3; i++) {
+				const at = e[i].x * x + e[i].y * y;
+				if (at < e[i].from) return -1;
+				l[i] = fround((at * 16 + e[i].k) * inv);
+			}
+			if (!st.tme) return 0;
+			const sum = (o, d) => fround(fround(fround(f[p + o] * l[0]) + fround(f[p + o + d] * l[1])) + fround(f[p + o + 2 * d] * l[2]));
+			const u = sum(26, 2), v = sum(27, 2);
+			if (fst) return put(out, u, v, 1);
+			const q = sum(32, 1) || 1;
+			return put(out, fround(fround(u / q) * s[25]), fround(fround(v / q) * s[26]), q);
+		};
 	}
 
 	stateAt(st) {
@@ -1101,7 +1263,7 @@ export class GsGpu {
 			}
 			this.flush();
 		}
-		if (!st.odd && this.fits(st, x0, y0, x1, y1, kind)) {
+		if (!st.odd && this.fits(st, p, x0, y0, x1, y1, kind)) {
 			if (this.serialList.length > 0) this.flush(); // no batch is open: the uploads before them, then they
 			this.enter(st, p, x0, y0, x1, y1, kind);
 			return true;
@@ -1115,7 +1277,7 @@ export class GsGpu {
 				return true;
 			}
 			this.batchReset();
-			if (this.fits(st, x0, y0, x1, y1, kind)) { // it met another's pages, not its own
+			if (this.fits(st, p, x0, y0, x1, y1, kind)) { // it met another's pages, not its own
 				if (this.serialList.length > 0) this.flushBefore();
 				this.enter(st, p, x0, y0, x1, y1, kind);
 				return true;
@@ -1123,7 +1285,7 @@ export class GsGpu {
 		}
 		if (this.nPrims > 0) {
 			this.flush();
-			if (!st.odd && this.fits(st, x0, y0, x1, y1, kind)) {
+			if (!st.odd && this.fits(st, p, x0, y0, x1, y1, kind)) {
 				this.enter(st, p, x0, y0, x1, y1, kind);
 				return true;
 			}
@@ -1135,7 +1297,7 @@ export class GsGpu {
 			this.batchReset();
 			const apart = this.ownPages(st, x0, y0, x1, y1);
 			if (texture && apart) how = this.feedback(st, p, x0, y0, x1, y1, kind);
-			else if (this.stripsKeepOrder(st, x0, y0, x1, y1, kind)) {
+			else if (this.stripsKeepOrder(st, p, x0, y0, x1, y1, kind)) {
 				this.strips(st, p, x0, y0, x1, y1, kind);
 				return false;
 			} else if (this.opts.feedback === "fast" && (x1 - x0 + 1) * (y1 - y0 + 1) > this.fastPixels) how = "live";
@@ -1143,7 +1305,7 @@ export class GsGpu {
 		}
 		if (how !== "serial") {
 			this.flush(); // the uploads and serial primitives before it
-			if (how === "snap") this.snapshot(st, kind);
+			if (how === "snap") this.snapshot(st, p, x0, y0, x1, y1, kind);
 			this.t = 0;
 			this.targets.push({ fbp: st.fbp, fbw: st.fbw, zbp: st.usesZ ? st.zbp : -1 });
 			this.enter(st, p, x0, y0, x1, y1, kind);
@@ -1154,11 +1316,11 @@ export class GsGpu {
 		}
 		const px = (x1 - x0 + 1) * (y1 - y0 + 1);
 		const l = this.serialList;
-		// A serial dispatch has one frame class.
-		if (l.length > 0 && (this.serialPixels + px > SERIAL_PIXELS || l.length >= 1024 || ((l[0].a ^ st.a) & 7) !== 0)) this.flush();
-		this.serialList.push({ p, a: st.a, x0, y0, x1, y1 });
+		// A dispatch of either kind has one frame class.
+		if (l.length > 0 && (this.serialPixels + px > ORDER_PIXELS || l.length >= 1024 || ((l[0].st.a ^ st.a) & 7) !== 0)) this.flush();
+		const known = FPSM_CLASS[st.s[3]] !== undefined && (!st.usesZ || ZPSM_CLASS[st.s[7]] !== undefined) && (!st.tme || (st.levels === 0 && LAYOUTS.has(st.s[24])));
+		this.serialList.push({ p, st: st.kept(), kind, known, x0, y0, x1, y1 });
 		this.serialPixels += px;
-		this.stats.serial += px;
 		return false;
 	}
 
@@ -1188,7 +1350,7 @@ export class GsGpu {
 	// Whether strips() draws the same: the primitive crosses its buffer's
 	// width, and no word is reached but as that explains, so not round the
 	// end of memory, nor as frame and depth both, nor as its texture.
-	stripsKeepOrder(st, x0, y0, x1, y1, kind) {
+	stripsKeepOrder(st, p, x0, y0, x1, y1, kind) {
 		const bw = st.fbw;
 		if (bw === 0 || Math.floor(x0 / (bw * 64)) === Math.floor(x1 / (bw * 64))) return false;
 		const seen = new Uint8Array(PAGES);
@@ -1196,8 +1358,8 @@ export class GsGpu {
 			const sh = tall ? 6 : 5;
 			const first = (y0 >> sh) * bw + (x0 >> 6), last = (y1 >> sh) * bw + (x1 >> 6);
 			if (last - first >= PAGES) return false;
-			for (let p = first; p <= last; p++) {
-				const q = ((bp >> 5) + p) & (PAGES - 1);
+			for (let i = first; i <= last; i++) {
+				const q = ((bp >> 5) + i) & (PAGES - 1);
 				if (seen[q] !== 0 && seen[q] !== role) return false;
 				seen[q] = role;
 			}
@@ -1208,7 +1370,7 @@ export class GsGpu {
 		if (st.tme) {
 			const bits = this.fineBits;
 			bits.fill(0);
-			this.sampled(st, bits, kind);
+			this.sampled(st, bits, kind, p, x0, y0, x1, y1);
 			for (let q = 0; q < PAGES; q++) if (bits[q] !== 0 && seen[q] !== 0) return false;
 		}
 		return true;
@@ -1229,7 +1391,7 @@ export class GsGpu {
 	// writes no page the batch samples; and it samples no page the batch or
 	// itself writes. Registers what it samples either way: a primitive that
 	// does not fit ends the batch.
-	fits(st, x0, y0, x1, y1, kind) {
+	fits(st, p, x0, y0, x1, y1, kind) {
 		const t = this.joins(st);
 		if (t < 0) return false;
 		const { pageW, pageId, readBits, readChan } = this;
@@ -1251,7 +1413,7 @@ export class GsGpu {
 			} else {
 				const bits = this.fineBits;
 				bits.fill(0);
-				this.sampled(st, bits, kind);
+				this.sampled(st, bits, kind, p, x0, y0, x1, y1);
 				for (let p = 0; p < PAGES; p++) {
 					if (bits[p] === 0) continue;
 					if ((pageW[p] & st.tchan) !== 0) {
@@ -1342,14 +1504,8 @@ export class GsGpu {
 	spriteTexels(st, p, x0, y0, x1, y1) {
 		const f = this.floats, s = st.s;
 		const fst = (st.flags & F_FST) !== 0;
-		let q = f[p + 16];
-		if (q === 0) q = 1;
-		// Filters the sample may take: MMAG's, or MMIN's.
-		const mmin = s[39];
-		const flat = (st.flags & F_FLAT) !== 0;
-		const down = !flat && (mmin === 1 || mmin >= 4);
-		const bil = (st.flags & F_BILINEAR) !== 0 || down;
-		const near = (st.flags & F_BILINEAR) === 0 || (!flat && !down);
+		const q = f[p + 16] || 1;
+		const { near, bil } = filters(st);
 		const taps = +near + 2 * +bil;
 		const axis = (out, from, to, o, a, da, size, mode, mn, mx) => {
 			const left = f[p + o], width = f[p + o + 1];
@@ -1375,6 +1531,30 @@ export class GsGpu {
 		};
 		return axis(this.us, x0, x1, 8, f[p + 12], f[p + 13], s[25], s[30], s[32], s[33]) &&
 			axis(this.vs, y0, y1, 10, f[p + 14], f[p + 15], s[26], s[31], s[34], s[35]) ? taps : 0;
+	}
+
+	// The first and last texel, before the wrap, that a sprite's pixels
+	// i0..i1 of an axis (0 x, 1 y) find: those of the two at its ends, each
+	// step from pixel to texel being monotonic. Null past i32.
+	spriteSpan(st, p, axis, i0, i1) {
+		const f = this.floats, o = p + 2 * axis;
+		const { near, bil } = filters(st);
+		let lo = Infinity, hi = -Infinity;
+		for (const i of [i0, i1]) {
+			let u = fround(f[o + 12] + fround(f[o + 13] * fround(fround(i - f[o + 8]) / f[o + 9])));
+			if ((st.flags & F_FST) === 0) u = fround(fround(u / (f[p + 16] || 1)) * st.s[25 + axis]);
+			if (!(u > -1e9 && u < 1e9)) return null;
+			if (near) {
+				lo = Math.min(lo, Math.floor(u));
+				hi = Math.max(hi, Math.floor(u));
+			}
+			if (bil) {
+				const b = Math.floor(fround(fround(u - 0.5) + 0.001953125));
+				lo = Math.min(lo, b);
+				hi = Math.max(hi, b + 1);
+			}
+		}
+		return { lo, hi };
 	}
 
 	// Marks the pages of a buffer's pixels as drawn in by `role`, or finds
@@ -1488,10 +1668,21 @@ export class GsGpu {
 		}
 	}
 
-	// The blocks the primitive in v, of n vertices, samples, from its
-	// vertices' texel coordinates; every texel its texture has when Q
-	// changes sign over it.
-	sampled(st, bits, n) {
+	// The blocks the primitive in v, of n vertices, samples: a sprite's from
+	// its corner pixels' texels, which the others lie between, any other's
+	// from its vertices' texel coordinates; every texel its texture has when
+	// Q changes sign over it.
+	sampled(st, bits, n, p, x0, y0, x1, y1) {
+		if (n === 2 && st.levels === 0) {
+			const u = this.spriteSpan(st, p, 0, x0, x1), v = this.spriteSpan(st, p, 1, y0, y1);
+			if (u && v) {
+				const s = st.s;
+				const [a, b] = wrapSpan(s[30], s[25], s[32], s[33], 0, u.lo, u.hi);
+				const [c, d] = wrapSpan(s[31], s[26], s[34], s[35], 0, v.lo, v.hi);
+				rectBlocks(bits, s[24], s[42], s[49], a, c, b, d);
+				return;
+			}
+		}
 		// draw() leaves such a triangle's vertices in its record.
 		if (n === 3 && !st.fine) return this.levelBlocks(st, bits, -Infinity, -Infinity, Infinity, Infinity);
 		const vf = this.vf;
@@ -1527,7 +1718,7 @@ export class GsGpu {
 	// "snap" all the same for a large one under opts.feedback "fast".
 	feedback(st, p, x0, y0, x1, y1, kind) {
 		const tex = new Uint32Array(PAGES), out = new Uint32Array(PAGES);
-		this.sampled(st, tex, kind);
+		this.sampled(st, tex, kind, p, x0, y0, x1, y1);
 		rectBlocks(out, st.s[3], st.fbp, st.fbw, x0, y0, x1, y1);
 		if (st.zWrite) rectBlocks(out, st.s[7], st.zbp, st.fbw, x0, y0, x1, y1);
 		let meet = false;
@@ -1587,9 +1778,9 @@ export class GsGpu {
 	}
 
 	// Copies the pages the primitive samples to the snapshot.
-	snapshot(st, kind) {
+	snapshot(st, p, x0, y0, x1, y1, kind) {
 		const bits = new Uint32Array(PAGES);
-		this.sampled(st, bits, kind);
+		this.sampled(st, bits, kind, p, x0, y0, x1, y1);
 		this.snapPages(bits);
 	}
 
