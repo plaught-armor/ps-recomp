@@ -100,9 +100,7 @@ cd: struct {
 	opened:   bool,
 	closes:   u64,
 	region:   u8,
-	// Sectors whose subchannel Q fails its check, as an .sbi file next to the
-	// image lists them: GetlocP keeps the last good one.
-	bad_q:    map[u32]struct{},
+	// The last sector whose subchannel Q was good (bad_q).
 	last_q:   u32,
 	// Sector being read out through the data FIFO.
 	fifo:     [SECTOR_SIZE]u8,
@@ -116,6 +114,12 @@ cd: struct {
 	movie_lba:   u32,
 	movie_frame: u32,
 }
+
+// Sectors whose subchannel Q fails its check, as an .sbi file next to the
+// image lists them: GetlocP keeps the last good one. The disc's, not the
+// drive's state.
+@(private)
+bad_q: map[u32]struct{}
 
 // Open the disc image: a .cue sheet, or a single-track .bin or .iso.
 cdrom_open :: proc(path: string) -> bool {
@@ -191,7 +195,7 @@ disc_region :: proc() -> u8 {
 // a 1 and ten bytes of Q.
 @(private)
 load_sbi :: proc(path: string) {
-	clear(&cd.bad_q)
+	clear(&bad_q)
 	dot := strings.last_index_byte(path, '.')
 	if dot < 0 {return}
 	f, err := disc.open_file(strings.concatenate({path[:dot], ".sbi"}, context.temp_allocator))
@@ -202,10 +206,10 @@ load_sbi :: proc(path: string) {
 	if n < 4 || string(buf[:4]) != "SBI\x00" {return}
 	for at := 4; at + 14 <= n; at += 14 {
 		if lba := (unbcd(buf[at]) * 60 + unbcd(buf[at + 1])) * 75 + unbcd(buf[at + 2]); lba >= PREGAP {
-			cd.bad_q[lba - PREGAP] = {}
+			bad_q[lba - PREGAP] = {}
 		}
 	}
-	fmt.eprintfln("cdrom: %d sectors in the .sbi", len(cd.bad_q))
+	fmt.eprintfln("cdrom: %d sectors in the .sbi", len(bad_q))
 }
 
 // The open disc image, for reading its files (disc.read_file).
@@ -830,7 +834,7 @@ position :: proc(lba: u32) -> (track, index: u8, rel: u32) {
 @(private)
 cdrom_getlocp :: proc() {
 	cur := head_at()
-	if cur not_in cd.bad_q {cd.last_q = cur} else {cur = cd.last_q}
+	if cur not_in bad_q {cd.last_q = cur} else {cur = cd.last_q}
 	track, index, rel := position(cur)
 	rm, rs, rf := time_bcd(rel)
 	am, as_, af := msf(cur)

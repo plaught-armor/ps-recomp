@@ -344,21 +344,27 @@ CD_FD_BASE :: FD_BASE + MAX_FDS
 @(private)
 CD_FDS :: 6
 
-@(private = "file")
+@(private)
 Cd_File :: struct {
 	used:           bool,
 	lba, size, pos: u32,
 }
 
-@(private = "file")
-cd: struct {
-	files: [CD_FDS]Cd_File,
-	// chdir's directory, and firstfile's pattern with the entry nextfile
-	// goes on from.
-	dir:    string,
-	search: string,
-	next:   int,
+// A path kept as bytes, so that bios holds no pointer.
+@(private)
+Cd_Path :: struct {
+	b: [128]u8,
+	n: int,
 }
+
+@(private = "file")
+path_set :: proc(p: ^Cd_Path, s: string) {
+	p^ = {}
+	p.n = copy(p.b[:], s)
+}
+
+@(private = "file")
+path_of :: proc(p: ^Cd_Path) -> string {return string(p.b[:p.n])}
 
 // A path that names the disc: "cdrom:" or "cdrom0:".
 @(private)
@@ -371,8 +377,8 @@ cd_path :: proc(path: string) -> (rest: string, ok: bool) {
 
 @(private = "file")
 cd_full :: proc(rest: string) -> string {
-	if cd.dir == "" || strings.has_prefix(rest, "\\") || strings.has_prefix(rest, "/") {return rest}
-	return strings.concatenate({cd.dir, "\\", rest}, context.temp_allocator)
+	if bios.cd.dir.n == 0 || strings.has_prefix(rest, "\\") || strings.has_prefix(rest, "/") {return rest}
+	return strings.concatenate({path_of(&bios.cd.dir), "\\", rest}, context.temp_allocator)
 }
 
 @(private)
@@ -382,7 +388,7 @@ cd_open :: proc(rest: string) -> u32 {
 		bios.last_error = E_NOENT
 		return 0xffffffff
 	}
-	for &f, i in cd.files {
+	for &f, i in bios.cd.files {
 		if !f.used {
 			f = {true, lba, size, 0}
 			return u32(CD_FD_BASE + i)
@@ -394,8 +400,8 @@ cd_open :: proc(rest: string) -> u32 {
 @(private = "file")
 cd_file :: proc(fd: u32) -> ^Cd_File {
 	i := int(fd) - CD_FD_BASE
-	if i < 0 || i >= CD_FDS || !cd.files[i].used {return nil}
-	return &cd.files[i]
+	if i < 0 || i >= CD_FDS || !bios.cd.files[i].used {return nil}
+	return &bios.cd.files[i]
 }
 
 // Whether fd is a file on the disc.
@@ -448,8 +454,7 @@ cd_read :: proc(fd, buf, length: u32) -> u32 {
 @(private)
 cd_chdir :: proc(path: string) -> u32 {
 	rest := cd_path(path) or_else path
-	delete(cd.dir)
-	cd.dir = strings.clone(strings.trim_right(rest, "\\"))
+	path_set(&bios.cd.dir, strings.trim_right(rest, "\\"))
 	return 1
 }
 
@@ -457,20 +462,19 @@ cd_chdir :: proc(path: string) -> u32 {
 @(private)
 cd_nextfile :: proc(dst: u32, first: bool, rest: string = "") -> u32 {
 	if first {
-		delete(cd.search)
-		cd.search = strings.clone(rest)
-		cd.next = 0
+		path_set(&bios.cd.search, rest)
+		bios.cd.next = 0
 	}
-	dir, pattern := cd.dir, cd.search
+	dir, pattern := path_of(&bios.cd.dir), path_of(&bios.cd.search)
 	if i := strings.last_index_any(pattern, "\\/"); i >= 0 {
 		dir, pattern = pattern[:i], pattern[i + 1:]
 	}
 	want := card_pattern(strings.to_upper(pattern, context.temp_allocator))
 	defer delete(want)
 	entries := disc_list(dir)
-	for cd.next < len(entries) {
-		e := entries[cd.next]
-		cd.next += 1
+	for bios.cd.next < len(entries) {
+		e := entries[bios.cd.next]
+		bios.cd.next += 1
 		if !wildcard_match(want, e.name) {continue}
 		libc.memset(dst, 0, 40)
 		n := min(len(e.name), 19)

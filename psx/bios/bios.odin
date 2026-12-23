@@ -49,6 +49,13 @@ bios: struct {
 	cd_async_at: u32,
 	// The last firstfile's device was the disc: nextfile's too.
 	searching_cd: bool,
+	// The open files of the disc, chdir's directory, and firstfile's pattern
+	// with the entry nextfile goes on from.
+	cd: struct {
+		files:       [CD_FDS]Cd_File,
+		dir, search: Cd_Path,
+		next:        int,
+	},
 }
 
 // Host input and GPU, set by package psx (hooks.odin) so this package does
