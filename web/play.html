@@ -16,13 +16,17 @@
 sent anywhere.</p>
 <p>A disc you start is kept in this browser's storage for this site, so it
 can be played again without picking it; Forget removes it. Settings and
-saves are kept there too, stored when the game stops.</p>
+memory cards are kept there too, as the game writes them, and where you were
+in the game, each minute and when you leave the page: Continue goes on from
+there.</p>
+<ul id="states" hidden></ul>
 <ul id="stored" hidden></ul>
 <label id="drop">
 <input id="disc" type="file" multiple>
 <span>Pick or drop a disc image (.iso, .bin, or a .cue with its track files)</span>
 </label>
 <p id="convert" hidden><span id="convert-text"></span> <button id="skip" type="button">Skip</button></p>
+<p id="copy" hidden><span id="copy-text"></span> <button id="nocopy" type="button">Play without storing it</button></p>
 <p id="picked"></p>
 <p><button id="start" type="button" disabled>Start</button></p>
 <p><button id="report" type="button" disabled>Save a report</button>
@@ -45,6 +49,7 @@ game&rsquo;s own bytes, your file names or your browser. Its first rows:</p>
 </form>
 </dialog>
 <canvas id="screen" tabindex="0"></canvas>
+<p id="kept" hidden></p>
 <pre id="log"></pre>
 <p id="commit">Built from ps-recomp <code id="sha">?</code>.</p>
 </main>

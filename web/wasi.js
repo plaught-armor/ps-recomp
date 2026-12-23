@@ -5,7 +5,7 @@
 // One preopen, "." (fd 3): an in-memory directory that collects what recomp
 // writes, with two directories mounted in it: "disc", read-only, of named
 // readers {size, read(offset, length) -> Uint8Array}; and "data", for play's
-// settings and saves, lost when the page goes. Odin's core:os strips the
+// settings and saves, whose changes go to changed as they are made. Odin's core:os strips the
 // leading "/" from paths and preopen names alike, so "/disc/x" is "disc/x"
 // in the preopen. One preopen, not one per directory: core:os indexes past
 // the end of a path that equals a preopen's name (match_preopen), and
@@ -39,6 +39,7 @@ const WHENCE = { SET: 0, CUR: 1, END: 2 };
 
 const BLOCK = 65536;
 const BLOCKS = 64; // 4 MiB of cache per reader
+const SPANS = 256; // spans of a file's writes kept apart until its sync
 const DIRECT = 1 << 20; // reads this large go to the reader in one call
 
 // The exit status of a run, thrown by proc_exit.
@@ -101,6 +102,7 @@ class Mem {
 	constructor() {
 		this.buf = new Uint8Array(0);
 		this.size = 0;
+		this.dirty = true; // changed since the page's store had it (changed, seed)
 	}
 	read(at, dst) {
 		const n = Math.max(0, Math.min(dst.length, this.size - at));
@@ -108,6 +110,7 @@ class Mem {
 		return n;
 	}
 	write(at, src) {
+		this.dirty = true;
 		const end = at + src.length;
 		if (end > this.buf.length) {
 			const b = new Uint8Array(Math.max(end, this.buf.length * 2, 4096));
@@ -124,15 +127,16 @@ const isDir = (node) => node.entries !== undefined;
 
 export class Wasi {
 	// args: argv strings. env: an object of environment variables. disc: Map
-	// of name -> reader. log(fd, text): fd 1 and 2. changed(path, bytes,
-	// at, size), if given: an entry of /data the module made durable or took
-	// away, by its path in /data ("a/b"), each time it does. A file renamed
-	// into place gives a view of all its bytes (at 0); a synced one
-	// (fd_sync) a view of the span its fd wrote since it was opened or last
-	// synced, which starts at byte `at` of a file now `size` bytes long.
-	// Bytes are null for a path unlinked, removed or renamed away (a
-	// directory's whole tree), and a directory renamed in /data gives each
-	// file under its new path. idle(deadline), if
+	// of name -> reader. log(fd, text): fd 1 and 2. changed(path, parts,
+	// size), if given: an entry of /data the module made durable or took
+	// away, by its path in /data ("a/b"), each time it does; true when it is
+	// stored, so that the end of the run need not (unstored). parts are [at,
+	// bytes] with views of the file's bytes: of a file renamed into place all
+	// of them; of one synced or closed the spans its fd wrote since it was
+	// opened or last synced, in a file now `size` bytes long. parts are null
+	// for a path unlinked, removed or renamed away (a directory's whole
+	// tree), and a directory renamed in /data gives each file under its new
+	// path. idle(deadline), if
 	// given: work done at the start of a sleep, which returns by deadline (a
 	// performance.now() time).
 	constructor({ args, env = {}, disc, log, changed = null, idle = null }) {
@@ -157,6 +161,7 @@ export class Wasi {
 		this.mounts = new Set([discDir, this.data]);
 		this.fds = new Map([[3, { node: this.out, pos: 0, preopen: "." }]]);
 		this.next = 4;
+		this.discDir = ""; // the disc's directory in /data, "discs/<id>", once made
 		this.sleeper = null; // an Int32Array on a SharedArrayBuffer, for Atomics.wait
 		this.memory = null;
 		this.view = null;
@@ -203,8 +208,9 @@ export class Wasi {
 		}
 	}
 
-	// Put files in /data before the run: path ("a/b") -> bytes.
-	seed(files) {
+	// Put files in /data before the run: path ("a/b") -> bytes, which are
+	// the file's from here on (no copy). stored: the page's store has them.
+	seed(files, stored = false) {
 		for (const [path, bytes] of files) {
 			const names = path.split("/");
 			let node = this.data;
@@ -213,9 +219,25 @@ export class Wasi {
 				node = node.entries.get(name);
 			}
 			const f = new Mem();
-			f.write(0, bytes);
+			f.buf = bytes;
+			f.size = bytes.length;
+			f.dirty = !stored;
 			node.entries.set(names.at(-1), f);
 		}
+	}
+
+	// The files of /data the store does not have as they are now: path ->
+	// bytes (views).
+	unstored() {
+		const out = new Map();
+		const walk = (node, prefix) => {
+			for (const [name, n] of node.entries) {
+				if (isDir(n)) walk(n, prefix + name + "/");
+				else if (n.dirty) out.set(prefix + name, n.buf.subarray(0, n.size));
+			}
+		};
+		walk(this.data, "");
+		return out;
 	}
 
 	// The files recomp wrote (or, with root this.data, play's): path -> bytes
@@ -328,14 +350,25 @@ export class Wasi {
 		if (p === null) return;
 		const path = p === "" ? name : p + "/" + name;
 		if (node === null) {
-			this.changed(path, null);
+			this.changed(path, null, 0);
 			return;
 		}
-		if (!isDir(node)) {
-			this.changed(path, node.buf.subarray(0, node.size), 0, node.size);
-			return;
-		}
-		for (const [file, bytes] of this.files(node)) this.changed(path + "/" + file, bytes, 0, bytes.length);
+		const whole = (at, n) => {
+			if (isDir(n)) for (const [name, m] of n.entries) whole(at + "/" + name, m);
+			else if (this.changed(at, [[0, n.buf.subarray(0, n.size)]], n.size)) n.dirty = false;
+		};
+		whole(path, node);
+	}
+
+	// changed for what fd f wrote, at its sync or close.
+	synced(f) {
+		if (this.changed === null || isDir(f.node) || !f.node.dirty) return;
+		const path = this.dataPath(f.node);
+		if (path === null) return;
+		const { buf, size } = f.node;
+		const spans = (f.spans ?? [[0, size]]).filter(([lo]) => lo < size).map(([lo, hi]) => [lo, buf.subarray(lo, Math.min(hi, size))]);
+		if (this.changed(path, spans, size)) f.node.dirty = false;
+		f.spans = [];
 	}
 
 	// The directory holding directory `d`, or null for a preopen's root.
@@ -405,9 +438,11 @@ export class Wasi {
 			total += v.length;
 		}
 		if (at === undefined) f.pos = pos;
-		if (total > 0) {
-			f.lo = Math.min(f.lo ?? start, start);
-			f.hi = Math.max(f.hi ?? pos, pos);
+		if (total > 0 && f.spans !== null) {
+			const last = f.spans.at(-1);
+			if (last !== undefined && last[1] === start) last[1] = pos;
+			else if (f.spans.length < SPANS) f.spans.push([start, pos]);
+			else f.spans = null; // scattered: the whole file
 		}
 		return [ERR.SUCCESS, total];
 	}
@@ -513,6 +548,7 @@ export class Wasi {
 					if (oflags & OFLAGS.TRUNC) {
 						if (!(node instanceof Mem)) return isDir(node) ? ERR.ISDIR : ERR.ROFS;
 						node.size = 0;
+						node.dirty = true;
 					}
 				} else {
 					if (!(oflags & OFLAGS.CREAT)) return ERR.NOENT;
@@ -521,15 +557,20 @@ export class Wasi {
 					r.parent.entries.set(r.name, node);
 				}
 				const n = this.next++;
-				// lo, hi: the span written since the open or the last fd_sync
-				// (write), which for a new or truncated file starts at 0.
-				const lo = node instanceof Mem && node.size === 0 ? 0 : undefined;
-				this.fds.set(n, { node, pos: 0, append: (fdflags & FDFLAG_APPEND) !== 0, lo, hi: undefined });
+				// spans: written since the open or the last fd_sync, [from, to]
+				// in order; null for the whole file, when it is new here (its
+				// changes before this fd's may not be stored).
+				const spans = node instanceof Mem && node.dirty ? null : [];
+				this.fds.set(n, { node, pos: 0, append: (fdflags & FDFLAG_APPEND) !== 0, spans });
 				out32(out, n);
 				return ERR.SUCCESS;
 			},
 			path_create_directory: (fd, path, len) => {
-				const r = this.resolve(fd, this.str(path, len));
+				const name = this.str(path, len);
+				// The run's disc's directory: each run makes sure of it.
+				const m = /^data\/(discs\/[^/]+)$/.exec(name.replace(/^\/|\/$/g, ""));
+				if (m !== null) this.discDir = m[1];
+				const r = this.resolve(fd, name);
 				if (typeof r === "number") return r;
 				if (r.node) return ERR.EXIST;
 				if (!r.parent.writable) return ERR.ROFS;
@@ -657,21 +698,44 @@ export class Wasi {
 				if (fd <= 2) return ERR.SUCCESS;
 				const f = this.fds.get(fd);
 				if (!f) return ERR.BADF;
-				if (this.changed !== null && !isDir(f.node)) {
-					const path = this.dataPath(f.node);
-					const size = f.node.size;
-					// Nothing written through this fd: the whole file, which
-					// its open may have truncated.
-					const lo = Math.min(f.lo ?? 0, size);
-					const hi = Math.min(f.hi ?? size, size);
-					if (path !== null) this.changed(path, f.node.buf.subarray(lo, Math.max(lo, hi)), lo, size);
-				}
-				f.lo = f.hi = undefined;
+				this.synced(f);
 				return ERR.SUCCESS;
 			},
-			fd_close: (fd) => (this.fds.delete(fd) ? ERR.SUCCESS : ERR.BADF),
+			fd_close: (fd) => {
+				const f = this.fds.get(fd);
+				if (!f) return ERR.BADF;
+				this.synced(f);
+				this.fds.delete(fd);
+				return ERR.SUCCESS;
+			},
 		};
 	}
+}
+
+// The maxima makeMemory tries in turn, in 64 KiB pages: 4 GiB, 2, 1, then
+// 768 and 512 MiB. A PS2 disc needs about 250 MiB (docs/browser.md).
+const MEMORY_MAXIMA = [65536, 32768, 16384, 12288, 8192];
+
+// The module's memory, of the largest maximum the browser gives: a shared
+// memory's whole maximum is reserved in address space when it is made, and a
+// phone's browser refuses a large one (or a second one, a mid-run
+// compile's). limits: the module's import's (memoryImport), which any memory
+// of a smaller maximum matches. most: the pages to begin at, for a host that
+// should not take more though it could. maximumPages is the one it got.
+export function makeMemory(limits, most = 65536) {
+	let why = null;
+	for (const n of MEMORY_MAXIMA) {
+		const maximum = Math.min(n, limits.maximum ?? n);
+		if (n > most || maximum < limits.initial) continue;
+		try {
+			const memory = new WebAssembly.Memory({ ...limits, maximum });
+			memory.maximumPages = maximum;
+			return memory;
+		} catch (e) {
+			why = e;
+		}
+	}
+	throw new Error(`no memory for the game: the browser refuses ${MEMORY_MAXIMA.at(-1) / 16} MiB (${why?.message ?? "the module needs more"})`);
 }
 
 // The limits of the memory the module imports (env.memory), for a new

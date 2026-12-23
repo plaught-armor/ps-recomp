@@ -11,6 +11,7 @@ import { NO_BAND } from "../../web/band.js";
 import { LEARN_OUT, learnArgs, learnDeliver, learnSeed, NO_LEARN, NO_SDL, NO_VU } from "../../web/learn.js";
 import { Native } from "../../web/native.js";
 import { NO_NET } from "../../web/net.js";
+import { NO_STATE } from "../../web/state.js";
 import { Wasi } from "../../web/wasi.js";
 
 const { buffer, gen, module, limits, records, interp, cpu } = workerData;
@@ -31,6 +32,7 @@ try {
 		"system:ps_learn": NO_LEARN,
 		"system:ps_vu": NO_VU,
 		"system:ps_band": NO_BAND,
+		"system:ps_state": NO_STATE,
 	});
 	native.attach(instance);
 	const t1 = performance.now();

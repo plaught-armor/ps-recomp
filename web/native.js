@@ -176,8 +176,8 @@ function elements(b) {
 }
 
 // Of module bytes b, whose element segment puts count functions in the
-// table: its memory import's limits (the play memory's) as a
-// WebAssembly.Memory descriptor, or null when it imports none, and the body
+// table: a WebAssembly.Memory descriptor of the least memory its import
+// takes, or null when it imports none, and the body
 // bytes of the function at each table slot.
 function layout(b, count) {
 	let at = 8;
@@ -212,7 +212,12 @@ function layout(b, count) {
 					const flags = uleb();
 					const initial = uleb();
 					const maximum = flags & 1 ? uleb() : undefined;
-					memory = { initial, maximum: maximum ?? initial, shared: (flags & 2) !== 0 };
+					// The warm calls have no use for its bytes: one page, as a
+					// shared memory's maximum is address space taken, and not
+					// none, which Chromium 159's compiled code crashes the
+					// page on (a read at 0 that its trap handler does not take).
+					const pages = Math.max(initial, 1);
+					memory = { initial: pages, maximum: Math.min(maximum ?? pages, pages), shared: (flags & 2) !== 0 };
 				} else if (kind === 3) at += 2;
 			}
 		} else if (id === 9) {

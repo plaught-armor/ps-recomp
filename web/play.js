@@ -255,6 +255,20 @@ function pick(list) {
 	$("picked").textContent = img ? `Disc: ${img.name}` + (files.length > 1 ? ` (+${files.length - 1} files)` : "") :
 		"Pick one image, or a .cue together with its track files.";
 	$("start").disabled = !img || worker !== null;
+	showStates();
+}
+
+// Plays the picked disc: a new start, or resume, a run to continue.
+function playPicked(resume = null) {
+	const { name } = image(files);
+	start({ wasm: "play.wasm", args: [`/disc/${name}`], files, store: canStore ? name : undefined, disc: name, keepState: canStore, resume });
+}
+
+// The disc's copy into the store so far; hidden once it is over.
+function onCopy({ at, total }) {
+	const mib = (n) => Math.round(n / 2 ** 20);
+	$("copy").hidden = at >= total;
+	$("copy-text").textContent = `Storing the disc: ${mib(at)} of ${mib(total)} MiB (${Math.floor((at / total) * 100)}%)`;
 }
 
 // ---- stored discs ----
@@ -262,13 +276,92 @@ function pick(list) {
 const canStore = typeof navigator.storage?.getDirectory === "function";
 let storeInfo = null; // how the running disc is read: the Worker's {store}
 
+// ---- states to continue from ----
+
+let states = []; // web/store.js statesList: the newest of each disc's runs
+let staleStates = []; // discs whose states are older than their memory cards
+let stored = []; // the stored discs' names
+
+// Asks a Worker of its own for the states, which first makes what a run cut
+// short left in its journal (web/store-worker.js); forget: discs whose
+// states go. Not while a disc runs.
+function loadStates(forget = []) {
+	if (!canStore || worker !== null) return Promise.resolve();
+	return new Promise((resolve) => {
+		const w = new Worker("store-worker.js", { type: "module" });
+		const end = (why) => {
+			w.terminate();
+			if (why) log(`The states to continue from cannot be read (${why}).\n`);
+			showStates();
+			resolve();
+		};
+		w.onmessage = ({ data }) => {
+			if (data.states) {
+				states = data.states.list;
+				staleStates = data.states.stale;
+			}
+			end(data.failed);
+		};
+		w.onerror = (e) => end(e.message || "worker failed to load");
+		w.postMessage({ list: true, forget });
+	});
+}
+
+const ago = (time) => {
+	const min = Math.max(0, Math.round((Date.now() - time) / 60000));
+	return min < 1 ? "just now" : min < 60 ? `${min} min ago` : new Date(time).toLocaleString();
+};
+
+// Lists them, each with Continue: for a stored disc at once, for another
+// once it is picked again (a page may not keep a picked file).
+function showStates() {
+	const list = $("states");
+	const img = image(files);
+	const items = states.map(({ disc, run, time }) => {
+		const li = document.createElement("li");
+		const here = stored.includes(disc);
+		const picked = !here && img?.name === disc;
+		if (!here && !picked) {
+			li.textContent = `Pick ${disc} again to continue it (${ago(time)}).`;
+			return li;
+		}
+		const go = document.createElement("button");
+		go.type = "button";
+		go.textContent = `Continue ${disc} (${ago(time)})`;
+		go.disabled = worker !== null;
+		go.addEventListener("click", () => {
+			askPersist();
+			if (here) playStored(disc, run);
+			else playPicked(run);
+		});
+		li.append(go);
+		return li;
+	});
+	for (const disc of staleStates) {
+		if (states.some((s) => s.disc === disc)) continue;
+		const li = document.createElement("li");
+		li.textContent = `${disc}: its memory card was written after the last state, so start it and load your save.`;
+		items.push(li);
+	}
+	list.replaceChildren(...items);
+	list.hidden = items.length === 0;
+}
+
+// Asked on a click: some browsers grant it only on a user gesture. Without
+// it a browser may clear the store when space is short, or, as Safari does,
+// after some days without a visit.
+let persisted = null;
+function askPersist() {
+	if (canStore) navigator.storage.persist?.().then((ok) => (persisted = ok)).catch(() => {});
+}
+
 // Lists the stored discs, each with Play and Forget, while nothing runs.
 async function showStored() {
 	if (!canStore) return;
 	const list = $("stored");
 	let names;
 	try {
-		names = await storedNames();
+		names = stored = await storedNames();
 	} catch (e) {
 		errors.push(`stored discs: ${e.message}`);
 		return;
@@ -279,16 +372,20 @@ async function showStored() {
 		play.type = "button";
 		play.textContent = `Play ${name} (stored)`;
 		play.disabled = worker !== null;
-		play.addEventListener("click", () => playStored(name));
+		play.addEventListener("click", () => {
+			askPersist();
+			playStored(name);
+		});
 		const drop = document.createElement("button");
 		drop.type = "button";
 		drop.textContent = "Forget";
 		drop.disabled = worker !== null;
-		drop.addEventListener("click", () => forget(name).catch((e) => log(`Forget ${name}: ${e.message}\n`)).then(showStored));
+		drop.addEventListener("click", () => forget(name).catch((e) => log(`Forget ${name}: ${e.message}\n`)).then(() => loadStates([name])).then(showStored));
 		li.append(play, " ", drop);
 		return li;
 	}));
 	list.hidden = names.length === 0;
+	showStates();
 }
 
 // The build's commit (commit.txt), null for a dev build (-dirty) or none:
@@ -302,9 +399,10 @@ let commit = null;
 // the conversion and plays the disc interpreted now; it is tried again on
 // the next Play. A failed conversion stores nothing (failSaves: false)
 // and the game starts interpreted. Once the Worker says {saving} it is
-// writing /data, so Skip goes away and the page waits for it.
-function playStored(name) {
-	const play = () => start({ wasm: "play.wasm", args: [`/disc/${name}`], stored: name });
+// writing /data, so Skip goes away and the page waits for it. resume: the
+// run to continue (statesList), null for a new start.
+function playStored(name, resume = null) {
+	const play = () => start({ wasm: "play.wasm", args: [`/disc/${name}`], stored: name, disc: name, keepState: true, resume });
 	if (commit === null) return play();
 	$("start").disabled = true;
 	for (const b of $("stored").querySelectorAll("button")) b.disabled = true;
@@ -345,12 +443,13 @@ function playStored(name) {
 	skip.onclick = () => finish("Conversion skipped; this run is interpreted.\n");
 	show();
 	box.hidden = false;
-	conv.postMessage({ wasm: "play.wasm", args: ["--convert-store", `/disc/${name}`], stored: name, failSaves: false, ...shared });
+	conv.postMessage({ wasm: "play.wasm", args: ["--convert-store", `/disc/${name}`], stored: name, failSaves: false, memoryMax, ...shared });
 }
 
 // The Worker's word on the disc: stored, or why not.
 function onStore(info) {
 	storeInfo = info;
+	$("copy").hidden = true;
 	if (info.error) log(`The disc is not stored (${info.error}); it is read as ${info.kind === "file" ? "picked" : "served"} instead.\n`);
 	showStored();
 }
@@ -548,6 +647,18 @@ function onMessage({ data }) {
 		return;
 	}
 	if (data.store !== undefined) return onStore(data.store);
+	if (data.copy !== undefined) return onCopy(data.copy);
+	if (data.kept !== undefined) return onKept(data.kept);
+	if (data.unkept !== undefined) {
+		keptInfo.failed = data.unkept;
+		log(`No state to continue from is kept now: ${data.unkept}.\n`);
+		return;
+	}
+	if (data.continued !== undefined) {
+		keptInfo.continued = data.continued;
+		log(data.continued.ok ? `Continued from frame ${data.continued.frame}.\n` : "The state could not be continued; the game starts anew.\n");
+		return;
+	}
 	if (data.learn !== undefined) return learnCompile(data.learn);
 	if (data.vu !== undefined) return vuConvert(data.vu);
 	if (data.fullscreen !== undefined) {
@@ -573,6 +684,33 @@ function onMessage({ data }) {
 	audioContext?.close();
 	audioContext = null;
 }
+
+// The states the run has kept: how many, the last one's {frame, time, bytes,
+// wrote, ms}, why one was not, and how a continue went.
+const keptInfo = { count: 0, last: null, failed: null, continued: null };
+function onKept(kept) {
+	keptInfo.count++;
+	keptInfo.last = kept;
+	$("kept").textContent = `Kept to continue from at ${new Date(kept.time).toLocaleTimeString()}.`;
+	$("kept").hidden = false;
+}
+
+// The page is going out of sight, perhaps for good: a phone may end it with
+// no other word. The run keeps a state at its next vblank.
+function hiding() {
+	if (ctl && worker && done === null) Atomics.add(ctl, CONTROL.SAVE_WORD, 1);
+}
+document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && hiding());
+addEventListener("pagehide", hiding);
+
+// The most pages the module's memory may take (web/wasi.js makeMemory): 1
+// GiB on a phone or tablet, whose browser gives a tab about 2 GiB in all and
+// may count or refuse a larger reservation. An iPad says it is a Mac.
+const HANDHELD = /iPhone|iPad|iPod|Android|Mobile/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const memoryMax = params.has("memory") ? Number(params.get("memory")) * 16 : HANDHELD ? 16384 : 65536;
+
+// &keep=<seconds>: a state that often, for tests/wasi/kill.mjs.
+const KEEP_MS = params.has("keep") ? Number(params.get("keep")) * 1000 : undefined;
 
 // A mid-run compile the play Worker asked for: a learned compile
 // (web/learn.js LearnImports, `play --learned <psx | ee>`) or a VU
@@ -623,7 +761,7 @@ function convRun(kind, what, noun, args, seed, transfer, outName, buffer, gen) {
 		log(`play: mid-run ${what} failed: a message from its worker could not be read\n`);
 		finish(null);
 	};
-	conv.postMessage({ wasm: "play.wasm", args, out: true, seed }, transfer);
+	conv.postMessage({ wasm: "play.wasm", args, out: true, seed, memoryMax }, transfer);
 }
 function learnCompile({ records, interp, buffer, gen, cpu }) {
 	convRun("learn", "learned compile", "learned", learnArgs(cpu).slice(1), learnSeed(records, interp), [records.buffer, interp.buffer], LEARN_OUT, buffer, gen);
@@ -813,7 +951,10 @@ function start(msg) {
 	startedAt = performance.now();
 	Object.assign(sample, { at: startedAt, frames: 0, ticks: 0, silent: audioStats.silent });
 	$("report").disabled = false;
-	worker.postMessage({ ...msg, ...shared });
+	const say = new MessageChannel();
+	say.port1.onmessage = onMessage;
+	worker.postMessage({ ...msg, ...shared, memoryMax, stateMs: KEEP_MS, page: say.port2 }, [say.port2]);
+	showStates();
 	for (const b of $("stored").querySelectorAll("button")) b.disabled = true;
 }
 
@@ -834,6 +975,8 @@ async function testState() {
 		sabUpload: present?.sabUpload ?? null,
 		done,
 		store: storeInfo,
+		persisted,
+		states: { ...keptInfo },
 		firstPresentMs,
 		convertMs,
 		files: written.map(([name, bytes]) => ({ name, size: bytes.length })),
@@ -1047,17 +1190,20 @@ async function main() {
 		pick(e.dataTransfer.files);
 	});
 	$("start").addEventListener("click", () => {
-		const img = image(files);
-		// Asked on the click: some browsers grant it only on a user gesture.
-		if (canStore) navigator.storage.persist?.().catch(() => {});
-		start({ wasm: "play.wasm", args: [`/disc/${img.name}`], files, store: canStore ? img.name : undefined });
+		askPersist();
+		playPicked();
 	});
+	$("nocopy").addEventListener("click", () => Atomics.add(ctl, CONTROL.NO_COPY_WORD, 1));
 	$("report").addEventListener("click", saveReport);
 	$("send").addEventListener("click", sendDialog);
 	$("send-ok").addEventListener("click", sendGamedata);
 	requestAnimationFrame(tick);
+	if (!test) {
+		await loadStates();
+		showStored();
+		return;
+	}
 	showStored();
-	if (!test) return;
 	window.testState = testState;
 	const wasm = params.get("wasm") ?? "play.wasm";
 	const urls = [];
@@ -1134,7 +1280,7 @@ function testConvert(img, urls, env) {
 			else if (data.error !== undefined) end(`test: convert: ${data.error.split("\n")[0]}`);
 		};
 		conv.onerror = (e) => end(`test: convert: ${e.message || "worker failed to load"}`);
-		conv.postMessage({ wasm: "play.wasm", args: ["--convert-store", `/disc/${img.name}`], urls, env, failSaves: false, ...shared });
+		conv.postMessage({ wasm: "play.wasm", args: ["--convert-store", `/disc/${img.name}`], urls, env, failSaves: false, memoryMax, ...shared });
 	});
 }
 

@@ -13,6 +13,11 @@ export const CONTROL = {
 	// clock both threads read); the Worker paces to it (ps2/host/display.odin).
 	TICK_WORD: 3,
 	TICK_AT: 16,
+	// Main bumps it as the page is hidden: a state is wanted (web/state.js).
+	SAVE_WORD: 12,
+	// Main bumps it to end the disc's copy into the store: the run then
+	// reads the disc where it is.
+	NO_COPY_WORD: 13,
 	PADS: 64,
 	PAD_SIZE: 128,
 	PADS_MAX: 4,

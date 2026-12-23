@@ -47,6 +47,7 @@ import { Bands, NO_BAND } from "../../web/band.js";
 import { Native } from "../../web/native.js";
 import { buildId, NetImports, NO_NET } from "../../web/net.js";
 import { Sdl } from "../../web/sdl.js";
+import { NO_STATE } from "../../web/state.js";
 import { memoryImport, Wasi } from "../../web/wasi.js";
 
 const args = argv.slice(2);
@@ -172,6 +173,7 @@ const instance = await WebAssembly.instantiate(module, {
 	// No mid-run VU conversion here: Node runs interpret the programs.
 	"system:ps_vu": NO_VU,
 	"system:ps_band": bands?.imports ?? NO_BAND,
+	"system:ps_state": NO_STATE,
 });
 sdl.attach(instance);
 native.attach(instance);

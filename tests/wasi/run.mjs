@@ -13,6 +13,7 @@
 import { mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { argv, exit, stderr, stdout } from "node:process";
+import { NO_STATE } from "../../web/state.js";
 import { Wasi } from "../../web/wasi.js";
 
 const args = argv.slice(2);
@@ -51,7 +52,7 @@ const wasi = new Wasi({
 });
 const start = performance.now();
 const module = await WebAssembly.compile(readFileSync(wasm));
-const instance = await WebAssembly.instantiate(module, wasi.imports);
+const instance = await WebAssembly.instantiate(module, { ...wasi.imports, "system:ps_state": NO_STATE });
 const code = wasi.run(instance);
 const ms = Math.round(performance.now() - start);
 for (const [path, bytes] of wasi.files()) {
