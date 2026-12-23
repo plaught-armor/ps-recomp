@@ -262,6 +262,10 @@ put_sx :: proc(a: ^native.Asm, n: u8, src: native.Reg) {
 		native.state_store_sx(a, gpr_off(n), src)
 		return
 	}
+	if a.arch == .Arm64 {
+		native.a64_store_sx(a, gpr_off(n), src)
+		return
+	}
 	put(a, n, src)
 	native.alu_imm(a, .Sar, src, 31)
 	put(a, n, src, high = true)
@@ -296,6 +300,10 @@ put_imm :: proc(a: ^native.Asm, n: u8, v: i32) {
 		native.state_store_imm64(a, gpr_off(n), v)
 		return
 	}
+	if a.arch == .Arm64 {
+		native.a64_store_imm64(a, gpr_off(n), v)
+		return
+	}
 	native.state_store_imm(a, gpr_off(n), u32(v))
 	native.state_store_imm(a, gpr_off(n) + 4, u32(v >> 31))
 }
@@ -317,6 +325,10 @@ copy64 :: proc(a: ^native.Asm, dst, src: u32) {
 	if a.wide {
 		native.state_load64(a, .A, src)
 		native.state_store64(a, dst, .A)
+		return
+	}
+	if a.arch == .Arm64 {
+		native.a64_copy64(a, dst, src)
 		return
 	}
 	native.state_load(a, .A, src)
@@ -921,6 +933,17 @@ inline_op :: proc(a: ^native.Asm, i: Insn) -> bool {
 		case .MULA_S: fpu_arith(a, .Fmul, .Mul, ACC, fs, ft)
 		case .MADD_S, .MSUB_S, .MADDA_S, .MSUBA_S:
 			// to = ACC +- fs * ft, each step rounded as its own operation
+			if a.arch == .Arm64 {
+				native.a64_f32_ldst(a, .V0, fs, false)
+				native.a64_f32_ldst(a, .V1, ft, false)
+				fpu_arm(a, .Fmul, .Mul, fs, ft)
+				native.vec_copy(a, .V1, .V2)
+				native.a64_f32_ldst(a, .V0, ACC, false)
+				add := i.op == .MADD_S || i.op == .MADDA_S
+				fpu_arm(a, .Fadd if add else .Fsub, .Add if add else .Sub)
+				native.a64_f32_ldst(a, .V2, fd if i.op == .MADD_S || i.op == .MSUB_S else ACC, true)
+				return true
+			}
 			native.state_load(a, .A, fs)
 			native.state_load(a, .B, ft)
 			fpu_calc(a, .Fmul, .Mul)
@@ -1438,6 +1461,43 @@ fpu_calc :: proc(a: ^native.Asm, v: native.Vop, op: Fpu_Op) {
 	native.bind(a, done)
 }
 
+// arm64: V2 = V0 op V1 as fpu_calc, from the fields at fs and ft for a Mul or
+// Div, whose divisor may have exponent 0 here. What the host's result may be
+// wrong for (native.a64_f32_op), zeros among it, is out of line: fpu_calc's
+// tests, and its path for what is special. Uses A, B, C and LD.
+@(private = "file")
+fpu_arm :: proc(a: ^native.Asm, v: native.Vop, op: Fpu_Op, fs: u32 = 0, ft: u32 = 0) {
+	far, done := native.out_of_line(a, proc(a: ^native.Asm) {
+		op := Fpu_Op(a.cold_arg)
+		slow, done := native.new_label(a), native.new_label(a)
+		native.a64_f32_get(a, .A, .V0)
+		native.a64_f32_get(a, .B, .V1)
+		native.a64_f32_get(a, .LD, .V2)
+		if op == .Div {
+			calc := native.new_label(a)
+			native.mov(a, .C, .B)
+			native.alu_imm(a, .And, .C, 0x7f800000)
+			native.br_zero(a, .C, calc, nonzero = true)
+			native.alu(a, .Xor, .A, .B)
+			native.alu_imm(a, .And, .A, 0x80000000)
+			native.alu_imm(a, .Or, .A, 0x7fffffff) // FMAX
+			native.jmp(a, done)
+			native.bind(a, calc)
+		}
+		br_fspecial(a, .A, slow)
+		br_fspecial(a, .B, slow)
+		br_fspecial(a, .LD, slow)
+		native.mov(a, .A, .LD)
+		native.jmp(a, done)
+		native.bind(a, slow)
+		fpu_rare(a, op, done)
+		native.bind(a, done)
+		native.a64_f32_put(a, .V2, .A)
+	}, u32(op), calls = true)
+	native.a64_f32_op(a, v, fs, ft, far)
+	native.bind(a, done)
+}
+
 @(private = "file")
 fpu_rare_add :: proc(a: ^native.Asm, done: native.Label) {fpu_rare(a, .Add, done)}
 @(private = "file")
@@ -1550,6 +1610,13 @@ fpu_mul_special :: proc(a: ^native.Asm, done: native.Label) {
 // as cpu.fpu_div.
 @(private = "file")
 fpu_arith :: proc(a: ^native.Asm, v: native.Vop, op: Fpu_Op, to, fs, ft: u32) {
+	if a.arch == .Arm64 {
+		native.a64_f32_ldst(a, .V0, fs, false)
+		native.a64_f32_ldst(a, .V1, ft, false)
+		fpu_arm(a, v, op, fs, ft)
+		native.a64_f32_ldst(a, .V2, to, true)
+		return
+	}
 	native.state_load(a, .A, fs)
 	native.state_load(a, .B, ft)
 	if op != .Div {
@@ -1574,6 +1641,10 @@ fpu_arith :: proc(a: ^native.Asm, v: native.Vop, op: Fpu_Op, to, fs, ft: u32) {
 // bits, negated when the sign is set. Uses C.
 @(private = "file")
 fkey :: proc(a: ^native.Asm, r: native.Reg) {
+	if a.arch == .Arm64 {
+		native.a64_f32_key(a, r)
+		return
+	}
 	keep := native.new_label(a)
 	native.mov(a, .C, r)
 	native.alu_imm(a, .Sar, .C, 31)
@@ -1593,6 +1664,10 @@ fpu_compare :: proc(a: ^native.Asm, c: native.Cond, fs, ft: u32) {
 	native.state_load(a, .B, ft)
 	fkey(a, .B)
 	native.set_cond(a, c, .A, .B)
+	if a.arch == .Arm64 {
+		native.a64_state_bit(a, FCR31, 23)
+		return
+	}
 	native.alu_imm(a, .Shl, .A, 23) // FCR31_C
 	native.state_load(a, .B, FCR31)
 	native.alu_imm(a, .And, .B, ~u32(0x800000))
