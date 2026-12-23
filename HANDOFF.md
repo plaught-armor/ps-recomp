@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 23:00 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 23:07 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -22,10 +22,9 @@ While the cloud session is still working, do not commit to these branches:
 start your own from them. If you change something here, say so in your commit
 message, so the next one to read it knows why.
 
-The owner may carry on from their own computer from here. Two parts were still
+The owner may carry on from their own computer from here. One part was still
 being worked on in the cloud session at the time above: VU1 on a core of
-its own (after a test app with the faster arm64 VU code), and the web page that
-hosts the launcher. Leave those until their rows below say done.
+its own, after a test app with the faster arm64 VU code. Leave those until their rows below say done.
 
 ## Decisions, and the reasons
 
@@ -42,7 +41,7 @@ hosts the launcher. Leave those until their rows below say done.
 | The WebGPU GS has two settings | `gpu=exact` draws some large primitives that read their own frame one after another, which may be slow. `gpu=1` lets them overlap: 2.0% of changed words differed in 24 scenes made to provoke it, some by a lot. Compare both on a real GPU before choosing a default |
 | A PS2 system call that is not served no longer stops the game | It writes a line to stderr, counts as a gap and returns 0, as `--compat` already did: going on may work, stopping never did. So look for `kernel: unimplemented syscall` when a game misbehaves |
 | Bit-exact FPU add and multiply are off by default (`PS_FPU_EXACT=1`) | Their cost. Try it on a game whose physics or collisions go wrong |
-| The app and the launcher are 1 to 1: one launcher on the computer, Android and the web. The web page runs the launcher's own code as a small wasm module (`launcher.wasm`, being built on `claude/launcher-look` and hosted on `claude/phone-try`) and no longer copies it in HTML | The owner's words: "It should be 1 to 1". A copy drifts. Platforms differ only where they must, such as picking a file or touch controls; `docs/look.md` holds the design |
+| The app and the launcher are 1 to 1: one launcher on the computer, Android and the web. The web page runs the launcher's own code as a small wasm module (`launcher.wasm`, from `claude/launcher-look`, hosted on `claude/phone-try`) and no longer copies it in HTML | The owner's words: "It should be 1 to 1". A copy drifts. Platforms differ only where they must, such as picking a file or touch controls; `docs/look.md` holds the design |
 | One look for the launcher, the web player and the ports' pages: real low-poly 3D scenes drawn the way each console would (small textures, vertex lighting, low resolution; PS1 with dither and whole-pixel corners). The menu is the PS2 memory card browser, loading is a dark room of glass cubes, and the touch controls are laid out as most emulators do, with buttons and sticks as textured plastic models, black for PS2 discs and grey for PS1. The working model is in `handoff/look3d/` | The owner found flat drawing "too cartoonish" and glossy buttons wrong, and asked for a real controller's texture and the consoles' own style, "with the poly count etc". Our own shapes only: no Sony logos, sounds or fonts |
 | Cards 206 and 216 are not merged | They wait for the owner's playtest. Leave room for them |
 
@@ -59,6 +58,8 @@ hosts the launcher. Leave those until their rows below say done.
 | bof4-recomp `claude/browser` | Breath of Fire IV as such a page | Done, but the real game was **not seen running**: no disc there |
 | `claude/phone-speedpage` | A page that times the WebGPU GS on a device and checks its pictures, on scenes recorded from the free discs. Version 1 timed other things | Version 2 done at c1951d7. Result below. It contains `phone-gsgpu` |
 | `claude/launcher-look` | The console look: the launcher as a platform-free package drawn as low-poly 3D (menu, loading room, panels), the same bytes native and as `launcher.wasm`; touch controls in the common emulator layout with a MENU button | Done at 26598e1 with `android-app` 5608fac merged in, see `handoff/launcher.md`. On top of phone-join and card206. Test APK 1388 given to the owner; never run on a phone. 149 hidden scenes exact on software Vulkan. The loading room shows how far a conversion is, and a conversion now ends with the run it is for |
+| `claude/phone-try` | The web player with the launcher itself as its library, panels and loading room, and a test version with a store of its own that can sit beside the normal player | Done at e41bda7, see `handoff/webtry.md`. The picture equals the native launcher's. Contains card206, so not for main or `phone-join` before the owner's playtest. Has `launcher-look` up to 96fcf09 only. **Not online: that waits for the owner's yes.** A normal `deploy.sh` would delete `try/` |
+| bof4-recomp `claude/browser-join` | Breath of Fire IV on that page | Done at 7430bd9; the real disc was not there, so the game was not seen running |
 
 Inside `claude/phone-join`, each a merge commit of its own: the owner's card217
 commit f68640f with `phone-saves`, then `phone-touch`, `phone-gsstream`,
