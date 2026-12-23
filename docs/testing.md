@@ -101,6 +101,8 @@ odin run tests/data -collection:ps=.
 odin run tests/mod -collection:ps=.
 odin run tests/psx_mod -collection:ps=.
 odin run tests/psx_mod -collection:ps=. -define:PS_FLAT=true
+odin run tests/psx_port_hook -collection:ps=.
+odin run tests/psx_port_hook -collection:ps=. -define:PS_FLAT=true
 odin run tests/psx_mod_region -collection:ps=.
 odin run tests/psx_mod_region -collection:ps=. -define:PS_FLAT=true
 odin run tests/psx_mod_native -collection:ps=.
@@ -244,6 +246,7 @@ from the jobs beside it.
 | `data` | The user data directory and its cached native code |
 | `mod` | Mod manifests (mod.tsv), the order mods load in, and hook chains: before hooks in load order, after hooks in reverse, at most one replace; the hooked set's hash, the same in the runtime and the recompiler, pinned; settings: `settings.tsv` values (range-checked, unknown lines skipped), the run's hash (the set's while every value is its default), `run_settings`, `mod_setting_save` and `mod_values_write` |
 | `psx_mod` | Mod hook chains installed in the PS1 dispatch tables: executable and overlay functions, recompiled and interpreted, nested hooks, frozen time, install errors; `mod_call_original` runs the innermost replacement's original without hooks, each thread's own across a BIOS thread switch, and is fatal from a hook or with no replacement; under FLAT, a stop inside the original, the replacement, or an original the replacement called resumes into the after hooks |
+| `psx_port_hook` | A port's hooks where no code was recompiled (its web build): refused in a native port, an executable's and overlays' functions hooked over the interpreter, two overlays at one address, a hook on a hook, changed code left alone, and a mod's hooks around the port's |
 | `psx_mod_region` | The PS1 mod region and loader: mod ELF and overlap errors, a mod loaded from `mods/` running its hook from the region on its stack, RAM untouched, the region put back by a checkpoint pass, not learned, and a stack overflow fatal; the mod set noted before the input record opens, as its second line |
 | `psx_mod_native` | PS1 mod functions as native code: `.symtab` functions, the mod set hash, a mod function's calls run native from a blob with the interpreted result, through a checkpoint pass, a stale blob refused and interpreted, a store into mod code fatal; under FLAT, interpreted |
 | `ps2_mod` | EE mod hooks on a guest program, in the recursive model and under FLAT: before and after hooks on the mod stack with every register put back, the after hooks seeing the entry arguments; a replacement calling its original; the chain reached by a call, a tail `j` and `jr`, recompiled code's call table, and host code, but not by a function's jump to its own entry; no chain with the kernel's `text_off` or other code at the key; key refusals (slot, program, address, code), a second load and a hooked set the recompiled code was not built for refused; `mod_call_original` fatal with no replacement, from a before hook and from inside an original; built for `wasi_wasm32` (`run.mjs`, Node 24 or newer), the unhooked functions as a wasm32 blob whose tail jumps reach the chain |
@@ -604,6 +607,24 @@ desktop build but computes the same frames. Its run should have
 `firstPresentMs` set and no `errors`, and, with `--env PS_FRAMES=<n>`,
 `done.code` 0 once it stops at that vblank; the gate run below checks
 what it computes.
+
+A port's page ([Making a port](porting.md#on-the-web)) has a test of its own,
+with a PS1 program and a port of it in `tests/webport`. It builds both,
+then does in the browser what a player does: a wrong disc, an option, the
+first run, the kept disc. From a tree without changes:
+
+```sh
+xvfb-run -a node tests/webport/run.mjs <work dir> chromium webkit
+```
+
+The same port as a native build checks the hooks with nothing converted
+(`-define:PS_FLAT=true`) and with everything converted (without it); it
+prints `webport: ok <frames>` while all is right and `webport: FAIL` if not:
+
+```sh
+sh tests/webport/disc/build.sh <work dir>/disc
+odin run tests/webport/port -collection:ps=. -define:PS_FLAT=true -- <work dir>/disc/port.iso
+```
 
 For a gate run, the test mode takes the module's input from the URL and
 sends its output back. Every disc file after the module is served (a

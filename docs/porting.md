@@ -342,6 +342,89 @@ different one is refused, and so is a peer of another protocol version,
 before any other field is read. Snapshots, `PS_DUMP_HASH` and blob keys do not
 carry the set.
 
+## On the web
+
+A PS1 port's web build is a page that plays the player's own disc with the
+port's features. It is the web player ([Play in the browser](browser.md))
+with the port's `setup` and `hooks` added, and it holds no code or data of
+the game: the page converts the player's disc itself. Do not import `rec`
+or `#load` anything taken from a disc in it.
+
+Put a small main package and a `port.json` in a directory of their own, and
+keep the port's features in a package both mains import:
+
+```odin
+package main
+
+import "core:os"
+import "ps:play"
+import "../src/features"
+
+PORT := play.Port {
+	name     = "Game",
+	serial   = "SLUS-00000",
+	release  = "the US release",
+	exe_sha1 = "...", // of the executable the port's addresses are for
+	recomp   = #load("../../tools/recomp.tsv", string),
+	funcs    = #load("../../tools/funcs.tsv", string),
+	patches  = #load("../../tools/patches.tsv", string),
+	setup    = features.boot,
+	hooks    = features.init,
+}
+
+main :: proc() {
+	os.exit(play.run_port(os.args, &PORT))
+}
+```
+
+```json
+{
+	"name": "Game",
+	"disc": "the US release, SLUS-00000",
+	"about": "A line for the page.",
+	"options": [
+		{ "key": "battle.speed", "label": "Battle speed", "choices": [["1", "Normal"], ["2", "2x"]] }
+	]
+}
+```
+
+```sh
+ps-recomp/web/build.sh <out dir> port/web
+```
+
+Serve the out dir as any static site; several ports can share a host, each
+in its own directory. What the build does differently from a native port:
+
+- **Discs.** A disc with another serial, or whose executable has another
+  SHA-1, is refused on the page, which names both. It is not kept.
+- **Tables.** Of the recompiler's options the page takes `code_lo`,
+  `code_hi`, `funcs` and `patches`, as text. List each function of the
+  executable that you hook in `funcs`, so that the conversion starts a
+  function there. The tables are part of the converted code's key: a build
+  with other tables converts again.
+- **Hooks.** `cpu.hook` and `cpu.hook_overlay` take a function that is in no
+  table yet (`psx/cpu/hook.odin`). The hook stands while the function is
+  interpreted, once it is converted, and after learned code is swapped in
+  mid-run; the original runs the function as it is at that moment. So a
+  wrong address is not an error, as it is natively: `PS_HOOK_LIST=1` prints
+  what was hooked, to hold against `funcs`. Only code present as a call's
+  target is hooked, as natively. Mods go over the port's hooks.
+- **Patches** hold only in converted code, never in the interpreter, so the
+  page converts a new disc before its first run. A player can press Skip,
+  or the conversion can fail: do not rely on a patch for more than looks.
+- **32 bits.** `int` and pointers have 32 bits in wasm32. Keep guest
+  addresses in `u32` and print them as `u32`.
+- **No `fork`, threads or Vulkan.** `host.preload_fork` returns false;
+  work done ahead in a child must also work when needed. The picture is
+  drawn on the CPU: leave `render.hardware_renderer` false.
+- **Files.** Keep the port's own files in `play.port_dir()`, the disc's
+  directory, which the page keeps in the browser's storage with the memory
+  cards. Read what the port needs of the game from the disc at run time.
+- **Options.** The page shows each of `port.json`'s options, first "As set
+  in the game". `play.port_settings()` gives `setup` the ones picked.
+
+`tests/webport` is a whole example, on a program of our own.
+
 ## Settings and memory cards
 
 Build with `-define:ENV_PREFIX=GAME_` so settings read `GAME_*`. PS1 cards

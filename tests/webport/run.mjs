@@ -90,7 +90,8 @@ async function chromium() {
 }
 async function webkit() {
 	const port = 4400 + (process.pid % 500);
-	const driver = spawn("WebKitWebDriver", [`--port=${port}`], { stdio: "ignore" });
+	// WebKitGTK gives a page no SharedArrayBuffer without this.
+	const driver = spawn("WebKitWebDriver", [`--port=${port}`], { stdio: "ignore", env: { ...process.env, JSC_useSharedArrayBuffer: "1" } });
 	await sleep(1500);
 	const rq = async (method, path, body) => {
 		const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, body: body && JSON.stringify(body), headers: { "Content-Type": "application/json" } });
