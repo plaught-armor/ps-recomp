@@ -764,8 +764,6 @@ dma: struct {
 	ch:      [7]Dma_Channel,
 	dpcr:    u32,
 	dicr:    u32,
-	// Channels whose completion interrupt is pending delivery.
-	pending: u32,
 }
 
 dma_init :: proc() {
@@ -798,11 +796,19 @@ dma_read :: proc(off: u32) -> u32 {
 dma_update_master :: proc() {
 	d := dma.dicr
 	prev := d & 0x80000000
-	flag := (d & 0x8000) != 0 || ((d & 0x800000) != 0 && ((d >> 24) & (d >> 16) & 0x7f) != 0)
+	flag := (d & 0x8000) != 0 || ((d & 0x800000) != 0 && (d & 0x7f000000) != 0)
 	dma.dicr = (d & 0x7fffffff) | (flag ? 0x80000000 : 0)
 	if flag && prev == 0 {
-		irq_raise(.Dma)
+		// Shortly after, so that the program is past the store that started
+		// the transfer.
+		schedule(.Dma, 64)
 	}
+}
+
+// A linked list ended at an address outside RAM: DICR's error bit.
+dma_error :: proc() {
+	dma.dicr |= 0x8000
+	dma_update_master()
 }
 
 // Byte and halfword stores (libcd sets DICR enables with sb) update only
@@ -829,7 +835,7 @@ dma_write :: proc(off, v: u32) {
 		c := &dma.ch[n]
 		switch off & 0xf {
 		case 0:
-			c.madr = v & 0xffffff
+			c.madr = v & 0xfffffc
 		case 4:
 			c.bcr = v
 		case 8:
@@ -850,7 +856,7 @@ dma_write :: proc(off, v: u32) {
 		}
 	case 0x74:
 		// Bits 24-30 acknowledge by writing 1.
-		dma.dicr = (dma.dicr & 0x7f000000 & ~(v & 0x7f000000)) | (v & 0x00ff803f)
+		dma.dicr = (dma.dicr & 0xff000000 & ~(v & 0x7f000000)) | (v & 0x00ff803f)
 		dma_update_master()
 	}
 }
@@ -894,19 +900,14 @@ dma_finish :: proc(n: u32) {
 		c.madr = (c.madr - words if c.chcr & 2 != 0 else c.madr + words) & 0xffffff
 		c.bcr &= 0xffff
 	}
-	dma.pending |= 1 << n
-	schedule(.Dma, 64)
+	if dma.dicr & (1 << (16 + n)) != 0 {
+		dma.dicr |= 1 << (24 + n)
+	}
+	dma_update_master()
 }
 
 dma_event :: proc() {
-	p := dma.pending
-	dma.pending = 0
-	for n in u32(0) ..< 7 {
-		if p & (1 << n) != 0 && dma.dicr & (1 << (16 + n)) != 0 {
-			dma.dicr |= 1 << (24 + n)
-		}
-	}
-	dma_update_master()
+	irq_raise(.Dma)
 }
 
 dma_words :: proc(c: ^Dma_Channel) -> u32 {

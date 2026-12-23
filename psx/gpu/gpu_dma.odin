@@ -27,7 +27,7 @@ ot_bucket :: proc(a: u32) -> (int, bool) {
 
 dma_otc :: proc(c: ^io.Dma_Channel) {
 	n := io.dma_words(c)
-	a := c.madr
+	a := c.madr &~ 3
 	if n >= OT_MIN_ENTRIES {
 		ot_ranges[1] = ot_ranges[0]
 		ot_ranges[0] = {(a - (n - 1) * 4) & 0x1ffffc, a & 0x1ffffc}
@@ -93,6 +93,7 @@ dma_gpu :: proc(c: ^io.Dma_Channel) {
 			}
 			c.madr = tag & 0xffffff
 			if tag & 0x800000 != 0 {
+				if c.madr != 0xffffff {io.dma_error()}
 				break
 			}
 			a = tag & 0x1ffffc

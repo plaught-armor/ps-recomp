@@ -157,6 +157,7 @@ gpu_read :: proc() -> u32 {
 	}
 	render.raster_sync()
 	t := &gp.download
+	first := t.pos == 0
 	v: u32
 	for k in u32(0) ..< 2 {
 		if t.pos < t.w * t.h {
@@ -167,7 +168,8 @@ gpu_read :: proc() -> u32 {
 	if t.pos >= t.w * t.h {
 		gp.downloading = false
 	}
-	gp.read_latch = v
+	// Past its end a read of two words or more gives its first word again.
+	if first {gp.read_latch = v}
 	return v
 }
 
@@ -235,9 +237,25 @@ gp1_write :: proc(v: u32) {
 	case 0x08:
 		gp.mode = v & 0xff
 	case 0x10 ..= 0x1f:
-		gp.read_latch = gpu_info(v & 0xf)
+		// A register's answer leaves the bits it has none of as they were.
+		if width, ok := info_bits(v & 0xf); ok {
+			mask := u32(1) << width - 1
+			gp.read_latch = gp.read_latch &~ mask | gpu_info(v & 0xf) & mask
+		} else {
+			gp.read_latch = gpu_info(v & 0xf)
+		}
 	}
 	update_display()
+}
+
+// The width of GP1(10)'s answer `what`, for the drawing registers.
+@(private)
+info_bits :: proc(what: u32) -> (n: u32, ok: bool) {
+	switch what {
+	case 2, 3, 4: return 20, true
+	case 5: return 22, true
+	}
+	return 0, false
 }
 
 @(private)
