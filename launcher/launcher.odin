@@ -213,6 +213,7 @@ State :: struct {
 	rest:       bool, // nobody has touched anything for a while: it stands still
 	input_at:   u64, // when something last was, ms
 	press:      Press, // a finger or the mouse (pointer.odin)
+	pushed:     Rect, // the button it holds down, drawn so
 	toast:      string, // shown until the next action, in toast_buf
 	toast_buf:  [256]u8,
 	toast_bad:  bool, // it says something went wrong
