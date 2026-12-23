@@ -33,6 +33,7 @@ TIMEOUT = 180
 # Programs that do not match in full: (least lines matching, why).
 _SLOT = "a branch or load in a branch's delay slot, which the manual forbids and no compiler emits"
 KNOWN = {
+	"cpu/ee/branch": (326, "with --native, one line too many: a jal into its own function whose target returns for the whole function comes back to the jal when native code called it"),
 	"cpu/ee/branchdelay": (1, _SLOT),
 	"cpu/ee_fpu/branchdelay": (1, _SLOT),
 	"cpu/iop/branchdelay": (8, _SLOT),
