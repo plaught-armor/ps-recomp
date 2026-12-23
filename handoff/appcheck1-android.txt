@@ -1,0 +1,10 @@
+ps-recomp phone check 1, app 0.1.1247-edcf53b, one Android 17 phone from 2023 (Arm GPU, Vulkan 1.4, subgroup 16, 60 Hz), 2026-12-23
+run                       on time   fps    work ms  95%    worst  VU1    GIF   GPU    GS_RECORD  PRESENT  clock seen
+Free game, software        31.3%   58.72   16.48   20.06  24.56  13.38  5.91   -      -         1.95     2538
+Free game, chip            99.8%   59.95   13.07   15.38  17.39   7.09  0.30   8.47   1.13      3.35     1842
+Triangles, software         0.0%   35.68   28.00   31.23  44.57  28.46  8.44   -      -         0.92     2405
+Triangles, chip             0.0%   50.77   19.66   20.47  20.75  13.36  0.53  15.37   2.30      2.25     2850
+Triangles, sw, no help      0.0%   40.59   24.63   26.23  33.07  20.60  7.65   -      -         0.90     2898
+Triangles, sw, stay awake   0.0%   36.44   27.42   33.03  67.57  22.66  8.69   -      -         1.00     2329
+Fill, software: ended before it was measured. Fill chip, rtt software, rtt chip: no result. Last stops: none.
+90 to 100% of the time on the one big core (4x1704, 4x2367, 1x2914 MHz). Heat 0 throughout, headroom 0.58 to 0.74.
