@@ -778,11 +778,72 @@ main :: proc() {
 	vsync_flag_test()
 	loadfile_version_test()
 	osd_config_test()
+	video_test()
 
 	// ExecPS2 frees the coroutine the program ran on, so it is not the host's.
 	main_t.co = core.co_create(proc(_: rawptr) {exec_prog()}, nil)
 	core.co_switch(main_t.co)
 	fail("fail: the program's coroutine returned")
+}
+
+// SetGsCrt moves the vblanks, the scan line clocks and the sound of a vblank
+// between NTSC's rate and PAL's, both ways, asked for in a field and in a
+// blank; NTSC to NTSC leaves every edge where it was.
+video_test :: proc() {
+	k := &kernel.k
+	NTSC, PAL := cpu.VIDEO_NTSC, cpu.VIDEO_PAL
+	saved := k.intc
+	k.intc = nil // no handler of an earlier test runs in the frames below
+	defer k.intc = saved
+	// To the next edge, vblank start or end, and past its events.
+	edge :: proc() -> (at: u64, start: bool) {
+		k := &kernel.k
+		at, start = min(k.vblank_start, k.vblank_end), k.vblank_start < k.vblank_end
+		cpu.state.cycles = at
+		kernel.run_events()
+		return
+	}
+	// Ten frames' starts a frame apart, each a blank before its end, and each
+	// vblank's sound its own frame's.
+	frames :: proc(v: cpu.Video, what: string) {
+		for {if _, start := edge(); !start {break}} // to an end
+		last: u64
+		for i in 0 ..< 10 {
+			s, ok := edge()
+			from, to := kernel.mix_span()
+			e, is_start := edge()
+			if !ok || is_start || e - s != v.blank {fail("fail: %s: blank of %d cycles, want %d", what, e - s, v.blank)}
+			if i > 0 && s - last != v.frame {fail("fail: %s: frame of %d cycles, want %d", what, s - last, v.frame)}
+			if from != to || to != e {fail("fail: %s: sound mixed to %d, want %d", what, from, e)}
+			last = s
+		}
+	}
+	frames(NTSC, "NTSC at boot")
+	s0, e0 := k.vblank_start, k.vblank_end
+	sys(0x02, 1, 2, 1)
+	if k.vblank_start != s0 || k.vblank_end != e0 || cpu.video != NTSC {fail("fail: SetGsCrt NTSC on NTSC moved the schedule")}
+
+	// Timer 3 counts lines and keeps its count at the switch.
+	mem.timer_write(3, 0x10, 0x83)
+	mem.timer_write(3, 0x00, 0)
+	cpu.state.cycles += 10 * NTSC.line
+	sys(0x02, 1, 3, 1)
+	if n := mem.timer_count(3); n != 10 {fail("fail: %d lines counted as SetGsCrt went to PAL, want 10", n)}
+	cpu.state.cycles += 5 * PAL.line
+	if n := mem.timer_count(3); n != 15 {fail("fail: %d lines counted after 5 PAL ones, want 15", n)}
+	if PAL.frame * 50 != cpu.EE_CLOCK {fail("fail: PAL is not 50 Hz")}
+	frames(PAL, "PAL from a field")
+	if _, start := edge(); !start {fail("fail: no vblank start")}
+	end := k.vblank_end
+	sys(0x02, 1, 0x50, 0) // 480p, in the blank
+	if k.vblank_end != end {fail("fail: a mode set in the blank moved its end")}
+	frames(NTSC, "480p from a blank")
+	edge()
+	sys(0x02, 0, 0x53, 0)
+	frames(PAL, "576p from a blank")
+	sys(0x02, 1, 2, 1)
+	frames(NTSC, "NTSC from PAL")
+	fmt.println("ok PAL and NTSC timing")
 }
 
 // libscf's sceScfGetLanguage: (param >> 16) & 0x1f when the version (bits

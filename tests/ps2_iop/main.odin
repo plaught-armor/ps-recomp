@@ -278,6 +278,7 @@ game :: proc(_: rawptr) {
 	test_libsd()
 	test_fpool()
 	test_vblank_samples()
+	test_video_pal()
 	test_cdvdman()
 	test_cdvd_search_server()
 	test_fileio_getstat()
@@ -4965,12 +4966,49 @@ snap12_loaded: bool // not emulated state
 // The host's mix per vblank follows the input clock, 800.8 samples a
 // vblank at 59.94 Hz, so the mixed total never drifts from it.
 test_vblank_samples :: proc() {
+	span :: proc(v, frame: u64) -> int {return iop.span_samples((v - 1) * frame, v * frame)}
+	F :: cpu.CYCLES_PER_FRAME
 	want := [?]int{800, 801, 801, 801, 800, 801, 801, 801, 801, 800}
-	for n, i in want {check(iop.vblank_samples(u64(i + 1)) == n, "vblank_samples: 800 or 801, 800.8 on average")}
+	for n, i in want {check(span(u64(i + 1), F) == n, "vblank_samples: 800 or 801, 800.8 on average")}
 	sum: u64
-	for v in u64(1) ..= 60000 {sum += u64(iop.vblank_samples(v))}
+	for v in u64(1) ..= 60000 {sum += u64(span(v, F))}
 	check(sum == 60000 * cpu.CYCLES_PER_FRAME * iop.MIX_RATE / cpu.EE_CLOCK, "vblank_samples: 60000 vblanks mix the input clock's samples")
 	check(sum == 48047998, "vblank_samples: 60000 vblanks, 1001 seconds less 2 samples")
+	for v in u64(1) ..= 100 {check(span(v, cpu.CYCLES_PER_FRAME_PAL) == 960, "vblank_samples: 960 a PAL vblank")}
+}
+
+// A video mode's change to PAL: a timer counting lines keeps its count and
+// compare at the new line, and a vblank handler's next edge is the kernel's.
+test_video_pal :: proc() {
+	fresh()
+	fn :: proc(mod: string, fno: u32, args: ..u32) -> u32 {
+		for v, i in args {r3000.state.r[4 + i] = v}
+		v, _ := iop.hle_fn(mod, fno)
+		return v
+	}
+	iop.ee_vblank_start, iop.ee_vblank_end = &vbl_start, &vbl_end
+	defer {
+		iop.ee_vblank_start, iop.ee_vblank_end = nil, nil
+		cpu.video = cpu.VIDEO_NTSC
+		fresh()
+	}
+	N, P :: u64(iop.TIMR_HLINE_CYCLES), u64(iop.TIMR_HLINE_CYCLES_PAL)
+	C :: u64(1_000_000)
+	r3000.state.cycles = C
+	id := fn("timrman", 4, 4, 32, 1) // timer 3, on lines
+	check(fn("timrman", 20, id, 100, 0x1000, 0) == 0 && fn("timrman", 22, id, 4, 0, 1) == 0 && fn("timrman", 23, id) == 0, "pal: a line timer runs")
+	vbl_start, vbl_end = C * 8 + 1000, C * 8 + 2000
+	check(fn("vblank", 8, 0, 0, 0x1000, 0) == 0 && iop.vbl_next_ee() == vbl_start, "pal: a vblank handler set")
+	r3000.state.cycles = C + 40 * N
+	vbl_start = r3000.state.cycles * 8 + 80_000
+	vbl_end = vbl_start + cpu.VIDEO_PAL.blank
+	cpu.video = cpu.VIDEO_PAL
+	iop.iop_video_changed()
+	check(fn("timrman", 10, id) == 40, "pal: the lines counted stay")
+	check(iop.vbl_next_ee() == vbl_start, "pal: the handler's edge follows the kernel's")
+	check(iop.tim_next_ee() == (C + 40 * N + 60 * P) * 8, "pal: the compare is 60 PAL lines on")
+	r3000.state.cycles += 25 * P
+	check(fn("timrman", 10, id) == 65, "pal: lines count at PAL's rate")
 }
 
 SD_HALF :: 0x1000 * cpu.EE_CLOCK / (48000 * 4) // EE cycles to move half of a 0x2000-byte buffer

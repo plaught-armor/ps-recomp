@@ -10,6 +10,7 @@ import gif "gif"
 import gs "gs"
 import iop "iop"
 import ipu "ipu"
+import kernel "kernel"
 import mem "mem"
 import vu "vu"
 
@@ -142,6 +143,11 @@ hw_write :: proc(addr: u32, v: u64, size: int) {
 	case a >= 0x12000000 && a < 0x12002000:
 		o := a & 0x1fff
 		switch o &~ 7 {
+		case 0x0010: // SMODE1: a program that sets the mode without SetGsCrt
+			switch v >> 13 & 3 { // CMOD: 2 NTSC, 3 PAL, else neither
+			case 2: kernel.video_set(false)
+			case 3: kernel.video_set(true)
+			}
 		case 0x1000:
 			mem.gs_csr &~= u32(v) & 0x1f // write 1 clears interrupt bits
 			if v & 0x200 != 0 {gs.display_reset()} // RESET

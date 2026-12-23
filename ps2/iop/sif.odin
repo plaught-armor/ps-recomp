@@ -1031,20 +1031,24 @@ file_in_use :: proc(file: Disc_File) -> bool {
 }
 
 // The ROM's version, which rom0:ROMVER holds: 4 digits of version, the
-// region (A: America), the console type (C: retail) and the date, YYYYMMDD,
+// region (A: America, E: Europe), the console type (C: retail) and the date, YYYYMMDD,
 // then a line feed and a NUL, 16 bytes. A game reads it to learn the region
 // and how new the ROM is: Ghost Recon: Jungle Storm reads it a byte at a
 // time to the NUL and takes the 8 digits before the line feed as the date,
 // before it saves a profile. Our own value, of a 2.30 ROM.
 @(private)
 rom_romver := "0230AC20080101\n\x00"
+// The same of a European console, which a disc for one runs on (disc_pal).
+@(private)
+rom_romver_pal := "0230EC20080101\n\x00"
 
 // A file of the IOP's ROM by its name after `rom0:`: only ROMVER is served.
 // The game reads it as any other file, through the same fds.
 @(private)
 rom_file :: proc(name: string) -> (file: Disc_File, ok: bool) {
 	if name != "ROMVER" {return {}, false}
-	return {rom = transmute([]u8)rom_romver, size = i64(len(rom_romver))}, true
+	ver := disc_pal ? rom_romver_pal : rom_romver
+	return {rom = transmute([]u8)ver, size = i64(len(ver))}, true
 }
 
 // The disc image disc_image_open opened (host state, like disc_files), and
@@ -1054,6 +1058,12 @@ rom_file :: proc(name: string) -> (file: Disc_File, ok: bool) {
 image: disc.Disc
 @(private)
 image_found: [2]map[string]disc.Entry
+
+// The open image is a European game's, by its serial's third letter (SLES,
+// SCES) or, with no Sony serial, a VMODE of PAL: the console is then a
+// European one, which starts in PAL (kernel_init) and whose ROM says so
+// (rom_file). Host state, the disc's.
+disc_pal: bool
 
 // Read the disc's files and sectors from a disc image (a .iso, or a .cue
 // or .bin of 2048-byte data) in place of disc_dir. False, with the reason
@@ -1067,6 +1077,11 @@ disc_image_open :: proc(path: string) -> bool {
 		return false
 	}
 	image = d
+	if cnf, has := disc.system_cnf(&image, context.temp_allocator); has && cnf.ps2 {
+		s := cnf.serial
+		sony := len(s) == 10 && s[0] == 'S' && (s[1] == 'L' || s[1] == 'C')
+		disc_pal = s[2] == 'E' if sony else strings.equal_fold(cnf.vmode, "PAL")
+	}
 	return true
 }
 
@@ -1082,6 +1097,7 @@ disc_image_close :: proc() {
 		found = nil
 	}
 	disc.close(&image)
+	disc_pal = false
 }
 
 // Find a disc file by its IOP name (`cdrom0:\DIR\FILE.EXT;1`) in a layer's

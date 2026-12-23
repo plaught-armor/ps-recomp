@@ -15,8 +15,8 @@
 //
 // The flag is not kept here: it follows from the EE kernel's vblank
 // schedule, the clock the EE's own vblank interrupts come from, so the two
-// sides cannot drift. That schedule is NTSC only (cpu.CYCLES_PER_FRAME);
-// PAL follows when it has one. The flag is taken as of the last edge since
+// sides cannot drift. Edges past its next ones are cpu.video's frame apart;
+// a waiter there as the video mode changes keeps the edge it had. The flag is taken as of the last edge since
 // boot, before the first start as retail's empty one. A waiter is a thread
 // delayed to its edge, so the scheduler wakes it with DelayThread's, every
 // waiter on one edge in the order they began to wait, and snapshots and a
@@ -44,7 +44,8 @@
 // end in the order they fell; the edges before it are dropped. A handler
 // that waits, spends its budget or calls what the HLE lacks is stopped
 // (th_intr) and dropped, as it returned nothing to keep it. Edges are a
-// frame apart, cpu.CYCLES_PER_FRAME, NTSC only as for 4 to 7.
+// frame of the video mode apart (cpu.video), and follow the kernel's when the
+// mode changes (iop_video_changed).
 //
 // iop_tick never runs inside a load: a handler a module's start adds does
 // not run during that load, so a start that waits on a thread its handler
@@ -127,7 +128,7 @@ vblank_wait_for :: proc(fno: u32, now: u64) -> (edge: u64, set: bool) {
 	case 6:
 		return start, inside
 	case 7:
-		return end, !inside && start >= cpu.CYCLES_PER_FRAME
+		return end, !inside && start >= cpu.video.frame
 	}
 	return end, false
 }
@@ -137,7 +138,7 @@ vblank_wait_for :: proc(fno: u32, now: u64) -> (edge: u64, set: bool) {
 @(private = "file")
 vblank_next :: proc(next, now: u64) -> u64 {
 	if next > now {return next}
-	return next + ((now - next) / cpu.CYCLES_PER_FRAME + 1) * cpu.CYCLES_PER_FRAME
+	return next + ((now - next) / cpu.video.frame + 1) * cpu.video.frame
 }
 
 // The index of `handler` on edge `end`'s list, -1 when not on it.
@@ -195,6 +196,17 @@ vbl_next_ee :: proc() -> u64 {
 	return t
 }
 
+// The EE's video mode changed, and with it the kernel's schedule: the edges
+// each list runs at next, and the timers that count lines, follow it.
+iop_video_changed :: proc() {
+	now := r3000.state.cycles * IOP_EE_RATIO
+	if ee_vblank_start != nil && ee_vblank_end != nil {
+		iop_vbl.next = {vblank_next(ee_vblank_start^, now), vblank_next(ee_vblank_end^, now)}
+	}
+	tim_line_changed()
+	iop_wake_set()
+}
+
 // Runs each list whose edge is due by the IOP's clock: the latest edge due
 // of each kind, the earlier first, the edges before it dropped.
 vbl_intr_run :: proc() {
@@ -204,12 +216,12 @@ vbl_intr_run :: proc() {
 	due: [2]u64 = max(u64)
 	for x in v.h[:v.n] {
 		e := v.next[x.end]
-		if e <= now {due[x.end] = e + (now - e) / cpu.CYCLES_PER_FRAME * cpu.CYCLES_PER_FRAME}
+		if e <= now {due[x.end] = e + (now - e) / cpu.video.frame * cpu.video.frame}
 	}
 	order := [2]u32{0, 1} if due[0] <= due[1] else [2]u32{1, 0}
 	for end in order {
 		if due[end] == max(u64) {continue}
-		v.next[end] = due[end] + cpu.CYCLES_PER_FRAME
+		v.next[end] = due[end] + cpu.video.frame
 		vbl_run(end)
 	}
 }

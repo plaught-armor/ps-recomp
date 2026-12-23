@@ -385,7 +385,7 @@ adx_mix :: proc(out: []i32) {
 		if hi - min(o.pos >> 32, hi) > ADX_RING - 4 {o.pos = (hi - ADX_RING / 2) << 32}
 		if !o.primed && have - min(o.pos >> 32, have) < u64(r.rate) / 30 {continue}
 		o.primed = true
-		// The mix runs on the input clock (vblank_samples), so a stream
+		// The mix runs on the input clock (span_samples), so a stream
 		// steps rate / MIX_RATE a sample and eats what the game's clock
 		// consumes, or the ring creeps.
 		step := u64((u128(r.rate) << 32) / MIX_RATE)

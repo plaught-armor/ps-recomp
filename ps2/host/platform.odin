@@ -1,5 +1,5 @@
 // Host window: presents the GS read circuit each vblank and paces the game
-// to NTSC's 59.94 Hz. platform_init sets kernel.vblank_hook, so a game's
+// to its video mode, NTSC's 59.94 Hz or PAL's 50. platform_init sets kernel.vblank_hook, so a game's
 // main calls it once after ps2.init and before running the ELF.
 package ps2_host
 
@@ -26,6 +26,10 @@ ren: ^sdl.Renderer
 @(private)
 tex: ^sdl.Texture
 @(private)
+tex_h: i32 // the texture's rows: TEX_H, or all of the screen's once a picture is taller
+@(private)
+TEX_H :: 512
+@(private)
 tex_stale: bool // the screen was filled since the texture's last upload
 // VBLOG=lo-hi: one line per vblank while the presented frame count is in
 // lo..hi: vblank, frame, scanout fresh, size and the EE cycle count (with
@@ -48,7 +52,7 @@ audio_speed_total: f64
 @(private)
 audio_speed_samples: int
 @(private)
-pace := 60 // frames a second, at NTSC's 1000 / 1001 (59.94 Hz); 0 for unpaced
+pace := 60 // 60 for the video mode's own rate (pace_length), in proportion for others; 0 for unpaced
 // PACE_FROM=<vblank>: a headless run is unpaced before this vblank and paced
 // (PACE) from it on, so a timing window late in a run need not wait out the
 // frames before it at the game's rate.
@@ -245,7 +249,8 @@ platform_init :: proc(title: cstring) -> bool {
 			fmt.eprintln("SDL_CreateRenderer:", sdl.GetError())
 			return false
 		}
-		tex = sdl.CreateTexture(ren, .ABGR8888, .STREAMING, gs.DISP_W, gs.DISP_H)
+		tex = sdl.CreateTexture(ren, .ABGR8888, .STREAMING, gs.DISP_W, TEX_H)
+		tex_h = TEX_H
 		if tex == nil {
 			fmt.eprintln("SDL_CreateTexture:", sdl.GetError())
 			return false
@@ -305,11 +310,19 @@ platform_init :: proc(title: cstring) -> bool {
 	return true
 }
 
+// The host time of a vblank at `pace` (not 0): at 60 the video mode's own,
+// 1001/60000 s on NTSC and 1/50 s on PAL.
+@(private)
+pace_length :: proc() -> time.Duration {
+	v := cpu.video
+	return time.Duration(u64(time.Second) * 60 * v.hz_den / (u64(pace) * v.hz_num))
+}
+
 @(private)
 audio_host_speed :: proc() -> f64 {
 	if core.headless || pace <= 0 {return 1}
 	now := time.tick_now()
-	expected := time.Second * 1001 / time.Duration(pace * 1000)
+	expected := pace_length()
 	elapsed := time.tick_diff(audio_tick, now)
 	audio_tick = now
 	speed := core.audio_speed_update(
@@ -396,7 +409,7 @@ vblank_work :: proc() {
 	// A compat probe's branch: emulated, and nothing else (probe.odin).
 	if probe_running() {
 		probe_input()
-		audio_frame(vblank, false)
+		audio_frame(false)
 		gs.skip_present, gs.skip_readout = true, true
 		gs.skip_wanted = core.headless && !draw_due()
 		probe_frame(gs.scanout())
@@ -409,7 +422,7 @@ vblank_work :: proc() {
 	if core.net_hash_due() {
 		core.net_hash(xxhash.XXH3_64_with_seed(iop.iop_hle, xxhash.XXH3_64_with_seed(iop.iop_ram, xxhash.XXH3_64_default(mem.ram))))
 	}
-	audio_frame(vblank, !rerun, audio_host_speed())
+	audio_frame(!rerun, audio_host_speed())
 	gs.skip_present = rerun
 	gs.skip_readout = core.headless && !readout_due()
 	gs.skip_wanted = core.headless && !draw_due()
@@ -420,7 +433,16 @@ vblank_work :: proc() {
 	if w > 0 && h > 0 && !core.headless && !hw && !rerun {
 		// A screen scanout kept as it was is in the texture already, unless
 		// a frame since (a rerun) filled it without an upload.
-		if gs.scan_fresh || tex_stale {sdl.UpdateTexture(tex, nil, &gs.screen, gs.DISP_W * 4)}
+		if i32(h) > tex_h {
+			// A PAL picture past 512 lines.
+			if t := sdl.CreateTexture(ren, .ABGR8888, .STREAMING, gs.DISP_W, gs.DISP_H); t != nil {
+				sdl.DestroyTexture(tex)
+				tex, tex_h, tex_stale = t, gs.DISP_H, true
+			} else {
+				h = int(tex_h)
+			}
+		}
+		if gs.scan_fresh || tex_stale {sdl.UpdateTexture(tex, &{0, 0, gs.DISP_W, tex_h}, &gs.screen, gs.DISP_W * 4)}
 		tex_stale = false
 		src := sdl.Rect{0, 0, i32(w), i32(h)}
 		sdl.RenderClear(ren)
@@ -499,10 +521,10 @@ vblank_work :: proc() {
 	// The first paced vblank after PACE_FROM finds last far behind and starts
 	// again from now (below), as after any long stall.
 	// Netplay time sync stretches the frame while this host is ahead.
-	// NTSC's vblank: pace * 1000 / 1001 Hz, as the guest's clock runs.
+	// The video mode's vblank, as the guest's clock runs.
 	// On the web the page's display tick sets it instead (display.odin).
 	now := time.tick_now()
-	length := time.Second * 1001 / time.Duration(pace * 1000)
+	length := pace_length()
 	nudge: time.Duration
 	if l, n, ok := display_pace(now); ok {length, nudge = l, n}
 	length += time.Duration(f64(length) * f64(core.net_stretch()))

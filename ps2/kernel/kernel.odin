@@ -15,8 +15,6 @@ import cpu "../cpu"
 import iop "../iop"
 import mem "../mem"
 
-CYCLES_PER_LINE :: cpu.CYCLES_PER_FRAME / 262
-
 INTR_STACK_TOP :: 0x00080000
 
 // The syscall table lives in kernel memory, where programs find it by
@@ -118,6 +116,12 @@ k: struct {
 	// interrupt taken uses them once (vsync_flag_fire).
 	vsync_flag:   u32,
 	vsync_csr:    u32,
+	// The video mode's rate is PAL's (video_set). False in a state file from
+	// before it was kept, whose schedule was always NTSC's.
+	pal:          bool,
+	// The vblank end the host's sound is mixed up to, 0 before the first
+	// (mix_span).
+	mixed:        u64,
 }
 
 // ConfigParam: English (language 1, bits 16-20), version 2 (bits 13-15),
@@ -156,8 +160,12 @@ kernel_init :: proc() {
 	// Libraries test IE to tell thread context from interrupt context.
 	cpu.state.cop0[12] = STATUS_USER
 	for n in u32(0) ..< 256 {mem.wr32(SYSCALL_TABLE + n * 4, 0x80001000 + n * 8)}
-	k.vblank_start = cpu.CYCLES_PER_FRAME - 22 * CYCLES_PER_LINE
-	k.vblank_end = cpu.CYCLES_PER_FRAME
+	// A PAL console shows PAL from power on; the program may ask for another
+	// mode (SetGsCrt).
+	k.pal = iop.disc_pal
+	video_load()
+	k.vblank_start = cpu.video.frame - cpu.video.blank
+	k.vblank_end = cpu.video.frame
 	iop.ee_vblank_start, iop.ee_vblank_end = &k.vblank_start, &k.vblank_end
 	update_next_event()
 }
@@ -246,6 +254,7 @@ syscall :: proc(pc: u32) {
 	switch abs(n) {
 	case 0x02: // SetGsCrt(interlace, mode, field)
 		fmt.eprintfln("kernel: SetGsCrt(%d, %d, %d)", a0, a1, a2)
+		video_set(a1 & 0xff == 0x03 || a1 & 0xff == 0x53 || a1 & 0xff == 0x73) // PAL, 576p, DVD PAL
 	// They return only under FLAT, with v0 set for the new program.
 	case 0x06: load_exec(a0, a1, a2); return
 	case 0x07: exec_ps2(a0, a2, a3); return
@@ -1022,7 +1031,7 @@ set_alarm :: proc(time, fn, arg: u32) -> i64 {
 	id := k.next_alarm
 	k.next_alarm += 1
 	append(&k.alarms, Alarm{
-		id = id, deadline = cpu.state.cycles + u64(time) * CYCLES_PER_LINE, time = time,
+		id = id, deadline = cpu.state.cycles + u64(time) * cpu.video.line, time = time,
 		fn = fn, arg = arg, gp = u32(cpu.reg(&cpu.state.r, 28).d[0]),
 	})
 	update_next_event()
@@ -1053,6 +1062,40 @@ osd_config2 :: proc(buf, size, offset: u32, set: bool) {
 	for i in 0 ..< n {
 		if set {k.osd_config2[offset + i] = mem.rd8(buf + i)} else {mem.wr8(buf + i, k.osd_config2[offset + i])}
 	}
+}
+
+// Whether the mode's rate is PAL's 50 Hz or NTSC's 59.94, from now on: the
+// vblank and scan line schedules move to it. The field running keeps its
+// next edge and has the new mode's blank after it; in a blank, the end stays
+// and the field after it is the new mode's.
+video_set :: proc(pal: bool) {
+	if pal == k.pal {return}
+	in_blank := k.vblank_end < k.vblank_start
+	old := cpu.video
+	k.pal = pal
+	video_load()
+	if in_blank {
+		k.vblank_start = k.vblank_end + cpu.video.frame - cpu.video.blank
+	} else {
+		k.vblank_end = k.vblank_start + cpu.video.blank
+	}
+	mem.timer_line_changed(old.line)
+	iop.iop_video_changed()
+	update_next_event()
+}
+
+// cpu.video from the mode k holds.
+@(private)
+video_load :: proc() {
+	cpu.video = cpu.VIDEO_PAL if k.pal else cpu.VIDEO_NTSC
+}
+
+// The EE cycles of sound the host mixes at this vblank: from where the last
+// one's ended to this one's end. In one mode that is a frame.
+mix_span :: proc() -> (from, to: u64) {
+	to = k.vblank_end
+	from = to - cpu.video.frame if k.mixed == 0 else k.mixed
+	return min(from, to), to
 }
 
 // Call a guest interrupt handler with the interrupted state preserved.
@@ -1115,7 +1158,7 @@ run_events :: proc() {
 	now := cpu.state.cycles
 	vblank := now >= k.vblank_start
 	if vblank {
-		k.vblank_start += cpu.CYCLES_PER_FRAME
+		k.vblank_start += cpu.video.frame
 		k.frame += 1
 		mem.gs_csr |= 0x8 // VSINT
 		mem.gs_csr ~= 0x2000 // FIELD
@@ -1146,13 +1189,14 @@ run_events :: proc() {
 run_events_rest :: proc(inner: ^cpu.Mod_Inner, dirty: u32, now: u64, vblank: bool) {
 	if vblank {
 		vblank_hook_host()
+		k.mixed = k.vblank_end
 		iop.pad_update()
 		iop.dbcman_vblank()
 		iop.fmod_vblank()
 		if cpu.debug != 0 && k.frame % 120 == 0 {dump_threads()}
 	}
 	if now >= k.vblank_end {
-		k.vblank_end += cpu.CYCLES_PER_FRAME
+		k.vblank_end += cpu.video.frame
 		mem.intc_raise(mem.INTC_VBLANK_END)
 	}
 	for n := 0; n < len(k.alarms); {
@@ -1275,6 +1319,7 @@ kernel_snap :: proc() {
 	// The table follows the state an exec left (exec.odin).
 	append(&core.snap_hooks, core.Snap_Hook{save = proc(_: int) {}, load = proc(_: int) {
 		cpu.dispatch_set(!k.exec.text_off)
+		video_load()
 		// wasm32: and the functions ram holds as booted (exec.odin).
 		when ODIN_ARCH == .wasm32 {if !k.exec.text_off && k.exec.text_ok {text_apply("snapshot load")}}
 	}})

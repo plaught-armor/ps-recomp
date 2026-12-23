@@ -82,7 +82,33 @@ state: Cpu
 CYCLES_PER_INSN :: 1
 
 EE_CLOCK :: 294_912_000
-CYCLES_PER_FRAME :: EE_CLOCK * 1001 / 60000 // NTSC 59.94 Hz
+
+// The timing of a video mode, in EE cycles: a field (a vblank to the next),
+// a scan line, and the blank from a vblank's start to its end. hz_num /
+// hz_den is the field rate, which the host paces to.
+Video :: struct {
+	pal:    bool,
+	frame:  u64,
+	line:   u64,
+	blank:  u64,
+	hz_num: u64,
+	hz_den: u64,
+}
+
+// NTSC 59.94 Hz and its progressive modes: 262 whole lines a field, 22 of
+// them blank.
+CYCLES_PER_FRAME :: EE_CLOCK * 1001 / 60000
+CYCLES_PER_LINE :: CYCLES_PER_FRAME / 262
+VIDEO_NTSC :: Video{false, CYCLES_PER_FRAME, CYCLES_PER_LINE, 22 * CYCLES_PER_LINE, 60000, 1001}
+// PAL 50 Hz, and 576p: 625 lines a frame of two fields, of which 576 show,
+// so 24 whole lines of each field's 312.5 are blank.
+CYCLES_PER_FRAME_PAL :: EE_CLOCK / 50
+CYCLES_PER_LINE_PAL :: EE_CLOCK / (25 * 625)
+VIDEO_PAL :: Video{true, CYCLES_PER_FRAME_PAL, CYCLES_PER_LINE_PAL, 24 * CYCLES_PER_LINE_PAL, 50, 1}
+
+// The timing of the mode the console is in now. Host state: kernel.k.pal is
+// the mode a snapshot holds, and a load sets this from it.
+video := VIDEO_NTSC
 
 // Set while the kernel runs interrupt handlers; a raised interrupt then
 // waits for them to return instead of ending the current block.

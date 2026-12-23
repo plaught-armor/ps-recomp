@@ -6,7 +6,7 @@
 // handler coroutine (th_intr), as retail runs it in the timer's interrupt.
 // The handler's v0 is the next compare, counted from this one, as the
 // timer's counter restarts at each compare; 0 stops the timer. A timer
-// counting horizontal lines is timed at NTSC's line rate (TIMR_HLINE_CYCLES).
+// counting horizontal lines is timed at the video mode's line rate (tim_hline).
 // A timer set to count pixels, or gated, is set up and started as on retail
 // and never fires, with a compat row.
 //
@@ -28,6 +28,7 @@ package ps2_iop
 
 import "core:fmt"
 import "ps:core"
+import cpu "../cpu"
 import r3000 "ps:psx/cpu"
 
 KE_NO_TIMER :: -150
@@ -57,8 +58,9 @@ TIMR_EXT :: 0x100 // count the timer's other source: pixels or lines
 // Status bits the mode register reads back, cleared by the read.
 TIMR_FLAG_CMP :: 0x800
 // IOP cycles a horizontal line, cut to a whole cycle: NTSC has 525 lines a
-// frame of 1001/30000 seconds.
+// frame of 1001/30000 seconds, PAL 625 one of 1/25.
 TIMR_HLINE_CYCLES :: IOP_CLOCK * 1001 / (30000 * 525) // 2342
+TIMR_HLINE_CYCLES_PAL :: IOP_CLOCK / (25 * 625) // 2359
 // The most compare handlers one tick runs: a timer far behind its compares
 // (the EE stalled, a load ran) skips the rest.
 TIMR_INTR_MAX :: 16
@@ -310,7 +312,7 @@ tim_scale :: proc(i, mode: u32) -> u32 {
 	hw := TIMR_HW[i]
 	if mode & 1 != 0 {return 0}
 	if mode & TIMR_EXT != 0 && hw.sources & (TIMR_PIXEL | TIMR_HLINE) != 0 {
-		return TIMR_HLINE_CYCLES if hw.sources & TIMR_HLINE != 0 else 0
+		return tim_hline() if hw.sources & TIMR_HLINE != 0 else 0
 	}
 	if hw.bits == 16 {return 8 if hw.prescale == 8 && mode & 0x200 != 0 else 1}
 	switch mode >> 13 & 3 {
@@ -319,6 +321,27 @@ tim_scale :: proc(i, mode: u32) -> u32 {
 	case 3: return 256
 	}
 	return 1
+}
+
+// IOP cycles a line of the video mode.
+@(private = "file")
+tim_hline :: proc() -> u32 {
+	return TIMR_HLINE_CYCLES_PAL if cpu.video.pal else TIMR_HLINE_CYCLES
+}
+
+// The video mode's line changed: a timer that counts lines goes on from its
+// count at the new rate, to the same compare.
+tim_line_changed :: proc() {
+	now, line := r3000.state.cycles, u64(tim_hline())
+	for &t, i in iop_timr.t {
+		old := u64(t.scale)
+		if old == 0 || tim_scale(u32(i), t.mode if t.mode != 0 else t.setup) != u32(line) || old == line {continue}
+		t.scale = u32(line)
+		if t.mode == 0 {continue}
+		t.start = now - (now - t.start) / old * line
+		if t.due > now {t.due = now + (t.due - now + old - 1) / old * line}
+	}
+	tim_arm()
 }
 
 // IOP cycles timer i's counter takes to wrap at its width.
