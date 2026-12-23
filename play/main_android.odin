@@ -122,9 +122,21 @@ game_failed_box :: proc(text: cstring) {
 
 // Ask the activity to start the app again once this process ends, and wait
 // until it has the request (core.back_relaunch_wait): the message is read
-// on Java's thread, which would end with this process.
+// on Java's thread, which would end with this process. From a thread of its
+// own, as the failed game's dialog: a console quits on a coroutine's stack.
 @(private = "file")
 relaunch :: proc() {
+	t := thread.create_and_start(relaunch_ask)
+	if t == nil {
+		fmt.eprintln("android: no thread for the relaunch, the app closes")
+		return
+	}
+	thread.join(t)
+	thread.destroy(t)
+}
+
+@(private = "file")
+relaunch_ask :: proc() {
 	if sdl.AndroidSendMessage(ANDROID_RELAUNCH, 0) != 0 {
 		fmt.eprintln("android: no relaunch message, the app closes:", sdl.GetError())
 		return

@@ -116,8 +116,9 @@ check_resume :: proc() -> bool {
 	}
 	stopped := false
 	if p.state == 1 && p.next >= 0 && p.next < len(SCENES) {
+		// A run that failed also wrote what it had recorded (core.exit).
 		rows, done := scene_read(p.next)
-		if !done {
+		if !done || os.exists(scene_path(p.next, "err")) {
 			p.deaths += 1
 		} else if n := strconv.parse_int(row(rows, "frames")) or_else 0; n < (SCENES[p.next].frames - SCENES[p.next].from) / 2 {
 			// The player left it by Back.
@@ -219,9 +220,12 @@ check_result :: proc() {
 	for s, i in SCENES {
 		rows, ok := scene_read(i)
 		fmt.sbprintfln(&b, "\n%s", s.name)
+		if reason, err := os.read_entire_file(scene_path(i, "err"), context.temp_allocator); err == nil {
+			fmt.sbprintfln(&b, "  stopped: %s", strings.trim_space(string(reason)))
+			continue
+		}
 		if !ok {
-			reason, err := os.read_entire_file(scene_path(i, "err"), context.temp_allocator)
-			fmt.sbprintfln(&b, "  %s", fmt.tprintf("stopped: %s", strings.trim_space(string(reason))) if err == nil else "no result")
+			fmt.sbprintln(&b, "  no result")
 			continue
 		}
 		if row(rows, "rate") == "" {
