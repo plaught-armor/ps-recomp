@@ -538,6 +538,27 @@ mods_store :: proc(ee: bool, mods, dir, set: string, deadline: time.Duration) ->
 	return core.blob_store(dir, blob, core.COMMIT, .Mods, set)
 }
 
+// The pid of the run a child_blob child works for.
+@(private = "file")
+CHILD_OF :: "CHILD_OF"
+
+// Called as such a child starts: it ends when its run does, however that ended,
+// as nobody is left to take its blob and a conversion can take minutes. On
+// Linux it dies with the thread that started it, which waits in child_blob;
+// elsewhere it watches for its parent. False when the run has ended already.
+child_tied :: proc() -> bool {
+	pid, ok := strconv.parse_int(core.env(CHILD_OF), 10)
+	if !ok || pid <= 0 {
+		return true // started by hand
+	}
+	if !midload_die_with(pid) {
+		fmt.eprintln("play: the run this was for has ended")
+		return false
+	}
+	when ODIN_OS != .Linux {parent_watch_pid(pid)}
+	return true
+}
+
 // Run this executable with args, which write a blob to tmp, relaying its
 // output. The blob, in context.allocator; false, after a message naming
 // what has none and the child's last line, when it wrote no valid one. A
@@ -567,6 +588,8 @@ child_blob :: proc(args: []string, tmp, what, step: string, deadline: time.Durat
 	p: os.Process
 	{
 		defer os.close(w)
+		_ = os.set_env(core.env_name(CHILD_OF), fmt.tprint(os.get_pid()))
+		defer _ = os.unset_env(core.env_name(CHILD_OF))
 		p, err = child_start(command, w)
 	}
 	if err != nil {

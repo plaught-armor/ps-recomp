@@ -30,7 +30,8 @@
 //
 // A child ends when its parent does, however the parent ended (a signal
 // such as SIGTERM, SIGINT or SIGKILL included): it watches the parent's pid
-// (COMPAT_PARENT, parent_watch) on a thread of its own.
+// (COMPAT_PARENT, parent_watch) on a thread of its own. The parent's other
+// children, which compile, do too (convert.odin child_tied).
 package play
 
 import "base:runtime"
@@ -459,12 +460,17 @@ compat_wait :: proc(p: os.Process, progress: ^os.File, boot, stall: time.Duratio
 // (parent_gone_wait).
 parent_watch :: proc() {
 	pid, ok := strconv.parse_int(core.env("COMPAT_PARENT"), 10)
-	if !ok || pid <= 0 {
-		return
+	if ok && pid > 0 {
+		parent_watch_pid(pid)
 	}
+}
+
+// parent_watch for a parent of that pid.
+@(private)
+parent_watch_pid :: proc(pid: int) {
 	watch :: proc(pid: int) {
 		parent_gone_wait(pid)
-		fmt.eprintfln("compat: parent %d gone, stopping", pid)
+		fmt.eprintfln("play: parent %d gone, stopping", pid)
 		parent_exit(1)
 	}
 	if !core.THREADS {
@@ -473,7 +479,7 @@ parent_watch :: proc() {
 		return
 	}
 	if thread.create_and_start_with_poly_data(pid, watch, self_cleanup = true) == nil {
-		fmt.eprintln("compat: cannot watch the parent; this run outlives it")
+		fmt.eprintln("play: cannot watch the parent; this run outlives it")
 	}
 }
 

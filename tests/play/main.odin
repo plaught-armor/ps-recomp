@@ -69,7 +69,8 @@
 // - orphan: play --compat whose parent is stopped (SIGTERM, then SIGKILL;
 //   on Windows terminated) while its child, a fake one that watches its
 //   parent as a compat child does, runs: the child ends within
-//   ORPHAN_WITHIN (test_orphan).
+//   ORPHAN_WITHIN (test_orphan). So does the conversion of a run that is
+//   stopped while it converts.
 // - library: play.library_add, library_load and library_remove
 //   (test_library).
 // - documents: discs by URI through a documents.tsv written as Android's
@@ -202,16 +203,30 @@ fake_compile :: proc(out: string) -> ! {
 	os.exit(0)
 }
 
+// A conversion that hangs, tied to its run as play.run ties one: its pid is in
+// ORPHAN_PID in the directory of its output.
+@(private = "file")
+fake_conversion :: proc(out: string) -> ! {
+	if !play.child_tied() {os.exit(1)}
+	pid_path, _ := filepath.join({filepath.dir(out), ORPHAN_PID}, context.temp_allocator)
+	_ = os.write_entire_file(pid_path, fmt.tprint(os.get_pid()))
+	time.sleep(60 * time.Second)
+	os.exit(0)
+}
+
 // fake_compile's pid file, in the disc directory.
 @(private = "file")
 HANG_PID :: "hang.pid"
 
 main :: proc() {
-	if mode := os.get_env(PLAY_TEST_CHILD, context.temp_allocator); mode != "" && len(os.args) == 2 {
+	if mode := os.get_env(PLAY_TEST_CHILD, context.temp_allocator); mode != "" && mode != "converting" && len(os.args) == 2 {
 		fake_child(mode)
 	}
 	if os.get_env(PLAY_TEST_CHILD, context.temp_allocator) == "hang" && len(os.args) == 5 && os.args[1] == "--learned" {
 		fake_compile(os.args[4])
+	}
+	if os.get_env(PLAY_TEST_CHILD, context.temp_allocator) == "converting" && len(os.args) > 2 && os.args[1] == "--convert" {
+		fake_conversion(os.args[3])
 	}
 	if len(os.args) > 1 {
 		os.exit(play.run(os.args))
@@ -2167,12 +2182,26 @@ test_orphan :: proc() {
 		return
 	}
 	pid_path, _ := filepath.join({ddir, ORPHAN_PID}, context.temp_allocator)
-	os.set_env(PLAY_TEST_CHILD, "orphan")
 	defer os.unset_env(PLAY_TEST_CHILD)
-	for how in STOPS {
-		what := fmt.tprintf("%v", how)
+	Case :: struct {
+		how:     type_of(STOPS[0]),
+		convert: bool, // a run whose conversion hangs, not a compat run
+	}
+	// Those that convert first: their conversion never ends, so none is stored.
+	cases: [2 * len(STOPS)]Case
+	for how, i in STOPS {
+		cases[i], cases[len(STOPS) + i] = {how, true}, {how, false}
+	}
+	for c in cases {
+		how := c.how
+		what := fmt.tprintf("%v, %s", how, "converting" if c.convert else "compat")
+		os.set_env(PLAY_TEST_CHILD, "converting" if c.convert else "orphan")
 		_ = os.remove(pid_path)
-		parent, err := os.process_start({command = {self, "--compat", path}})
+		command := []string{self, "--compat", path}
+		if c.convert {
+			command = {self, path}
+		}
+		parent, err := os.process_start({command = command})
 		if err != nil {
 			check(name, false, fmt.tprintf("%s: cannot run play: %v", what, err))
 			return

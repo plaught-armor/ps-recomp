@@ -89,6 +89,7 @@ run :: proc(args: []string) -> int {
 	case len(args) == 1:
 		return launcher(args[0])
 	case (len(args) == 6 || len(args) == 7) && args[1] == "--convert":
+		if !child_tied() {return 1}
 		return convert(args[2], args[3], args[4], args[5], args[6] if len(args) == 7 else "")
 	case len(args) == 3 && args[1] == "--convert-store":
 		return convert_store_mode(args[2])
@@ -99,8 +100,10 @@ run :: proc(args: []string) -> int {
 		if !midload_child(args[1], args[5]) {return 1}
 		return compile_learned(.Psx if args[2] == "psx" else .Ee, args[3], args[4])
 	case (len(args) == 5 || len(args) == 6) && args[1] == "--learned" && (args[2] == "psx" || args[2] == "iop" || args[2] == "ee"):
+		if !child_tied() {return 1}
 		return compile_learned(.Psx if args[2] == "psx" else .Iop if args[2] == "iop" else .Ee, args[3], args[4], args[5] if len(args) == 6 else "")
 	case len(args) == 5 && args[1] == "--mods" && (args[2] == "psx" || args[2] == "ee"):
+		if !child_tied() {return 1}
 		return compile_mods(args[2] == "ee", args[3], args[4])
 	case (len(args) == 3 || len(args) == 4) && args[1] == "--compat":
 		return compat_mode(args[2], args[3] if len(args) == 4 else "")
