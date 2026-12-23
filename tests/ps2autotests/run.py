@@ -31,7 +31,21 @@ FRAMES = 600
 TIMEOUT = 180
 
 # Programs that do not match in full: (least lines matching, why).
-KNOWN = {}
+_SLOT = "a branch or load in a branch's delay slot, which the manual forbids and no compiler emits"
+KNOWN = {
+	"cpu/ee/branchdelay": (1, _SLOT),
+	"cpu/ee_fpu/branchdelay": (1, _SLOT),
+	"cpu/iop/branchdelay": (8, _SLOT),
+	"cpu/iop/lsudelay": (8, "a register read in the slot after its own load gives the old value; compilers leave the slot free"),
+	"cpu/ee_fpu/arithmetic": (289, "the last bit of a sum; all match with PS_FPU_EXACT=1, off by default for its cost"),
+	"cpu/ee_fpu/muldiv": (342, "the last bit of a product; all match with PS_FPU_EXACT=1, off by default for its cost"),
+	"cpu/ee_fpu/sqrt": (59, "RSQRT.S rounds in a way not known, one bit off in 7 lines"),
+	"cpu/ee_fpu/fcr": (48, "FPU operations raise no flags in FCR31, which would cost on every one; nothing seen reads them"),
+	"cpu/vu0_macro/transfer": (33, "what reads of the reserved control registers 19 and 24 give, and CTC2 to 31"),
+	"dma/vif/intstall": (14, "a VIF stalled by an i-bit still takes up to 16 quadwords (8 for VIF0) into its FIFO; here it takes none until it goes on"),
+	"vu/lower/efu": (204, "the last bits of some results: the order of the unit's steps is not known"),
+	"vu/lower/fdivdelay": (326, "an upper operation that waits for an earlier one's result is not timed, so Q can land a pair early or late"),
+}
 
 
 def fetch():
