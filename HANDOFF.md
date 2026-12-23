@@ -72,6 +72,15 @@ and two hidden discs, every picture exact. Not timed on a phone yet.
 2. Later work on `phone-gsgpu` (speed) and `phone-speedpage`.
 3. Move bof4-recomp's `ps-recomp` submodule to `phone-join`.
 
+## Windward Light, the free game
+
+The owner likes the small game and the test scenes and thinks they could become
+a real game: keep all of it. Source, PS2 and PS1: `tests/homebrew` on
+`claude/phone-join` (its README says how to build). The owner also has a zip of
+the playable discs, source and pictures. It is under BSD Zero Clause, free for
+anyone. A bigger game the owner wants to keep closed should start outside this
+public repository. Nothing is decided yet about what the game becomes.
+
 ## What was measured
 
 - **The app on a real phone** (`handoff/appcheck1-android.txt` and
