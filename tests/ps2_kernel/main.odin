@@ -757,6 +757,58 @@ sema_reuse :: proc() {
 	fmt.println("ok sema-reuse", SEMA_LOOPS, "semas, id", first, "blocks", n, "bytes", b)
 }
 
+// The ROM's rarer calls: each returns, and what one stores another reads.
+rom_calls :: proc() {
+	OUT :: PARAM + 0x100
+	want :: proc(got, v: i64, what: string) {
+		if got != v {fail("fail: %s gave %d, want %d", what, got, v)}
+	}
+	// ResetEE, whose resets are writes to the units' registers.
+	@(static) resets: [dynamic]u32
+	saved, saved_vu := mem.hw_write, mem.vu_mem_addr
+	mem.vu_mem_addr = proc(a: u32) -> rawptr {return nil}
+	mem.hw_write = proc(a: u32, v: u64, size: int) {if v != 0 {append(&resets, a)}}
+	sys(0x01, 0x7f)
+	mem.hw_write, mem.vu_mem_addr = saved, saved_vu
+	if fmt.tprint(resets) != fmt.tprint([]u32{0x10003c10, 0x10003000, 0x10003810, 0x10002010}) {fail("fail: ResetEE wrote %v", resets)}
+	want(sys(0x0a, 3, 0x100000), 3, "AddSbusIntcHandler")
+	want(sys(0x0a, 3, 0x100000), -1, "AddSbusIntcHandler of a cause that has one")
+	want(sys(0x0a, 16, 0x100000), -1, "AddSbusIntcHandler of no cause")
+	want(sys(0x0b, 3), 3, "RemoveSbusIntcHandler")
+	want(sys(0x0a, 3, 0x100000), 3, "AddSbusIntcHandler after it")
+	sys(0x0b, 3)
+	mem.wr32(PARAM + 4, 1)
+	mem.wr32(PARAM + 8, 0)
+	id := sys(0x40, PARAM) // CreateSema
+	want(sys(0x47, u32(id), OUT), id, "ReferSemaStatus")
+	want(sys(0x49, u32(id)), id, "iDeleteSema")
+	want(sys(0x47, u32(id), OUT), -408, "ReferSemaStatus of a deleted one")
+	for set, i in ([2]u32{0x4e, 0x4f}) { // SetGsHParam, SetGsVParam
+		b := u32(i) * 16
+		sys(set, b + 1, b + 2, b + 3, b + 4)
+	}
+	for get, i in ([2]u32{0x4c, 0x4d}) {
+		sys(get, OUT, OUT + 4, OUT + 8, OUT + 12)
+		for j in u32(0) ..< 4 {want(i64(mem.rd32(OUT + 4 * j)), i64(u32(i) * 16 + j + 1), "GetGsParam")}
+	}
+	old := sys(0x63, 16) // GetCop0(Config)
+	want(sys(0x60, 2), old, "KSeg0")
+	want(sys(0x63, 16), old &~ 7 | 2, "Config after KSeg0")
+	want(sys(0x66, u32(old)), old &~ 7 | 2, "CpuConfig")
+	want(sys(0x63, 16), old, "Config after CpuConfig")
+	mem.wr32(OUT, 9)
+	cpu.reg(&cpu.state.r, 8).d[0] = OUT + 12
+	sys(0x80, 2, OUT, OUT + 4, OUT + 8) // _GetGsDxDyOffset
+	want(i64(mem.rd32(OUT)), 0, "_GetGsDxDyOffset")
+	want(sys(0x82), 0, "_InitTLB")
+	// One not implemented is a gap, and the program goes on.
+	key := core.Compat_Key{.Syscall, 0x72, 0}
+	n := core.compat.calls[key].n
+	want(sys(0x72, 1), 0, "SetPgifHandler")
+	want(i64(core.compat.calls[key].n - n), 1, "SetPgifHandler's compat rows")
+	fmt.println("ok rom calls")
+}
+
 main :: proc() {
 	mem.mem_init()
 	kernel.kernel_init()
@@ -773,6 +825,7 @@ main :: proc() {
 	cpu.interp_hook = exec_interp
 	kernel.exec_boot()
 	exec_boot_packed()
+	rom_calls()
 	sema_reuse()
 
 	mem.wr32(PARAM + 4, ENTRY)

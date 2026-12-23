@@ -110,6 +110,8 @@ k: struct {
 	// ConfigParam (SetOsdConfigParam, GetOsdConfigParam) and the 0x80-byte
 	// Config2 block (SetOsdConfigParam2, GetOsdConfigParam2), as OSDSYS
 	// leaves them for a game.
+	sbus:         [16]u32, // AddSbusIntcHandler's handlers, by cause
+	gs_param:     [2][4]u32, // SetGsHParam's and SetGsVParam's
 	osd_config:   u32,
 	osd_config2:  [OSD_CONFIG2_SIZE]u8,
 	vblank_start: u64, // next vblank start
@@ -180,47 +182,34 @@ kernel_init :: proc() {
 // ------------------------------------------------------------- syscalls
 
 // Syscalls the retail kernel (SCPH-90001) defines that this HLE does not
-// implement, with their ps2sdk names. A program calling one expects an effect
-// we do not provide, so it stops the run; numbers the retail table leaves
-// undefined only print and return, as retail does.
+// implement, with their ps2sdk names. A call to one is said on stderr,
+// counted as a gap and returns 0, and the program goes on without its
+// effect: stopping it there would help no player. Numbers the retail table
+// leaves undefined only print and return, as retail does.
 //
 // Generated from a syscall index of that BIOS (one row per table slot:
 // number, ps2sdk names, handler, size, verdict against this file, note):
 //   awk -F'\t' '$5=="UNHANDLED" {n=$2; gsub(/-/,"",n); if (n=="") n="?";
 //     printf "\t%s = \"%s\",\n", $1, n}' ee_syscalls.tsv
-// then 0x75 (_print), 0x0b, 0x0d and 0x0e removed, since this file implements them.
+// then those this file implements since removed.
 @(rodata)
-ROM_ONLY_SYSCALLS := [0x83]string {
-	0x01 = "ResetEE",
+ROM_ONLY_SYSCALLS := [?]string {
 	0x05 = "ResumeIntrDispatch",
 	0x09 = "RFU009",
-	0x0a = "AddSbusIntcHandler",
 	0x0c = "Interrupt2Iop",
 	0x0f = "SetVInterruptHandler",
 	0x3b = "RFU059",
-	0x49 = "iDeleteSema",
-	0x4c = "GetGsHParam",
-	0x4d = "GetGsVParam",
-	0x4e = "SetGsHParam",
-	0x4f = "SetGsVParam",
 	0x50 = "CreateEventFlag",
 	0x51 = "DeleteEventFlag",
 	0x52 = "SetEventFlag",
 	0x53 = "iSetEventFlag",
-	0x60 = "KSeg0",
 	0x65 = "?",
-	0x66 = "CpuConfig",
 	0x69 = "RFU105",
-	0x6a = "iCpuConfig",
 	0x6c = "SetCPUTimerHandler",
 	0x6d = "SetCPUTimer",
-	0x6e = "SetOsdConfigParam2",
-	0x6f = "GetOsdConfigParam2",
 	0x72 = "SetPgifHandler",
 	0x7b = "_ExecOSD",
 	0x7d = "PSMode",
-	0x80 = "_GetGsDxDyOffset",
-	0x82 = "_InitTLB",
 }
 
 syscall :: proc(pc: u32) {
@@ -259,6 +248,7 @@ syscall :: proc(pc: u32) {
 		return
 	}
 	switch abs(n) {
+	case 0x01: reset_ee(a0)
 	case 0x02: // SetGsCrt(interlace, mode, field)
 		fmt.eprintfln("kernel: SetGsCrt(%d, %d, %d)", a0, a1, a2)
 		video_set(a1 & 0xff == 0x03 || a1 & 0xff == 0x53 || a1 & 0xff == 0x73) // PAL, 576p, DVD PAL
@@ -269,10 +259,16 @@ syscall :: proc(pc: u32) {
 		cpu.fatal("program exited with %d", i32(a0))
 	case 0x0b:
 		// RemoveSbusIntcHandler(cause): retail clears the cause's slot and
-		// returns the cause, or -1 for a cause of 16 or more. AddSbusIntcHandler
-		// stops the run, so no slot is ever set here, and only the return
-		// remains. Gran Turismo 4 removes cause 0 at start-up.
+		// returns the cause, or -1 for a cause of 16 or more. Gran Turismo 4
+		// removes cause 0 at start-up.
 		ret = a0 < 16 ? i64(a0) : -1
+		if a0 < 16 {k.sbus[a0] = 0}
+	case 0x0a:
+		// AddSbusIntcHandler(cause, handler): the cause, or -1 for a cause of
+		// 16 or more or one that has a handler. The handler is kept and never
+		// called: only a program of ours on the IOP would raise the cause.
+		ret = a0 < 16 && k.sbus[a0] == 0 ? i64(a0) : -1
+		if ret >= 0 {k.sbus[a0] = a1}
 	case 0x0d: ret = i64(set_exception_handler(a0, a1, 1, 3)) // SetVTLBRefillHandler
 	case 0x0e: ret = i64(set_exception_handler(a0, a1, 4, EXC_LAST)) // SetVCommonHandler
 	case 0x10: ret = add_handler(&k.intc, a0, a1, i32(a2), a3)
@@ -316,11 +312,15 @@ syscall :: proc(pc: u32) {
 		ret = i64(k.heap_end)
 	case 0x3e: ret = i64(k.heap_end) // EndOfHeap
 	case 0x40: ret = create_sema(a0)
-	case 0x41: ret = delete_sema(i32(a0))
+	case 0x41, 0x49: ret = delete_sema(i32(a0)) // DeleteSema, iDeleteSema
 	case 0x42, 0x43: ret = signal_sema(i32(a0))
 	case 0x44: ret = wait_sema(i32(a0))
 	case 0x45, 0x46: ret = poll_sema(i32(a0))
 	case 0x47, 0x48: ret = refer_sema(i32(a0), a1)
+	case 0x4c, 0x4d: // GetGsHParam, GetGsVParam(four pointers): what the Set stored
+		for v, i in k.gs_param[abs(n) - 0x4c] {mem.wr32(u32(cpu.reg(&c.r, u32(4 + i)).d[0]), v)}
+	case 0x4e, 0x4f: // SetGsHParam, SetGsVParam(four values): the picture's place on the TV, which has none here
+		for &v, i in k.gs_param[abs(n) - 0x4e] {v = u32(cpu.reg(&c.r, u32(4 + i)).d[0])}
 	case 0x4a: k.osd_config = mem.rd32(a0) // SetOsdConfigParam(*param)
 	case 0x4b: mem.wr32(a0, k.osd_config) // GetOsdConfigParam(*param)
 	case 0x6e, 0x6f: osd_config2(a0, a1, a2, n == 0x6e) // Set/GetOsdConfigParam2(buf, size, offset)
@@ -328,6 +328,14 @@ syscall :: proc(pc: u32) {
 		list := abs(n) <= 0x5d ? &k.intc : &k.dmac
 		for &h in list {if h.id == i32(a0) || h.id == i32(a1) {h.enabled = abs(n) & 1 == 0}}
 	case 0x5b: ret = i64(mem.rd32(SYSCALL_TABLE + (a0 & 0xff) * 4)) // GetEntryAddress
+	case 0x60, 0x66, 0x6a:
+		// KSeg0(mode) sets Config's low 3 bits, the cache mode of kseg0;
+		// CpuConfig(config), iCpuConfig all of it. Only what a GetCop0 or
+		// mfc0 reads back, as below. The old Config.
+		ret = i64(c.cop0[16])
+		config := abs(n) == 0x60 ? c.cop0[16] &~ 7 | a0 & 7 : a0
+		c.cop0[16] = config
+		for t in k.threads {if t != nil {t.regs.cop0[16] = config}}
 	case 0x61, 0x62: // EnableCache(mask), DisableCache(mask)
 		// Retail sets or clears Config's ICE and DCE (bits 16, 17) by the
 		// mask's bits 0 and 1, after invalidating a cache it turns on or
@@ -369,27 +377,44 @@ syscall :: proc(pc: u32) {
 	case 0x75: // _print(format, ...)
 		f, ok := guest_string(a0, PRINT_MAX_STRING)
 		fmt.eprint("[_print] ", ok ? print_format(f, 5) : "?\n", sep = "")
+	case 0x80:
+		// _GetGsDxDyOffset(mode, dx, dy, dw, dh): how far this console shifts
+		// and widens the picture of a mode; none.
+		for r in u32(5) ..= 8 {mem.wr32(u32(cpu.reg(&c.r, r).d[0]), 0)}
+	case 0x82: // _InitTLB: the map never changes
 	case 0x7e: ret = 0 // MachineType
 	case 0x7f: ret = mem.RAM_SIZE // GetMemorySize
 	case:
-		// One the retail ROM has stops the game, except under COMPAT: it
-		// returns 0 like the rest, and compat counts it as a gap. One the
+		// One the retail ROM has and this has not returns 0 like the rest,
+		// and compat counts it as a gap. One the
 		// retail table leaves undefined (the TLB calls 0x55-0x58 among them)
 		// only prints and returns there too, so it is no gap and goes
 		// uncounted. A number past the table is counted: it was never checked.
 		// pc is in the library's stub, a leaf: ra is its caller.
 		m := abs(n)
 		if m >= len(ROM_ONLY_SYSCALLS) || ROM_ONLY_SYSCALLS[m] != "" {
-			stub := core.compat_unknown(.Syscall, u32(n), pc = pc, ra = u32(cpu.reg(&cpu.state.r, 31).d[0]))
-			if m < len(ROM_ONLY_SYSCALLS) && !stub {
-				cpu.fatal("unimplemented syscall %d %s (a0 %08x a1 %08x) at %08x", n, ROM_ONLY_SYSCALLS[m], a0, a1, pc)
-			}
+			core.compat_unknown(.Syscall, u32(n), pc = pc, ra = u32(cpu.reg(&cpu.state.r, 31).d[0]))
 		}
-		fmt.eprintfln("kernel: undefined syscall %d (a0 %08x a1 %08x) at %08x ra %08x",
-			n, a0, a1, pc, u32(cpu.reg(&c.r, 31).d[0]))
+		name := m < len(ROM_ONLY_SYSCALLS) ? ROM_ONLY_SYSCALLS[m] : ""
+		fmt.eprintfln("kernel: %s syscall %d %s (a0 %08x a1 %08x) at %08x ra %08x",
+			name == "" ? "undefined" : "unimplemented", n, name, a0, a1, pc, u32(cpu.reg(&c.r, 31).d[0]))
 	}
 	_ = t0
 	cpu.reg(&c.r, 2).d[0] = u64(ret)
+}
+
+// ResetEE(units): the units its bits name back to their reset state, through
+// the registers a program would do it by: bit 0 the DMA channels, 2 VIF1,
+// 3 the GIF, 5 VIF0, 6 the IPU. The vector units (1 and 4) run a program to
+// its end when it starts, so there is none to stop.
+reset_ee :: proc(units: u32) {
+	if units & 1 != 0 {
+		for ch in ([10]u32{0x8000, 0x9000, 0xa000, 0xb000, 0xb400, 0xc000, 0xc400, 0xc800, 0xd000, 0xd400}) {mem.wr32(0x10000000 | ch, 0)}
+	}
+	if units & 4 != 0 {mem.wr32(0x10003c10, 1)} // VIF1_FBRST.RST
+	if units & 8 != 0 {mem.wr32(0x10003000, 1)} // GIF_CTRL.RST
+	if units & 0x20 != 0 {mem.wr32(0x10003810, 1)} // VIF0_FBRST.RST
+	if units & 0x40 != 0 {mem.wr32(0x10002010, 1 << 30)} // IPU_CTRL.RST
 }
 
 // The highest ExcCode the kernel's exception table has a slot for: 13, trap.
