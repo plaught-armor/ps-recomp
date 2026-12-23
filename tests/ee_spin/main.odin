@@ -7,8 +7,8 @@
 // calls at the same cycles. A loop that leaves everything as it found it
 // (a pure spin, a store of the value already there) must be skipped; one
 // that changes memory (a counter) or reads a register is never skipped,
-// but for INTC_STAT, which only an event or a store changes: a loop that
-// polls it is skipped, one that polls GIF_STAT, a timer or COP0 Count is
+// but for INTC_STAT and GS_CSR, which only an event or a store changes: a
+// loop that polls one of them is skipped, one that polls GIF_STAT, a timer or COP0 Count is
 // not.
 //
 // Last, two threads at one priority hand the EE back and forth with
@@ -121,6 +121,7 @@ main :: proc() {
 		// the store tells the passes apart.
 		{"counter", {lw(9, 0x20, 10), addiu(9, 9, 1), sw(9, 0x20, 10), addiu(9, 0, 0)}, false},
 		{"INTC_STAT load", {lui(12, 0x1001), lw(9, 0xf000, 12)}, true}, // 0x1000f000
+		{"GS_CSR load", {lui(12, 0x1200), lw(9, 0x1000, 12)}, true},
 		{"GIF_STAT load", {lw(9, 0x3020, 11)}, false},
 		{"timer load", {lw(9, 0, 11)}, false}, // T0_COUNT
 		// mfc0 t1, Count; t1 = 0 again, so only the read tells the passes apart.

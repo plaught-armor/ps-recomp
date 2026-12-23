@@ -197,11 +197,13 @@ load :: #force_inline proc(a: u32, $T: typeid) -> T #no_bounds_check {
 // compares, and only an event (run_events) or an EE write changes it.
 // INTC_STAT; the CHCR of each DMA channel but the IPU's two, whose read
 // pumps the IPU; and D_STAT, whose read pumps the IPU too, so hw_read
-// marks that read itself when the pump has work.
+// marks that read itself when the pump has work. GS_CSR too: vblank and a
+// held FINISH set its bits in events, a packet's SIGNAL or FINISH inside the
+// EE's own store that feeds it.
 @(private)
 spin_clean_read :: #force_inline proc(a: u32) -> bool {
 	switch (a & 0x1fffffff) &~ 3 {
-	case INTC_STAT, D_STAT, 0x10008000, 0x10009000, 0x1000a000, 0x1000c000, 0x1000c400, 0x1000c800, 0x1000d000, 0x1000d400:
+	case INTC_STAT, D_STAT, GS_CSR, 0x10008000, 0x10009000, 0x1000a000, 0x1000c000, 0x1000c400, 0x1000c800, 0x1000d000, 0x1000d400:
 		return true
 	}
 	return false
