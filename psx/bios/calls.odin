@@ -316,10 +316,6 @@ E_NODEV :: 19
 @(private)
 E_INVAL :: 22
 
-// C(1Ah) set_card_find_mode and C(1Dh) get_card_find_mode.
-@(private)
-card_find: u32
-
 // Whether a path's device is one the kernel has. A path without one is the
 // current directory's.
 @(private)
@@ -341,9 +337,6 @@ card_owns :: proc(fd: u32) -> bool {
 	i := int(fd) - FD_BASE
 	return i >= 0 && i < MAX_FDS && card.files[i].used
 }
-
-@(private)
-last_error: u32
 
 // Descriptors of files on the disc follow the memory cards'.
 @(private)
@@ -386,7 +379,7 @@ cd_full :: proc(rest: string) -> string {
 cd_open :: proc(rest: string) -> u32 {
 	lba, size, ok := disc_find(cd_full(rest))
 	if !ok {
-		last_error = E_NOENT
+		bios.last_error = E_NOENT
 		return 0xffffffff
 	}
 	for &f, i in cd.files {
@@ -423,7 +416,7 @@ cd_seek :: proc(fd, offset, whence: u32) -> u32 {
 	case 1: f.pos += offset
 	case 2:
 	case:
-		last_error = E_INVAL
+		bios.last_error = E_INVAL
 		return 0xffffffff
 	}
 	return f.pos
@@ -434,14 +427,14 @@ cd_seek :: proc(fd, offset, whence: u32) -> u32 {
 cd_read :: proc(fd, buf, length: u32) -> u32 {
 	f := cd_file(fd)
 	if length & 0x7ff != 0 || f.pos & 0x7ff != 0 || i32(length) < 0 || f.pos >= f.size || length > cpu.RAM_SIZE {
-		last_error = E_INVAL
+		bios.last_error = E_INVAL
 		return 0xffffffff
 	}
 	n := min(length, f.size - f.pos)
 	sector: [2048]u8
 	for done: u32 = 0; done < n; done += 2048 {
 		if !disc_read(f.lba + (f.pos + done) / 2048, sector[:]) {
-			last_error = 16 // EBUSY
+			bios.last_error = 16 // EBUSY
 			return 0xffffffff
 		}
 		// The drive fills whole sectors, past the file's end too.
@@ -486,7 +479,7 @@ cd_nextfile :: proc(dst: u32, first: bool, rest: string = "") -> u32 {
 		cpu.w32(dst + 0x20, e.lba)
 		return dst
 	}
-	last_error = E_NOENT
+	bios.last_error = E_NOENT
 	return 0
 }
 

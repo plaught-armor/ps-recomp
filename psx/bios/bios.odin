@@ -38,6 +38,17 @@ bios: struct {
 	// The PCB pointed at no open thread's TCB on an exception return
 	// (preempt), warned about once.
 	pcb_warn:  bool,
+	// The error of the last file call, for B(54h) and B(55h).
+	last_error: u32,
+	// C(1Ah) set_card_find_mode and C(1Dh) get_card_find_mode.
+	card_find: u32,
+	// The port the last low-level call named, for B(58h) _card_chan.
+	last_card_port: u32,
+	// The head position A(78h) CdAsyncSeekL set: minutes, seconds and frames
+	// in BCD.
+	cd_async_at: u32,
+	// The last firstfile's device was the disc: nextfile's too.
+	searching_cd: bool,
 }
 
 // Host input and GPU, set by package psx (hooks.odin) so this package does
@@ -85,11 +96,11 @@ bios_pad_vblank :: proc() {
 			cpu.w8(buf, 0xff)
 			continue
 		}
-		pad = &pads[n]
+		pad.on = n
 		id, _ := pad_command(0x42)
 		cpu.w8(buf, 0x00)
 		cpu.w8(buf + 1, id)
-		for v, k in pad.data[:pad.size] {cpu.w8(buf + 2 + u32(k), v)}
+		for v, k in pad_on().data[:pad_on().size] {cpu.w8(buf + 2 + u32(k), v)}
 	}
 	if bios.pad_word != 0 {
 		cpu.w32(bios.pad_word, pad_dr())
@@ -273,7 +284,7 @@ kernel_a :: proc(fn: u32) {
 		// CdAsyncSeekL, CdAsyncGetStatus, CdAsyncReadSector and
 		// CdAsyncSetMode, done at once: the kernel's CD events are ready.
 		if fn == 0x7e {cd_sectors(arg(0), bcd_lba(), arg(1))}
-		if fn == 0x78 {cd_async_at = cpu.r32(arg(0))}
+		if fn == 0x78 {bios.cd_async_at = cpu.r32(arg(0))}
 		if fn == 0x7c {cpu.w8(arg(0), 0x02)}
 		deliver_event(0xf0000003, 0x20)
 		ret(1)
@@ -310,15 +321,10 @@ kernel_a :: proc(fn: u32) {
 	plain_wanted(cpu.state.r[31])
 }
 
-// The head position A(78h) CdAsyncSeekL set: minutes, seconds and frames in
-// BCD.
-@(private)
-cd_async_at: u32
-
 @(private)
 bcd_lba :: proc() -> u32 {
 	d :: proc(v: u32) -> u32 {return (v >> 4 & 15) * 10 + v & 15}
-	return (d(cd_async_at) * 60 + d(cd_async_at >> 8)) * 75 + d(cd_async_at >> 16) - 150
+	return (d(bios.cd_async_at) * 60 + d(bios.cd_async_at >> 8)) * 75 + d(bios.cd_async_at >> 16) - 150
 }
 
 // A(A4h) CdGetLbn(name).
@@ -387,13 +393,13 @@ kernel_b :: proc(fn: u32) {
 	switch fn {
 	case 0x32, 0x40 ..= 0x42, 0x44 ..= 0x46, 0x59:
 		if !known_device(cpu.mem_cstring(arg(0))) {
-			last_error = E_NODEV
+			bios.last_error = E_NODEV
 			ret(0xffffffff if fn == 0x32 else 0)
 			return
 		}
 	case 0x33 ..= 0x37:
 		if arg(0) >= FD_BASE && !in_cd && !card_owns(arg(0)) {
-			last_error = E_BADF
+			bios.last_error = E_BADF
 			ret(0xffffffff)
 			return
 		}
@@ -521,10 +527,10 @@ kernel_b :: proc(fn: u32) {
 	case 0x41:
 		ret(card_format_device(cpu.mem_cstring(arg(0))))
 	case 0x42:
-		searching_cd = in_cd
+		bios.searching_cd = in_cd
 		ret(cd_nextfile(arg(1), true, path) if in_cd else card_nextfile(arg(1), true, cpu.mem_cstring(arg(0))))
 	case 0x43:
-		ret(cd_nextfile(arg(0), false) if searching_cd else card_nextfile(arg(0), false))
+		ret(cd_nextfile(arg(0), false) if bios.searching_cd else card_nextfile(arg(0), false))
 	case 0x44:
 		ret(card_rename(cpu.mem_cstring(arg(0)), cpu.mem_cstring(arg(1))))
 	case 0x45:
@@ -556,17 +562,17 @@ kernel_b :: proc(fn: u32) {
 	case 0x53:
 		ret(krom_offset(arg(0)))
 	case 0x54:
-		ret(last_error)
+		ret(bios.last_error)
 	case 0x55:
 		// ferror(fd): only the last error is kept.
 		if arg(0) >= FD_BASE && !cd_owns(arg(0)) && !card_owns(arg(0)) {
-			last_error = E_BADF
+			bios.last_error = E_BADF
 			ret(0xffffffff)
 		} else {
-			ret(last_error)
+			ret(bios.last_error)
 		}
 	case 0x58:
-		ret(last_card_port)
+		ret(bios.last_card_port)
 	case 0x59:
 		// testdevice(name).
 		_, cd := cd_path(cpu.mem_cstring(arg(0)))
@@ -586,10 +592,6 @@ kernel_b :: proc(fn: u32) {
 	}
 	plain_wanted(cpu.state.r[31])
 }
-
-// The last firstfile's device was the disc: nextfile's too.
-@(private)
-searching_cd: bool
 
 bios_c :: proc(fn: u32) {
 	if to := table_patched(0xc0, fn); to != 0 {
@@ -623,13 +625,13 @@ kernel_c :: proc(fn: u32) {
 			ret(0)
 		}
 	case 0x1a:
-		card_find = arg(0)
+		bios.card_find = arg(0)
 	case 0x12, 0x13, 0x15, 0x16, 0x17, 0x18, 0x1b, 0x1c:
 		// The kernel's own set-up of its files, its console's input ring and
 		// the A table: done by the host.
 		ret(0)
 	case 0x1d:
-		ret(card_find)
+		ret(bios.card_find)
 	case 0x00, 0x01, 0x0c:
 		// EnqueueTimerAndVblankIrqs, EnqueueSyscallHandler and
 		// InitDefInt: the kernel's own handlers on its chains. The HLE runs

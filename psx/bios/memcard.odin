@@ -188,15 +188,11 @@ card_event :: proc(spec: u32) {
 	deliver_event(EV_SWCARD, spec)
 }
 
-// The port the last low-level call named, for B(58h) _card_chan.
-@(private)
-last_card_port: u32
-
 // Port byte from _card_info/_card_load/_card_read/_card_write: 0x00 slot 1,
 // 0x10 slot 2.
 @(private)
 card_port :: proc(port: u32) -> (img: ^Card_Image, ok: bool) {
-	last_card_port = port
+	bios.last_card_port = port
 	slot := int(port >> 4) & 0xf
 	if slot >= CARD_SLOTS {
 		return nil, false
