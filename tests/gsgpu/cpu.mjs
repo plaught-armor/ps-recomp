@@ -28,16 +28,18 @@ function measure(name, stream, setup) {
 		g.exec(setup);
 		g.submit();
 	}
-	let best = Infinity, stats;
+	let best = Infinity, cpu = Infinity, stats;
 	for (let i = 0; i < RUNS; i++) {
 		const before = { ...g.stats };
-		const t = performance.now();
+		const t = performance.now(), c = process.threadCpuUsage();
 		g.exec(stream);
 		g.submit();
 		best = Math.min(best, performance.now() - t);
+		const used = process.threadCpuUsage(c);
+		cpu = Math.min(cpu, (used.user + used.system) / 1000);
 		stats = Object.fromEntries(Object.entries(g.stats).map(([k, v]) => [k, v - before[k]]));
 	}
-	console.log(`${name}: ${best.toFixed(2)} ms, ${(stream.length * 4 / 1e6).toFixed(2)} MB, ${JSON.stringify(stats)}`);
+	console.log(`${name}: ${best.toFixed(2)} ms (${cpu.toFixed(2)} of this thread's CPU), ${(stream.length * 4 / 1e6).toFixed(2)} MB, ${JSON.stringify(stats)}`);
 }
 
 const args = process.argv.slice(2);

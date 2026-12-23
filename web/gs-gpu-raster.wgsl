@@ -31,6 +31,7 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
 	var fw: u32; // the frame pixel's word
 	var fsh = 0u;
 	var fold = 0u; // the word as it was
+	own_w = 0xffffffffu;
 	if (f16) {
 		let a = addr16(fzx, (F_FPSM() & 1u) != 0u, fbp, bw, x, y);
 		fw = a >> 1u;
@@ -42,6 +43,8 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
 			fold = vram[fw];
 			fraw = fold;
 			if (F_FB24() != 0u) {fraw &= 0xffffffu;}
+			own_w = fw;
+			own_hi = fold & ~fraw;
 		}
 	}
 	var zw: u32;

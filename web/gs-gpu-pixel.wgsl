@@ -1,11 +1,20 @@
 // ---------------------------------------------------------------- texture
 
-// Local memory as it was before the primitive, for one that samples what
-// it draws over (gs-gpu.js, feedback).
+// Local memory as it was before the batch, for primitives that sample what
+// they draw over (gs-gpu.js, feedback and wordFits).
 @group(0) @binding(4) var<storage, read> snap: array<u32>;
 
+// The word of a 32-bit frame that is this pixel's, and the bits of it a
+// 24-bit one leaves: no other pixel of the batch writes it, so a texel in it
+// is what the primitives before this one left in fraw.
+var<private> own_w: u32;
+var<private> own_hi: u32;
+
 fn tex_word(w: u32) -> u32 {
-	if (SNAP) {return snap[w];}
+	if (SNAP) {
+		if (w == own_w) {return fraw | own_hi;}
+		return snap[w];
+	}
 	return vram[w];
 }
 

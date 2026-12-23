@@ -76,6 +76,9 @@ const F_IIP = 1, F_TME = 2, F_FGE = 4, F_ABE = 8, F_FST = 16, F_ATE = 32, F_DATE
 const F_PABE = 1 << 10, F_FBA = 1 << 11, F_COLCLAMP = 1 << 12, F_DST_READ = 1 << 13, F_Z_READ = 1 << 14, F_Z_WRITE = 1 << 15;
 const F_TCC = 1 << 16, F_BILINEAR = 1 << 17, F_FLAT = 1 << 18, F_AEM = 1 << 19, F_LCM = 1 << 20;
 
+// The largest sprite whose texels are followed one by one (wordFits).
+const WORD_PIXELS = 4096;
+
 const P_TRI = 1, P_SPRITE = 2, P_FLAT = 4, P_Z0 = 8;
 const TRI_WORDS = 40, SPRITE_WORDS = 20, POINT_WORDS = 12;
 
@@ -126,6 +129,36 @@ function rectBlocks(bits, psm, bp, bw, x0, y0, x1, y1) {
 	}
 }
 
+// Where each pixel of a format's page lies in it, for the word tracking:
+// units of 4 << `up` to a word (`up` 0 words, 1 halves, 2 bytes, 3 nibbles),
+// as gs-gpu-core.wgsl's addr32, addr16, addr8 and addr4 place them.
+const PLACES = new Map();
+function places(psm) {
+	let t = PLACES.get(psm);
+	if (t) return t;
+	const l = LAYOUTS.get(psm);
+	const high = channels(psm) === HIGH;
+	const up = psm === 0x13 ? 2 : psm === 0x14 ? 3 : l.by === 3 && l.bx === 4 ? 1 : 0;
+	const col = [
+		(x, y) => bit(x, 0, 0) | bit(y, 0, 1) | bit(x, 1, 2) | bit(x, 2, 3) | bit(y, 1, 4) | bit(y, 2, 5),
+		(x, y) => bit(x, 3, 0) | bit(x, 0, 1) | bit(y, 0, 2) | bit(x, 1, 3) | bit(x, 2, 4) | bit(y, 1, 5) | bit(y, 2, 6),
+		(x, y) => bit(y, 1, 0) | bit(x, 3, 1) | bit(x, 0, 2) | bit(y, 0, 3) | bit(x, 1, 4) | bit((x >> 2) ^ (y >> 1) ^ (y >> 2), 0, 5) | ((y & 12) << 4),
+		(x, y) => bit(y, 1, 0) | bit(x, 3, 1) | bit(x, 4, 2) | bit(x, 0, 3) | bit(y, 0, 4) | bit(x, 1, 5) | bit((x >> 2) ^ (y >> 1) ^ (y >> 2), 0, 6) | ((y & 12) << 5),
+	][up];
+	const w = 1 << l.px, h = 1 << l.py;
+	const word = new Uint16Array(w * h), bytes = new Uint8Array(w * h);
+	for (let y = 0; y < h; y++) {
+		for (let x = 0; x < w; x++) {
+			const u = (l.num((x >> l.bx), (y >> l.by)) << (6 + up)) + col(x, y);
+			word[(y << l.px) | x] = u >> up;
+			bytes[(y << l.px) | x] = high ? 8 : up === 0 ? (channels(psm) === LOW ? 7 : 15) : up === 1 ? 3 << ((u & 1) * 2) : 1 << (up === 2 ? u & 3 : (u & 7) >> 1);
+		}
+	}
+	t = { word, bytes, px: l.px, py: l.py, half: l.half };
+	PLACES.set(psm, t);
+	return t;
+}
+
 // The texels an axis's wrap can reach from lo..hi (before the wrap) at
 // level n, as [first, last]: gs-gpu-pixel.wgsl's wrap.
 function wrapSpan(mode, size, mn, mx, n, lo, hi) {
@@ -139,6 +172,16 @@ function wrapSpan(mode, size, mn, mx, n, lo, hi) {
 		}
 	}
 	return [mx, mx | mn];
+}
+
+// One texel coordinate at level 0: gs-gpu-pixel.wgsl's wrap.
+function wrapOne(i, mode, size, mn, mx) {
+	switch (mode) {
+		case 0: return i & (Math.max(size, 1) - 1);
+		case 1: return Math.min(Math.max(i, 0), Math.max(size, 1) - 1);
+		case 2: return Math.min(Math.max(i, mn), mx);
+	}
+	return (i & mn) | mx;
 }
 
 // ------------------------------------------------------------------- state
@@ -213,6 +256,8 @@ class State {
 		this.fchan = fb24 ? LOW : fc === 0 || fc === 4 ? (s[5] >>> 24 !== 0xff ? HIGH : 0) | ((s[5] & 0xffffff) !== 0xffffff ? LOW : 0) : LOW | HIGH;
 		this.zchan = !this.zWrite ? 0 : zc === 1 ? LOW : LOW | HIGH;
 		this.fine = this.tme && s[61] !== 0;
+		// The bytes of a pixel's word a frame write changes, for wordFits.
+		this.fbytes = (fc & 2) !== 0 ? 15 : [0, 8, 16, 24].reduce((m, b, i) => m | (((s[5] >>> b) & 255) !== 255 ? 1 << i : 0), 0) & (fb24 ? 7 : 15);
 		if (this.tme) {
 			const tc = TPSM_CLASS[s[24]] ?? 9;
 			const c16 = tc >= 4 && s[28] !== 0;
@@ -410,6 +455,10 @@ export class GsGpu {
 		this.readBits = new Uint32Array(PAGES); // blocks sampled, a word a page
 		this.readChan = new Uint8Array(PAGES);
 		this.fineBits = new Uint32Array(PAGES);
+		// For wordFits: the batch that last wrote each word << 4 | the bytes.
+		this.stamps = new Uint32Array(VRAM_WORDS);
+		this.us = new Int32Array(3 * 2048);
+		this.vs = new Int32Array(3 * 2048);
 		this.targets = [];
 		this.nPrims = 0;
 		this.pairs = new Uint32Array(1 << 16); // tile, primitive
@@ -605,11 +654,12 @@ export class GsGpu {
 		this.fclass = this.zclass = -1;
 		this.needF = this.needZ = this.big = this.tri = false;
 		this.useSnap = false;
+		this.wordy = false;
 	}
 
 	// Ends the open batch: its uploads, then its primitives, each tile's in
 	// their order.
-	flush() {
+	flushBefore() {
 		if (this.uploads.length > 0) {
 			this.uploadGroups.push(this.uploads.length);
 			let from = 0;
@@ -623,6 +673,10 @@ export class GsGpu {
 			this.uploadBits.fill(0);
 		}
 		this.flushSerial();
+	}
+
+	flush() {
+		this.flushBefore();
 		if (this.nPrims === 0) return;
 		const { words: w, tileCount: count, tilesUsed: used, pairs } = this;
 		const np = this.nPairs;
@@ -648,6 +702,12 @@ export class GsGpu {
 		for (let i = 0; i < np; i += 2) w[count[pairs[i]]++] = pairs[i + 1];
 		for (let i = 0; i < n; i++) count[used[i]] = 0;
 		this.at = list;
+		if (n === 0) return this.batchReset(); // triangles between the pixels
+		if (this.wordy) {
+			this.useSnap = true;
+			this.snapPages(this.readBits);
+		}
+		if (this.useSnap) this.needF = true; // for the pixel's own word
 		const zc = this.zclass < 0 ? Z_NONE : this.zclass;
 		const a = (this.a & ~(7 << ZPSM_SHIFT)) | (zc << ZPSM_SHIFT);
 		const key = {
@@ -1033,10 +1093,33 @@ export class GsGpu {
 	// open batch, or in one of its own after it. False when it was drawn
 	// serially.
 	add(st, p, x0, y0, x1, y1, kind) {
+		const words = kind === 2 && st.fine && !st.odd && st.levels === 0 && LAYOUTS.has(st.s[24]) && (x1 - x0 + 1) * (y1 - y0 + 1) <= WORD_PIXELS;
+		if (this.wordy) {
+			if (words && this.wordFits(st, p, x0, y0, x1, y1)) {
+				this.enter(st, p, x0, y0, x1, y1, kind);
+				return true;
+			}
+			this.flush();
+		}
 		if (!st.odd && this.fits(st, x0, y0, x1, y1, kind)) {
 			if (this.serialList.length > 0) this.flush(); // no batch is open: the uploads before them, then they
 			this.enter(st, p, x0, y0, x1, y1, kind);
 			return true;
+		}
+		if (words && this.conflict === "texture") {
+			if (this.nPrims > 0) this.flush();
+			this.batchReset();
+			if (this.wordFits(st, p, x0, y0, x1, y1)) {
+				if (this.serialList.length > 0) this.flushBefore();
+				this.enter(st, p, x0, y0, x1, y1, kind);
+				return true;
+			}
+			this.batchReset();
+			if (this.fits(st, x0, y0, x1, y1, kind)) { // it met another's pages, not its own
+				if (this.serialList.length > 0) this.flushBefore();
+				this.enter(st, p, x0, y0, x1, y1, kind);
+				return true;
+			}
 		}
 		if (this.nPrims > 0) {
 			this.flush();
@@ -1052,7 +1135,7 @@ export class GsGpu {
 			this.batchReset();
 			const apart = this.ownPages(st, x0, y0, x1, y1);
 			if (texture && apart) how = this.feedback(st, p, x0, y0, x1, y1, kind);
-			else if (!texture && st.fbw > 0 && Math.floor(x0 / (st.fbw * 64)) !== Math.floor(x1 / (st.fbw * 64))) {
+			else if (this.stripsKeepOrder(st, x0, y0, x1, y1, kind)) {
 				this.strips(st, p, x0, y0, x1, y1, kind);
 				return false;
 			} else if (this.opts.feedback === "fast" && (x1 - x0 + 1) * (y1 - y0 + 1) > this.fastPixels) how = "live";
@@ -1098,8 +1181,37 @@ export class GsGpu {
 			this.at += TRI_WORDS;
 			w[q + 2] = a | (y0 << 16);
 			w[q + 3] = b | (y1 << 16);
-			this.big ||= this.add(st, q, a, y0, b, y1, kind) && kind === 3;
+			if (this.add(st, q, a, y0, b, y1, kind) && kind === 3) this.big = true;
 		}
+	}
+
+	// Whether strips() draws the same: the primitive crosses its buffer's
+	// width, and no word is reached but as that explains, so not round the
+	// end of memory, nor as frame and depth both, nor as its texture.
+	stripsKeepOrder(st, x0, y0, x1, y1, kind) {
+		const bw = st.fbw;
+		if (bw === 0 || Math.floor(x0 / (bw * 64)) === Math.floor(x1 / (bw * 64))) return false;
+		const seen = new Uint8Array(PAGES);
+		const mark = (bp, tall, role) => {
+			const sh = tall ? 6 : 5;
+			const first = (y0 >> sh) * bw + (x0 >> 6), last = (y1 >> sh) * bw + (x1 >> 6);
+			if (last - first >= PAGES) return false;
+			for (let p = first; p <= last; p++) {
+				const q = ((bp >> 5) + p) & (PAGES - 1);
+				if (seen[q] !== 0 && seen[q] !== role) return false;
+				seen[q] = role;
+			}
+			return true;
+		};
+		if (!mark(st.fbp, (st.a & 2) !== 0, 1)) return false;
+		if (st.usesZ && !mark(st.zbp, ((st.a >> ZPSM_SHIFT) & 7) >= 2, 2)) return false;
+		if (st.tme) {
+			const bits = this.fineBits;
+			bits.fill(0);
+			this.sampled(st, bits, kind);
+			for (let q = 0; q < PAGES; q++) if (bits[q] !== 0 && seen[q] !== 0) return false;
+		}
+		return true;
 	}
 
 	// The target for st's buffers in the open batch, or -1: a new one.
@@ -1118,15 +1230,8 @@ export class GsGpu {
 	// itself writes. Registers what it samples either way: a primitive that
 	// does not fit ends the batch.
 	fits(st, x0, y0, x1, y1, kind) {
-		this.conflict = "";
-		const fc = st.a & 7, zc = (st.a >> ZPSM_SHIFT) & 7;
-		if (this.fclass >= 0 && this.fclass !== fc) return false;
-		if (st.usesZ && this.zclass >= 0 && this.zclass !== zc) return false;
-		let t = this.target(st);
-		if (t < 0) {
-			t = this.targets.length;
-			if (t === MAX_TARGETS) return false;
-		}
+		const t = this.joins(st);
+		if (t < 0) return false;
 		const { pageW, pageId, readBits, readChan } = this;
 		if (st.tme) {
 			if (!st.fine) {
@@ -1158,12 +1263,118 @@ export class GsGpu {
 				}
 			}
 		}
-		if (!this.pagesFit(st.fbp, st.fbw, (fc & 2) !== 0, t * 2, st.fchan, x0, y0, x1, y1)) return false;
-		if (st.usesZ && !this.pagesFit(st.zbp, st.fbw, zc >= 2, t * 2 + 1, st.zchan, x0, y0, x1, y1)) return false;
+		return this.takes(st, t, x0, y0, x1, y1);
+	}
+
+	// The target the open batch would draw st's primitives in, or -1.
+	joins(st) {
+		this.conflict = "";
+		if (this.fclass >= 0 && this.fclass !== (st.a & 7)) return -1;
+		if (st.usesZ && this.zclass >= 0 && this.zclass !== ((st.a >> ZPSM_SHIFT) & 7)) return -1;
+		const t = this.target(st);
+		return t >= 0 ? t : this.targets.length === MAX_TARGETS ? -1 : this.targets.length;
+	}
+
+	takes(st, t, x0, y0, x1, y1) {
+		if (!this.pagesFit(st.fbp, st.fbw, (st.a & 2) !== 0, t * 2, st.fchan, x0, y0, x1, y1)) return false;
+		if (st.usesZ && !this.pagesFit(st.zbp, st.fbw, ((st.a >> ZPSM_SHIFT) & 7) >= 2, t * 2 + 1, st.zchan, x0, y0, x1, y1)) return false;
 		if (t === this.targets.length) this.targets.push({ fbp: st.fbp, fbw: st.fbw, zbp: st.usesZ ? st.zbp : -1 });
 		else if (st.usesZ) this.targets[t].zbp = st.zbp;
 		this.t = t;
 		return true;
+	}
+
+	// fits for a sprite that samples pages the batch draws in: whether no
+	// pixel samples a byte that a primitive of the batch, or an earlier pixel
+	// of its own, writes. Texels come from a snapshot taken before the batch,
+	// so writing what another sampled is no hazard; nor is a texel in the
+	// pixel's own word of a 32-bit frame, which the shader has at hand. This
+	// is what a channel shuffle, thousands of small sprites on their own
+	// frame's bytes, needs to be a few batches.
+	wordFits(st, p, x0, y0, x1, y1) {
+		const t = this.joins(st);
+		if (t < 0) return false;
+		this.wordy = true;
+		if (!this.takes(st, t, x0, y0, x1, y1)) return false;
+		const s = st.s;
+		const taps = this.spriteTexels(st, p, x0, y0, x1, y1);
+		if (taps === 0) return false;
+		const { us, vs, stamps, readBits } = this;
+		const stamp = (this.batchNo << 4) >>> 0;
+		const F = places(s[3]), T = places(s[24]);
+		const wide = (st.a & 2) === 0, fbytes = st.fbytes;
+		const fx = (1 << F.px) - 1, fy = (1 << F.py) - 1, tx = (1 << T.px) - 1, ty = (1 << T.py) - 1;
+		const Z = st.zWrite ? places(s[7]) : null;
+		const tbw = s[49] >> T.half, M = VRAM_WORDS - 1;
+		const w = x1 - x0 + 1;
+		for (let y = y0, j = 0; y <= y1; y++, j += taps) {
+			const frow = st.fbp * 64 + (y >> F.py) * st.fbw * 2048, fin = (y & fy) << F.px;
+			for (let i = 0, x = x0; i < w; i++, x++) {
+				const at = fin | (x & fx);
+				const own = (frow + (x >> F.px) * 2048 + F.word[at]) & M;
+				for (let b = j, end = j + taps; b < end; b++) {
+					const v = vs[b];
+					const trow = s[42] * 64 + (v >> T.py) * tbw * 2048, tin = (v & ty) << T.px;
+					for (let a = i * taps; a < (i + 1) * taps; a++) {
+						const u = us[a], k = tin | (u & tx);
+						const r = (trow + (u >> T.px) * 2048 + T.word[k]) & M;
+						if (r === own && wide) continue;
+						const e = stamps[r] ^ stamp;
+						if (e >>> 0 < 16 && (e & T.bytes[k]) !== 0) return false;
+						readBits[r >> 11] |= 1 << ((r >> 6) & 31);
+					}
+				}
+				const e = stamps[own] ^ stamp;
+				stamps[own] = stamp | (e >>> 0 < 16 ? e : 0) | (F.bytes[at] & fbytes);
+				if (Z !== null) {
+					const k = ((y & ((1 << Z.py) - 1)) << Z.px) | (x & 63);
+					const z = (st.zbp * 64 + ((y >> Z.py) * st.fbw + (x >> Z.px)) * 2048 + Z.word[k]) & M;
+					stamps[z] = stamp | 15;
+				}
+			}
+		}
+		return true;
+	}
+
+	// The texels of each column (this.us) and row (this.vs) of a sprite's
+	// pixels, as the shader finds them, wrapped: how many a pixel has on each
+	// axis, 0 when an axis leaves i32.
+	spriteTexels(st, p, x0, y0, x1, y1) {
+		const f = this.floats, s = st.s;
+		const fst = (st.flags & F_FST) !== 0;
+		let q = f[p + 16];
+		if (q === 0) q = 1;
+		// Filters the sample may take: MMAG's, or MMIN's.
+		const mmin = s[39];
+		const flat = (st.flags & F_FLAT) !== 0;
+		const down = !flat && (mmin === 1 || mmin >= 4);
+		const bil = (st.flags & F_BILINEAR) !== 0 || down;
+		const near = (st.flags & F_BILINEAR) === 0 || (!flat && !down);
+		const taps = +near + 2 * +bil;
+		const axis = (out, from, to, o, a, da, size, mode, mn, mx) => {
+			const left = f[p + o], width = f[p + o + 1];
+			let n = 0;
+			// A texel a pixel from whole coordinates on, as shuffles are: the
+			// quotient is exact when the width is a power of 2.
+			if (fst && !bil && width === da && Number.isInteger(a) && Number.isInteger(left) && Math.abs(a) < 1e6 && (width & (width - 1)) === 0 && Number.isInteger(width)) {
+				for (let i = from, u = a + from - left; i <= to; i++, u++) out[n++] = mode === 3 ? (u & mn) | mx : wrapOne(u, mode, size, mn, mx);
+				return true;
+			}
+			for (let i = from; i <= to; i++) {
+				let u = fround(a + fround(da * fround(fround(i - left) / width)));
+				if (!fst) u = fround(fround(u / q) * size);
+				if (!(u > -1e9 && u < 1e9)) return false;
+				if (near) out[n++] = wrapOne(Math.floor(u), mode, size, mn, mx);
+				if (bil) {
+					const b = Math.floor(fround(fround(u - 0.5) + 0.001953125));
+					out[n++] = wrapOne(b, mode, size, mn, mx);
+					out[n++] = wrapOne(b + 1, mode, size, mn, mx);
+				}
+			}
+			return true;
+		};
+		return axis(this.us, x0, x1, 8, f[p + 12], f[p + 13], s[25], s[30], s[32], s[33]) &&
+			axis(this.vs, y0, y1, 10, f[p + 14], f[p + 15], s[26], s[31], s[34], s[35]) ? taps : 0;
 	}
 
 	// Marks the pages of a buffer's pixels as drawn in by `role`, or finds
@@ -1182,7 +1393,7 @@ export class GsGpu {
 					this.conflict = "pages";
 					return false;
 				}
-				if (readBits[q] !== 0 && (readChan[q] & chan) !== 0) {
+				if (!this.wordy && readBits[q] !== 0 && (readChan[q] & chan) !== 0) {
 					this.conflict = "texture";
 					return false;
 				}
@@ -1281,6 +1492,8 @@ export class GsGpu {
 	// vertices' texel coordinates; every texel its texture has when Q
 	// changes sign over it.
 	sampled(st, bits, n) {
+		// draw() leaves such a triangle's vertices in its record.
+		if (n === 3 && !st.fine) return this.levelBlocks(st, bits, -Infinity, -Infinity, Infinity, Infinity);
 		const vf = this.vf;
 		let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
 		const fst = (st.flags & F_FST) !== 0;
@@ -1342,39 +1555,19 @@ export class GsGpu {
 	// feedback for a sprite sampling its own frame, texel for pixel: its
 	// columns' and rows' texels each found as the shader finds them.
 	spriteOrder(st, p, x0, y0, x1, y1) {
-		const f = this.floats, s = st.s;
-		const fst = (st.flags & F_FST) !== 0;
-		let q = f[p + 16];
-		if (q === 0) q = 1;
-		// Filters the sample may take: MMAG's, or MMIN's.
-		const mmin = s[39];
-		const flat = (st.flags & F_FLAT) !== 0;
-		const bil = (st.flags & F_BILINEAR) !== 0 || (!flat && (mmin === 1 || mmin >= 4));
-		const near = (st.flags & F_BILINEAR) === 0 || (!flat && !(mmin === 1 || mmin >= 4));
-		// The first and last texel of each pixel of one axis, wrapped.
-		const axis = (from, to, o, a, da, size, mode, mn, mx) => {
+		const n = this.spriteTexels(st, p, x0, y0, x1, y1);
+		if (n === 0) return null;
+		// The first and last texel of each pixel of one axis.
+		const ends = (t, count) => {
 			const lo = [], hi = [];
-			for (let i = from; i <= to; i++) {
-				let u = fround(a + fround(da * fround(fround(i - f[p + o]) / f[p + o + 1])));
-				if (!fst) u = fround(fround(u / q) * size);
-				const taps = [];
-				if (near) taps.push(Math.floor(u));
-				if (bil) {
-					const b = Math.floor(fround(fround(u - 0.5) + 0.001953125));
-					taps.push(b, b + 1);
-				}
-				const t = taps.map((c) => wrapSpan(mode, size, mn, mx, 0, c, c)).map(([l, h], k) => {
-					if (mode === 0) return taps[k] & (size - 1);
-					if (mode === 3) return (taps[k] & mn) | mx;
-					return l;
-				});
-				lo.push(Math.min(...t));
-				hi.push(Math.max(...t));
+			for (let i = 0; i < count * n; i += n) {
+				const e = t.subarray(i, i + n);
+				lo.push(Math.min(...e));
+				hi.push(Math.max(...e));
 			}
 			return { lo, hi };
 		};
-		const us = axis(x0, x1, 8, f[p + 12], f[p + 13], s[25], s[30], s[32], s[33]);
-		const vs = axis(y0, y1, 10, f[p + 14], f[p + 15], s[26], s[31], s[34], s[35]);
+		const us = ends(this.us, x1 - x0 + 1), vs = ends(this.vs, y1 - y0 + 1);
 		if (Math.max(...us.hi) >= st.fbw * 64) return null; // texels past a row's end are others
 		const own = (t, from) => t.lo.every((l, i) => l === from + i && t.hi[i] === l);
 		if (own(us, x0) && own(vs, y0)) {
@@ -1397,6 +1590,10 @@ export class GsGpu {
 	snapshot(st, kind) {
 		const bits = new Uint32Array(PAGES);
 		this.sampled(st, bits, kind);
+		this.snapPages(bits);
+	}
+
+	snapPages(bits) {
 		const runs = [];
 		for (let i = 0; i < PAGES; i++) {
 			if (bits[i] === 0) continue;

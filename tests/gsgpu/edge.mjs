@@ -107,6 +107,20 @@ const CASES = {
 			draw(6, i, [v(), v()]);
 		}
 	},
+	// The same where strips would draw in the wrong order: the frame its own
+	// texture, the depth buffer on the frame's pages, round memory's end.
+	widelap() {
+		for (let i = 0; i < 9; i++) {
+			const fpsm = pick(0, 2), fbw = pick(1, 2, 3), how = i % 3;
+			const zbp = 32 * int(1, 9), fbp = how === 2 ? 500 * 32 : 0;
+			state(i, { flags: F.IIP | F.COLCLAMP | (how === 0 ? F.TME | F.FST | F.FLAT : how === 1 ? Z : F.ABE), fpsm, tpsm: fpsm, zpsm: 0x30, zbp, tbp: 32 * int(0, 6), tbw: pick(fbw, 4), tw: 256, th: 256,
+				fbw, fbp, sx1: int(200, 700), sy1: how === 2 ? 900 : 150, ztst: pick(2, 3) });
+			const y = how === 2 ? 900 : 150;
+			const v = () => vert(int(0, 700), int(0, y), Math.floor(rnd() * 2 ** 32), colour(), { u: int(0, 4000) / 16, v: int(0, 4000) / 16 });
+			draw(3, i, [v(), v(), v()]);
+			draw(6, i, [v(), v()]);
+		}
+	},
 	// Triangles of 2^32 units of 1/256 pixel^2 and up, and just under.
 	big() {
 		for (let i = 0; i < 6; i++) {
@@ -138,6 +152,46 @@ const CASES = {
 		state(21, { flags: F.TME | F.FST | F.FLAT | F.COLCLAMP | F.BILINEAR, tbp: 0, tbw: 1, fbw: 1, tw: 128, th: 128 });
 		const v = () => vert(int(0, 150), int(0, 100), 0, colour(), { u: int(0, 2000) / 16, v: int(0, 2000) / 16 });
 		draw(3, 21, [v(), v(), v(), v(), v(), v()]);
+	},
+	// Channel shuffles: small sprites on the frame's own bytes, read as
+	// PSMT8 through a CLUT and region repeat, as one real game draws about
+	// 8,000 a frame. Whether a sprite reads what an earlier one, or its own
+	// earlier pixels, wrote is up to chance.
+	shuffle() {
+		for (let i = 0; i < 10; i++) {
+			const fpsm = pick(0, 0, 1, 2, 0x30), tpsm = pick(0x13, 0x13, 0x14, 0x1b, 0x2c, 0x24, 0, 1, 2);
+			const region = pick(0, 1);
+			state(i, { flags: F.TME | F.FST | F.FLAT | F.COLCLAMP | F.TCC | pick(0, 0, F.BILINEAR) | pick(0, 0, F.ABE) | pick(0, 0, Z), fpsm, tpsm, fbp: 64, fbw: 4, zbp: 32 * pick(4, 40), zpsm: fpsm === 2 ? 0x32 : 0x30,
+				tbp: pick(64, 64, 65, 96), tbw: pick(2, 4), tw: 256, th: 256, wms: region * 3, wmt: region * 3, region: region ? [0xf7, pick(0, 8), 0xfd, pick(0, 2)] : undefined,
+				fbmsk: pick(0, 0xffffff, 0xff, 0xff00ff00, 0x00f000ff), blend: [0, 1, 2, 1] });
+			const n = int(5, 60), W = pick(2, 8, 16), H = pick(1, 2, 4), dx = pick(0, 0, 8, -8, 64), dy = pick(0, 0, 2, 32, -2);
+			for (let k = 0; k < n; k++) {
+				const x = (k * W) % 96, y = Math.floor((k * W) / 96) * H, c = colour();
+				draw(6, i, [vert(x, y, 9, c, { u: Math.max(x + dx, 0), v: Math.max(y + dy, 0) }), vert(x + W, y + H, 9, c, { u: Math.max(x + dx, 0) + W, v: Math.max(y + dy, 0) + H })]);
+			}
+		}
+	},
+	// 8,192 of them, 16 x 2, in 16 passes over a 256 x 256 frame: the
+	// green byte put in the alpha byte and back, in place, then 8 passes from
+	// one half's words to the other's and back.
+	shuffle8000() {
+		const T8 = F.TME | F.FST | F.FLAT | F.COLCLAMP | F.TCC;
+		for (let k = 0; k < 16; k++) {
+			// Of a column's PSMT8 texels those with y bit 1 set are its greens
+			// where x bit 3 is clear and its alphas where it is set; region
+			// repeat picks which.
+			const place = k < 8;
+			state(k, { flags: T8, fbp: 8192, fbw: 4, tpsm: 0x13, tbp: 8192, tbw: 2, tw: 1024, th: 1024, fbmsk: place ? (k & 1 ? 0xffff00ff : 0x00ffffff) : 0, sx1: 255, sy1: 255,
+				wms: 3, wmt: 3, region: [0x3f7, place && k & 1 ? 8 : 0, 0x3fd, 2] });
+			for (let i = 0; i < 512; i++) {
+				const half = (k & 1) * 128;
+				const x = place ? (i & 15) * 16 : half + (i & 7) * 16, y = place ? (i >> 4) * 2 + 64 * ((k >> 1) & 1) : (i >> 3) * 2;
+				const from = place ? x : x ^ 128; // the CT32 pixel the bytes are of
+				const page = (y >> 5) * 4 + (from >> 6);
+				const u = ((from & 63) * 2) & 127, v = page * 64 + (y & 31) * 2;
+				draw(6, k, [vert(x, y, 0, 0x80808080, { u, v }), vert(x + 16, y + 2, 0, 0x80808080, { u: u + 16, v: v + 2 })]);
+			}
+		}
 	},
 	// Depth and frame on the same pages, or some of them.
 	overlap() {
@@ -207,7 +261,8 @@ const CASES = {
 
 fs.mkdirSync(out, { recursive: true });
 for (const name in CASES) {
-	for (let k = 0; k < (name === "full" ? 1 : +seeds); k++) {
+	if (process.env.CASES && !process.env.CASES.split(",").includes(name)) continue;
+	for (let k = 0; k < (name === "full" || name === "shuffle8000" ? 1 : +seeds); k++) {
 		seed = 7919 * (k + 1) + name.length * 104729 + name.charCodeAt(0);
 		const initial = new Uint32Array(VRAM_WORDS);
 		for (let i = 0; i < VRAM_WORDS; i++) initial[i] = Math.floor(rnd() * 4294967296);
