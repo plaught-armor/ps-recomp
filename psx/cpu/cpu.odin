@@ -176,10 +176,11 @@ vblanks :: proc() -> u64 {
 // Replace the executable's function at addr with a hand-written procedure,
 // demoted or not (watch.odin). Returns the recompiled one so the
 // replacement can fall back to it; ok is false when no function was
-// recompiled at addr.
+// recompiled at addr, unless hook_unseen takes it (hook.odin).
 hook :: proc(addr: u32, fn: Func_Proc) -> (original: Func_Proc, ok: bool) {
 	if !registered(addr) {
-		return demoted_hook(addr, fn)
+		if original, ok = demoted_hook(addr, fn); ok {return}
+		return hook_exe(addr, fn)
 	}
 	slot := &dispatch.fixed[fn_index(addr)]
 	original, slot^ = slot^, fn
@@ -193,9 +194,10 @@ registered :: proc(addr: u32) -> bool {
 
 // Replace the recompiled function at addr of overlay `id` at `slot` with a
 // hand-written procedure. Returns the recompiled one so the replacement can
-// fall back to it; ok is false when no such function was recompiled.
+// fall back to it; ok is false when no such function was recompiled, unless
+// hook_unseen takes it (hook.odin).
 hook_overlay :: proc(addr, slot, id: u32, fn: Func_Proc) -> (original: Func_Proc, ok: bool) {
-	list := dispatch.overlay[addr] or_return
+	list := dispatch.overlay[addr]
 	for &e in list {
 		if e.slot == slot && e.id == id {
 			if e.slot == e.addr {
@@ -205,7 +207,7 @@ hook_overlay :: proc(addr, slot, id: u32, fn: Func_Proc) -> (original: Func_Proc
 			return original, true
 		}
 	}
-	return nil, false
+	return hook_late(addr, slot, id, fn)
 }
 
 // Return address of the innermost host-level call.
@@ -314,10 +316,7 @@ return_link :: proc(start, end: u32) -> u32 {
 
 @(private)
 resolve_overlay :: proc(addr: u32) -> ^Ovl_Entry {
-	list, ok := dispatch.overlay[addr]
-	if !ok {
-		return nil
-	}
+	list := dispatch.overlay[addr]
 	for &e, k in list {
 		if ovl_resident(&e) {
 			if k != 0 {
@@ -327,7 +326,7 @@ resolve_overlay :: proc(addr: u32) -> ^Ovl_Entry {
 			return &list[0]
 		}
 	}
-	return nil
+	return hook_adopt(addr) if hook_overlays else nil
 }
 
 // Whether the cpu runs a call to addr without guest code: the A0, B0 and C0

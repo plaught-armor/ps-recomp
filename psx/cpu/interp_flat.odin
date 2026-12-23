@@ -41,8 +41,9 @@ FLAT_DEPTH_MAX :: 32768
 FLAT_HOST :: 4
 // Words of a continuation's state.
 FLAT_HOST_WORDS :: 48
-// Guest calls from host code nested inside one another, above each hold.
-FLAT_NEST :: 8
+// Guest calls from host code nested inside one another, above each hold: a
+// port's hooks nest one for each hooked function open.
+FLAT_NEST :: 32
 // Runs held at once (flat_hold). It bounds the host frames' count, not
 // their bytes: they share one host stack.
 FLAT_HOLDS :: 16
@@ -639,7 +640,14 @@ when core.FLAT {
 	// flat_enter would interpret (task_holding): a loop branching back to its
 	// function's first word would push a record each time round.
 	@(private = "file")
-	flat_fn_target :: #force_inline proc(target: u32) -> bool {
+	// A jump of a port's hooked function back to its first word stays in it,
+	// as recompiled code's does, and one to a hooked overlay function is a
+	// call to its hook (hook.odin).
+	flat_fn_target :: #force_inline proc(x: ^Flat_Ctx, target: u32) -> bool {
+		if hook_unseen {
+			if target == x.start {return host_call(target, false)}
+			if hook_overlays && !task_holding() && hook_overlay_at(target) {return true}
+		}
 		return !task_holding() && is_ram_addr(target) && dispatch.fixed[fn_index(target)] != nil || host_call(target, false)
 	}
 
@@ -692,7 +700,7 @@ when core.FLAT {
 			}
 			if x.goto_owed {
 				x.goto_owed = false
-				if flat_fn_target(x.pc) {flat_enter(x, x.pc, goto_link(x.pc, x.start, x.goto_next), .Tail)}
+				if flat_fn_target(x, x.pc) {flat_enter(x, x.pc, goto_link(x.pc, x.start, x.goto_next), .Tail)}
 				continue
 			}
 			return true
@@ -748,7 +756,7 @@ when core.FLAT {
 			run_events()
 			return false
 		}
-		if flat_fn_target(target) {
+		if flat_fn_target(x, target) {
 			x.goto_owed, x.goto_next = true, pc + 8
 			return false
 		}

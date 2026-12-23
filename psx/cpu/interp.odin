@@ -270,6 +270,9 @@ interp_unwind_find :: proc(st: ^Interp, t: u32) -> bool {
 @(private)
 goto_target :: proc(st: ^Interp, target: u32) {
 	fixed := is_ram_addr(target) && dispatch.fixed[fn_index(target)] != nil
+	// As flat_fn_target (interp_flat.odin): a port's hooks take a jump in from
+	// other code, not a loop back to the function's first word.
+	if hook_unseen {fixed = target != st.start && (fixed || hook_overlays && hook_overlay_at(target))}
 	if fixed || host_call(target, false) {
 		back := goto_link(target, st.start, st.pc)
 		n := no_returns
