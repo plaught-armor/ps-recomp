@@ -62,6 +62,7 @@
 // the file as it was shown, gzipped, for the player to drag in; a
 // maintainer's game-data label then has .github/workflows/game-data.yml
 // check it (tools/gamedata) and open a pull request adding it under games/.
+import { PORT, portEnv, portLog, portRefused, portShow } from "./port.js";
 import { SCANCODE_OF_CODE } from "./keys.js";
 import { LEARN_OUT, learnArgs, learnDeliver, learnSeed, VU_OUT, vuArgs, vuSeed } from "./learn.js";
 import { AUDIO, CONTROL, EV, NET, PAD, PRESENT, errorText } from "./layout.js";
@@ -293,7 +294,7 @@ let stored = []; // the stored discs' names
 // short left in its journal (web/store-worker.js); forget: discs whose
 // states go. Not while a disc runs.
 function loadStates(forget = []) {
-	if (!canStore || worker !== null) return Promise.resolve();
+	if (!canStore || worker !== null || PORT) return Promise.resolve(); // start: a port has none
 	return new Promise((resolve) => {
 		const w = new Worker("store-worker.js", { type: "module" });
 		const end = (why) => {
@@ -399,14 +400,14 @@ async function showStored() {
 // play keys stored native code by it and stores none for a dev build.
 let commit = null;
 
-// Runs `play --convert-store` in a Worker: message is its message but for
-// the module and env, on(data) gets what it posts, and stop() ends it. A
+// Runs `play --convert-store` in a Worker: message() is its message but
+// for the module, on(data) gets what it posts, and stop() ends it. A
 // function the compiler cannot compile ends the module with a trap. The next
 // Worker then converts all but that one, which the interpreter runs, so it
 // costs its own native code and not the game's: up to CONVERT_TRIES times,
 // after which the conversion has failed. done has them all as left.
 const CONVERT_TRIES = 12;
-function conversion({ env = {}, ...message }, on) {
+function conversion(message, on) {
 	const left = [];
 	let conv = null;
 	const go = () => {
@@ -422,7 +423,8 @@ function conversion({ env = {}, ...message }, on) {
 			}
 		};
 		conv.onerror = (e) => on({ error: e.message || "worker failed to load" });
-		conv.postMessage({ ...message, wasm: "play.wasm", env: left.length > 0 ? { ...env, PS_CONVERT_SKIP: left.map((pc) => pc.toString(16)).join(",") } : env, failSaves: false, memoryMax, ...shared });
+		const { env = {}, ...msg } = message();
+		conv.postMessage({ ...msg, wasm: "play.wasm", env: left.length > 0 ? { ...env, PS_CONVERT_SKIP: left.map((pc) => pc.toString(16)).join(",") } : env, failSaves: false, memoryMax, ...shared });
 	};
 	go();
 	return () => conv.terminate();
@@ -440,8 +442,13 @@ const leftNote = (left) => left.length === 0 ? "" : `${left.length} function${le
 // and the game starts interpreted. Once the Worker says {saving} it is
 // writing /data, so Skip goes away and the page waits for it. resume: the
 // run to continue (statesList), null for a new start.
-function playStored(name, resume = null) {
-	const play = () => start({ wasm: "play.wasm", args: [`/disc/${name}`], stored: name, disc: name, keepState: true, resume });
+//
+// A port's page (web/port.js) does the same for a disc just picked, whose
+// files are given: they are stored as the conversion reads them. A port's
+// first run is so converted too, its patches in it.
+function playStored(name, resume = null, files = null) {
+	let from = files ? { files, store: name } : { stored: name };
+	const play = () => start({ wasm: "play.wasm", args: [`/disc/${name}`], ...from, disc: name, keepState: true, resume });
 	if (commit === null) return play();
 	$("start").disabled = true;
 	for (const b of $("stored").querySelectorAll("button")) b.disabled = true;
@@ -456,19 +463,23 @@ function playStored(name, resume = null) {
 	};
 	const timer = setInterval(show, 1000);
 	let over = false;
-	const finish = (note) => {
+	const finish = (note, then = play) => {
 		if (over) return;
 		over = true;
 		clearInterval(timer);
 		stop();
 		box.hidden = true;
 		skip.onclick = null;
-		play(); // clears the log, so the note goes after
+		then(); // clears the log, so the note goes after
 		if (note) log(note);
 	};
 	skip.hidden = false;
-	const stop = conversion({ args: ["--convert-store", `/disc/${name}`], stored: name }, (data) => {
-		if (data.log !== undefined) {
+	const stop = conversion(() => ({ args: ["--convert-store", `/disc/${name}`], ...from, env: portEnv() }), (data) => {
+		if (data.store !== undefined) {
+			if (files && data.store.kind === "opfs") from = { stored: name };
+			onStore(data.store);
+		} else if (data.log !== undefined) {
+			portLog(data.log);
 			const line = data.log.trim().split("\n").pop();
 			if (line) last = line;
 			show();
@@ -476,6 +487,12 @@ function playStored(name, resume = null) {
 			skip.hidden = true;
 			show();
 		} else if (data.done !== undefined) {
+			if (portRefused(data.done.code)) {
+				finish("", () => {});
+				$("start").disabled = false;
+				phone?.refused(name, $("port-note").textContent);
+				return (files ? forget(name).catch(() => {}) : Promise.resolve()).then(showStored);
+			}
 			finish(data.done.code === 0 ? leftNote(data.left) : `The native code was not made (${last || `exit ${data.done.code}`}); this run is interpreted.\n`);
 		} else if (data.error !== undefined) {
 			finish(`The native code was not made (${data.error.split("\n")[0]}); this run is interpreted.\n`);
@@ -683,7 +700,10 @@ let written = []; // test mode: [name, bytes] of the module's files
 let gamedata = null; // the run's gamedata.tsv as last written (Uint8Array)
 
 function onMessage({ data }) {
-	if (data.log !== undefined) return log(data.log);
+	if (data.log !== undefined) {
+		portLog(data.log);
+		return log(data.log);
+	}
 	if (data.csp !== undefined) return errors.push(data.csp);
 	if (data.title !== undefined) {
 		document.title = data.title || "ps-recomp player";
@@ -990,6 +1010,9 @@ function tick() {
 
 // msg: {wasm, args} plus {files} or {urls}, and in test mode {env, test}.
 function start(msg) {
+	// A state holds the console and not a port's own variables, so a port
+	// keeps none and continues none.
+	if (PORT) msg = { ...msg, env: { ...portEnv(), ...msg.env }, keepState: false, resume: null };
 	if (netRoom !== null) {
 		msg = { ...msg, env: { ...msg.env } };
 		msg.net = startNet(msg.env);
@@ -1225,9 +1248,11 @@ async function sendGamedata() {
 }
 
 async function main() {
+	portShow(phone !== null);
 	fetch("commit.txt").then((r) => (r.ok ? r.text() : "?")).then((t) => {
 		$("sha").textContent = t.trim();
-		commit = /^[0-9a-f]{40}$/.test(t.trim()) ? t.trim() : null;
+		// A port's build adds its own version, `+<hash>` (web/build.sh).
+		commit = /^([0-9a-f]{40})(?:\+[0-9a-f]+)?$/.exec(t.trim())?.[1] ?? null;
 	});
 	if (!(await isolate())) {
 		if (test) await postReport({ isolated: crossOriginIsolated, errors, userAgent: navigator.userAgent });
@@ -1259,7 +1284,8 @@ async function main() {
 	});
 	$("start").addEventListener("click", () => {
 		askPersist();
-		playPicked();
+		if (PORT && canStore) playStored(image(files).name, null, files);
+		else playPicked();
 	});
 	$("nocopy").addEventListener("click", () => Atomics.add(ctl, CONTROL.NO_COPY_WORD, 1));
 	$("report").addEventListener("click", saveReport);
@@ -1345,7 +1371,7 @@ function testConvert(img, urls, env) {
 			if (note) errors.push(note);
 			resolve();
 		};
-		const stop = conversion({ args: ["--convert-store", `/disc/${img.name}`], urls, env }, (data) => {
+		const stop = conversion(() => ({ args: ["--convert-store", `/disc/${img.name}`], urls, env }), (data) => {
 			if (data.done !== undefined) convertLeft = data.left;
 			if (data.done !== undefined) end(data.done.code === 0 ? "" : `test: convert exit ${data.done.code}`);
 			else if (data.error !== undefined) end(`test: convert: ${data.error.split("\n")[0]}`);

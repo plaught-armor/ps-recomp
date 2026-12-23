@@ -553,6 +553,15 @@ export class Phone {
 		this.host.playStored(name, resume);
 	}
 
+	// play.js playStored's conversion says the disc is not the port's
+	// (web/port.js): text is its word on it. A disc just copied goes again.
+	refused(name, text) {
+		if (this.copied) forget(name).catch(() => {}).then(() => this.home());
+		this.home();
+		this.wake(false);
+		this.problem("Not this game's disc", text);
+	}
+
 	// ---- work before the game ----
 
 	// part: 0 to 1, or none for work whose length is not known.

@@ -8,6 +8,8 @@ main { max-width: 48rem; margin: 0 auto; padding: 1rem; }
 #result a { font-weight: bold; }
 #screen { display: block; width: 100%; aspect-ratio: 4 / 3; margin: 1rem 0; background: #000; }
 #screen:fullscreen { aspect-ratio: auto; height: 100%; }
+#port-note { border: 2px solid Mark; padding: 0.5rem; font-weight: bold; }
+#port-options label { display: block; margin: 0.5rem 0; }
 #isolation { border: 2px solid Mark; padding: 0.5rem; }
 #send-dialog { max-width: 44rem; }
 #send-dialog pre { max-height: 12rem; overflow: auto; padding: 0.5rem; border: 1px solid GrayText; white-space: pre; font-size: 0.8rem; }

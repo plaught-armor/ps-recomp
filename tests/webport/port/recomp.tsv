@@ -1,0 +1,6 @@
+key	value
+backend	r3000
+code_lo	80010000
+code_hi	80013110
+funcs	funcs.tsv
+patches	patches.tsv

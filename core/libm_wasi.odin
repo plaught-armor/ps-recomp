@@ -222,6 +222,40 @@ c_sin :: proc "c" (x: f64) -> f64 {
 	return -k_cos(y0, y1)
 }
 
+// cos, exp and powf: no code of the tree's calls them, a port's does
+// (docs/porting.md, "On the web"). cos is fdlibm's as sin is; exp is glibc's
+// (e_exp.c), whose steps pow_exp has; powf is pow rounded to f32, which can
+// differ from glibc's own powf in the last bit. On 400000 random inputs
+// each, exp gave the host's bits, and cos and powf were at most the last bit
+// off, on 3% and 0.06% of them.
+@(require, linkage = "strong", link_name = "cos")
+c_cos :: proc "c" (x: f64) -> f64 {
+	ix := u32(transmute(u64)x >> 32) & 0x7fffffff
+	if ix <= 0x3fe921fb { // |x| ~< pi/4
+		if ix < 0x3e46a09e {return 1} // |x| < 2**-27 * sqrt(2)
+		return k_cos(x, 0)
+	}
+	if ix >= 0x7ff00000 {return x - x} // inf or nan
+	n, y0, y1 := rem_pio2(x)
+	switch n & 3 {
+	case 0: return k_cos(y0, y1)
+	case 1: return -k_sin(y0, y1, true)
+	case 2: return -k_cos(y0, y1)
+	}
+	return k_sin(y0, y1, true)
+}
+
+@(require, linkage = "strong", link_name = "exp")
+c_exp :: proc "c" (x: f64) -> f64 {
+	if x != x {return x + x}
+	if transmute(u64)x == 0xfff0000000000000 {return 0} // -inf
+	if transmute(u64)x == INF_BITS {return x}
+	return pow_exp(x, 0, 0)
+}
+
+@(require, linkage = "strong", link_name = "powf")
+c_powf :: proc "c" (x, y: f32) -> f32 {return f32(c_pow(f64(x), f64(y)))}
+
 @(require, linkage = "strong", link_name = "fmax")
 c_fmax :: proc "c" (x, y: f64) -> f64 {
 	if x != x do return y

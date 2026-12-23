@@ -1442,7 +1442,17 @@ change_thread :: proc(h: u32) {
 	if cpu.mod_depth > 0 {
 		cpu.fatal("ChangeTh to thread %d inside a mod hook: hooks run in frozen time and cannot switch threads (ra %#08x)", i, cpu.state.r[31])
 	}
-	when core.FLAT {cpu.flat_block("ChangeTh")}
+	when core.FLAT {
+		// A port's hook (cpu/hook.odin) under the caller cannot be left to
+		// the interpreter, as native code is once the fatal has named it: its
+		// run is held there, as a preempt's in native code is.
+		h: cpu.Flat_Hold
+		if cpu.hook_unseen && !cpu.flat_can_stop() && slot_owned() && cur_thread < thread_count() && !flat.held[i] && cpu.flat_hold(&h) {
+			flat_switch_held(&h, i)
+			return
+		}
+		cpu.flat_block("ChangeTh")
+	}
 	switch_to(i)
 }
 

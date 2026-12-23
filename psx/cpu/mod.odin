@@ -212,6 +212,9 @@ mod_install :: proc(mods: []core.Mod_Manifest, chains: []core.Mod_Chain) -> (err
 			if !ok {dispatch.fixed[fn_index(k.addr)] = thunk}
 		} else {
 			found := false
+			// A port's hook waiting for the overlay gets its entry now, for
+			// the mod's to wrap as it does a recompiled function's.
+			hook_sign(k.addr, k.slot, k.id, k.sig)
 			list := dispatch.overlay[k.addr] // a copy of the header: the entries are shared
 			for &e in list {
 				if e.slot == k.slot && e.id == k.id && e.sig == k.sig {

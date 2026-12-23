@@ -27,8 +27,13 @@
 // across rebuilds: such a worker caches nothing. Requests other than GET,
 // and paths outside SHELL (test discs, the test server's POSTs and
 // signal queue), go to the network as they always did.
-const CACHE = `ps-recomp-${COMMIT}`;
-const CACHING = !COMMIT.endsWith("-dirty");
+//
+// A port's build (its COMMIT has a `+`, web/build.sh) may be served beside
+// the player's or another port's, on one origin, whose caches all scopes
+// share: its cache is named for its scope, and only its own are deleted.
+const PREFIX = COMMIT.includes("+") ? `ps-port-${new URL("./", self.location).pathname} ` : "ps-recomp-";
+const CACHE = PREFIX + COMMIT;
+const CACHING = !COMMIT.includes("-dirty");
 const SCOPE = new URL("./", self.location).pathname;
 const CHECK_MS = 2000;
 let stale = false;
@@ -67,7 +72,7 @@ self.addEventListener("install", (e) => {
 
 self.addEventListener("activate", (e) => e.waitUntil((async () => {
 	for (const key of await caches.keys()) {
-		if (key.startsWith("ps-recomp-") && key !== CACHE) await caches.delete(key);
+		if (key.startsWith(PREFIX) && key !== CACHE) await caches.delete(key);
 	}
 	await self.clients.claim();
 })()));

@@ -380,6 +380,8 @@ export class Sdl {
 				dv.setUint32(mode + 16, 0, true);
 				return 0;
 			},
+			// The page lays the canvas out (web/play.html).
+			SetWindowSize: none,
 			SetWindowFullscreen: (_win, flags) => {
 				this.post({ fullscreen: flags !== 0 });
 				return 0;
