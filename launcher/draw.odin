@@ -52,6 +52,21 @@ Color :: enum u32 {
 	Xbox_B       = 0xf58a7d,
 	Xbox_X       = 0x8fb4f5,
 	Xbox_Y       = 0xf0d048,
+	// The touch controls (pad.odin), for a PS2 disc and for a PS1 one.
+	Pad_0        = 0x2a2b2f,
+	Pad_1        = 0x17181b,
+	Pad_2        = 0x0e0f11,
+	Pad_0_PS1    = 0xd2d1cd,
+	Pad_1_PS1    = 0xbdbcb8,
+	Pad_2_PS1    = 0xa3a29e,
+	Key_0        = 0x55565c,
+	Key_1        = 0x232428,
+	Key_2        = 0x151619,
+	Key_0_PS1    = 0x6b6b70,
+	Key_1_PS1    = 0x3d3d42,
+	Key_2_PS1    = 0x2c2c30,
+	Pad_Word     = 0xc6c8cf,
+	Pad_Word_PS1 = 0x34343a,
 	// The loading room.
 	Glow         = 0x4f88e8,
 	Room_0       = 0x2a5fd0,
@@ -106,6 +121,10 @@ draw :: proc(l: ^State, px: []u32) {
 	}
 	cv := Canvas{px, lo.w, lo.h}
 	v.damages, v.everything = 0, true
+	if l.room.on {
+		draw_room(l, px)
+		return
+	}
 	if l.screen != .List || l.popup != .None {
 		draw_all(l, cv, false)
 		v.onto = nil
@@ -157,6 +176,28 @@ text :: proc(parts: ..string) -> string {
 number :: proc(n: int) -> string {
 	buf := make([]u8, 24, context.temp_allocator)
 	return strconv.write_int(buf, i64(n), 10)
+}
+
+// Draw the open popup alone over a game's own picture: into black what shows of
+// it with its opacity (pad_art's order), with white to work in.
+draw_over :: proc(l: ^State, black, white: []u32) {
+	lo := l.layout
+	n := lo.w * lo.h
+	if n <= 0 || len(black) < n || len(white) < n {
+		return
+	}
+	for i in 0 ..< n {
+		black[i], white[i] = 0, 0xffffff
+	}
+	if l.popup != .None {
+		draw_popup(l, {black, lo.w, lo.h})
+		draw_popup(l, {white, lo.w, lo.h})
+	}
+	if l.toast != "" {
+		draw_toast(l, {black, lo.w, lo.h})
+		draw_toast(l, {white, lo.w, lo.h})
+	}
+	clear_picture(black, white, n)
 }
 
 // Set the picture's size, and draw the grey for it.
@@ -224,12 +265,12 @@ key_text :: proc(k: ^Key, texts: ..string) {
 still_key :: proc(l: ^State) -> u64 {
 	k := Key{0xcbf29ce484222325}
 	lo := l.layout
-	key_add(&k, int(l.view.age), l.game, int(l.insert), l.sel, l.top, int(l.rest), int(l.device), int(l.toast_bad), len(l.games))
+	key_add(&k, int(l.view.age), l.game, int(l.insert), int(l.on_resume), l.sel, l.top, int(l.rest), int(l.device), int(l.toast_bad), len(l.games))
 	key_add(&k, lo.w, lo.h, int(lo.u * 4096), lo.block, lo.cols, lo.grid_rows)
 	key_text(&k, l.toast)
 	if len(l.games) > 0 {
 		key_add(&k, int(l.about[l.sel].missing))
-		key_text(&k, l.games[l.game].title, l.about[l.sel].serial, l.about[l.sel].check)
+		key_text(&k, l.games[l.game].title, l.about[l.sel].serial, l.about[l.sel].note, l.about[l.sel].check)
 	}
 	first := l.top * lo.cols
 	for i in first ..< min(first + lo.cols * lo.grid_rows, len(l.games)) {
@@ -250,17 +291,19 @@ draw_all :: proc(l: ^State, cv: Canvas, still: bool) {
 	if l.screen == .List {
 		discs := len(l.games[l.game].discs) if len(l.games) > 0 else 0
 		k := Key{0xcbf29ce484222325}
-		key_add(&k, int(l.view.age), int(l.device), int(inserting(l)), int(len(l.about) > 0 && l.about[l.sel].missing), min(discs, 2), int(grid_lines(l) > lo.grid_rows), int(lo.u * 4096))
+		key_add(&k, int(l.view.age), int(l.device), int(inserting(l)), int(l.on_resume), int(len(l.about) > 0 && l.about[l.sel].missing), min(discs, 2), int(grid_lines(l) > lo.grid_rows), int(lo.u * 4096))
 		if k.h |= 1; k.h != l.view.base_key {
 			base := Canvas{l.view.base, lo.w, lo.h}
 			copy(base.px, l.view.back)
 			draw_count(l, base)
+			draw_version(l, base)
 			draw_foot(l, base)
 			l.view.base_key = k.h
 		}
 		copy(cv.px, l.view.base)
 		draw_header(l, cv)
 		draw_grid(l, cv, still)
+		draw_resume(l, cv)
 	} else {
 		copy(cv.px, l.view.back)
 		paint_fill(cv, {0, 0, lo.w, lo.h}, .Black, 0.45)
@@ -277,7 +320,7 @@ draw_all :: proc(l: ^State, cv: Canvas, still: bool) {
 
 // The header's words on the right: a title on at most 2 lines and the details
 // under it.
-@(private = "file")
+@(private)
 Header :: struct {
 	title, details: [2]string,
 	size:           f32, // the title's letters
@@ -286,20 +329,25 @@ Header :: struct {
 	room:           f32, // the width they have
 }
 
-@(private = "file")
+@(private)
 header_words :: proc(l: ^State) -> (h: Header) {
 	lo := l.layout
-	h.room = f32(lo.wide_w) - max(letters_width("Your games", lo.body), letters_width(count_text(l), lo.small)) - 16 * lo.u
+	h.room = f32(lo.wide_w) - max(letters_width(l.name if l.name != "" else "Your games", lo.body), letters_width(count_text(l), lo.small)) - 16 * lo.u
 	h.color = .Soft
 	title: string
-	parts: [4]string // the most: the disc, its place in the set, compat, missing
+	parts: [5]string // the most: the disc, its place in the set, compat, missing
 	n := 1
-	if inserting(l) {
+	if l.on_resume {
+		title, parts[0] = strings.trim_space(l.resume.title), l.resume.when_
+	} else if inserting(l) {
 		title, parts[0] = "Insert a disc", "a .cue, .iso or .bin file"
 	} else {
 		g, d := l.games[l.game], l.about[l.sel]
 		title = strings.trim_space(g.title)
 		parts[0] = text("PS2" if g.system == "ps2" else "PS1", " disc", "  " if d.serial != "" else "", d.serial)
+		if d.note != "" {
+			parts[n], n = d.note, n + 1
+		}
 		if len(g.discs) > 1 {
 			parts[n], n = text("disc ", number(g.disc + 1), " of ", number(len(g.discs))), n + 1
 		}
@@ -344,7 +392,7 @@ header_words :: proc(l: ^State) -> (h: Header) {
 draw_count :: proc(l: ^State, cv: Canvas) {
 	lo := l.layout
 	x, y := f32(lo.margin), lo.top + int(lo.body)
-	paint_text(cv, "Your games", x, y, lo.body, .Text, .Drop)
+	paint_text(cv, l.name if l.name != "" else "Your games", x, y, lo.body, .Text, .Drop)
 	paint_text(cv, count_text(l), x, y + int(lo.small * 1.35), lo.small, .Soft, .Drop)
 }
 
@@ -366,9 +414,76 @@ draw_header :: proc(l: ^State, cv: Canvas) {
 	}
 }
 
+// The host's steady line: over the foot on a narrow picture, at the foot's right
+// where a wide one has room.
+@(private)
+version_at :: proc(l: ^State) -> (line: string, x: f32, y: int, size: f32) {
+	lo := l.layout
+	size = lo.small * 0.93
+	if l.version == "" {
+		return
+	}
+	if lo.narrow {
+		size *= clamp(f32(lo.wide_w) / letters_width(l.version, size), 0.82, 1)
+		line = letters_fit(l.version, size, f32(lo.wide_w))
+		return line, (f32(lo.w) - letters_width(line, size)) / 2, lo.version_y, size
+	}
+	buf: [8]Foot_Button
+	buttons, _ := foot_buttons(l, foot_device(l), buf[:])
+	from := lo.margin
+	if n := len(buttons); n > 0 {
+		from = buttons[n - 1].r.x + buttons[n - 1].r.w + pt(lo, 24)
+	}
+	room := f32(lo.w - lo.margin - from)
+	if room < 80 * lo.u {
+		return
+	}
+	line = letters_fit(l.version, size, room)
+	return line, f32(lo.w - lo.margin) - letters_width(line, size), lo.footer_y + lo.foot_h / 2 + int(size * 0.36), size
+}
+
+@(private = "file")
+draw_version :: proc(l: ^State, cv: Canvas) {
+	line, x, y, size := version_at(l)
+	paint_text(cv, line, x, y, size, .Soft, .Drop)
+}
+
+// The place a game was left, under the grid: its last picture, Continue, and
+// when that was.
+@(private = "file")
+draw_resume :: proc(l: ^State, cv: Canvas) {
+	lo := l.layout
+	r := lo.resume
+	if l.resume.title == "" || r.w <= 0 {
+		return
+	}
+	draw_panel(lo, cv, r)
+	if l.on_resume {
+		draw_chosen(lo, cv, {r.x + pt(lo, 1), r.y + pt(lo, 1), r.w - 2 * pt(lo, 1), r.h - 2 * pt(lo, 1)})
+	}
+	pad := pt(lo, 8)
+	h := r.h - 2 * pad
+	x := r.x + 2 * pad
+	if p := l.resume; p.w > 0 && p.h > 0 && h > 0 {
+		w := clamp(h * p.w / p.h, 1, 2 * h)
+		pic := cover_fit(p.rgb, p.w, p.h, w, h, context.temp_allocator)
+		to := rect_clip(cv, {x, r.y + pad, w, h})
+		for y in to.y ..< to.y + to.h {
+			for px in to.x ..< to.x + to.w {
+				cv.px[y * cv.w + px] = pic[(y - r.y - pad) * w + px - x] & 0xffffff
+			}
+		}
+		x += w + 2 * pad
+	}
+	room := f32(r.x + r.w - pad - x)
+	mid := r.y + r.h / 2
+	paint_text(cv, "Continue", f32(x), mid - int(lo.small * 0.3), lo.body, .Title)
+	paint_text(cv, letters_fit(text(strings.trim_space(l.resume.title), "  ", l.resume.when_), lo.small, room), f32(x), mid + int(lo.small * 1.15), lo.small, .Soft)
+}
+
 // How many discs there are: "7 PS2 discs", or by system when there are both,
 // "4 PS2, 3 PS1". A set is one.
-@(private = "file")
+@(private)
 count_text :: proc(l: ^State) -> string {
 	ps2 := 0
 	for g in l.games {
@@ -412,7 +527,7 @@ draw_grid :: proc(l: ^State, cv: Canvas, still: bool) {
 	first := l.top * lo.cols
 	last := min(first + lo.cols * lo.grid_rows, len(l.games) + 1)
 	// The glow first: the items over it, a neighbour's too.
-	if at := len(l.games) if inserting(l) else l.game; at >= first && at < last {
+	if at := len(l.games) if inserting(l) else l.game; !l.on_resume && at >= first && at < last {
 		x, y := grid_cell(l, at)
 		b := f32(lo.block)
 		paint_light(cv, f32(x) + b / 2, f32(y) + b / 2, f32(lo.pitch) / 2 + f32(pt(lo, 14)), b * 0.7, .White, 0.74, 0.32, 0.5)
@@ -465,7 +580,7 @@ draw_item :: proc(l: ^State, cv: Canvas, i: int, over: Rect) {
 		return
 	}
 	step := 0
-	if i == l.game && !l.insert && !l.rest {
+	if chosen(l, i) && !l.rest {
 		step = icon_spin(l.vblank - min(l.turn_from, l.vblank))
 	}
 	icon_draw(icon, lo.block, step, icon_frame(icon^, l.vblank), runtime.arena_allocator(&l.icon_arena), smooth = true)
@@ -609,7 +724,7 @@ draw_panel :: proc(lo: Layout, cv: Canvas, r: Rect, bad := false) {
 }
 
 // The chosen row's mark: lighter, with a yellow bar at its left.
-@(private = "file")
+@(private)
 draw_chosen :: proc(lo: Layout, cv: Canvas, r: Rect) {
 	paint_fill(cv, r, .White, 0.12)
 	paint_fill(cv, {r.x, r.y, max(pt(lo, 3), 2), r.h}, .Title)
@@ -663,7 +778,7 @@ draw_settings :: proc(l: ^State, cv: Canvas) {
 }
 
 // Where a notice goes, just above the foot.
-@(private = "file")
+@(private)
 toast_lines :: proc(l: ^State) -> (lines: [2]string, w: f32) {
 	lo := l.layout
 	most := min(f32(lo.wide_w), 620 * lo.u) - 2 * 14 * lo.u
@@ -675,7 +790,7 @@ toast_lines :: proc(l: ^State) -> (lines: [2]string, w: f32) {
 	return lines, max(letters_width(lines[0], lo.small), letters_width(lines[1], lo.small))
 }
 
-@(private = "file")
+@(private)
 toast_rect :: proc(l: ^State) -> Rect {
 	lo := l.layout
 	lines, w := toast_lines(l)
@@ -692,110 +807,5 @@ draw_toast :: proc(l: ^State, cv: Canvas) {
 	draw_panel(lo, cv, r, l.toast_bad)
 	for line, i in lines {
 		paint_text(cv, line, f32(r.x) + 14 * lo.u, r.y + pt(lo, 9) + int(lo.small) + i * lo.line, lo.small, .Text)
-	}
-}
-
-// The popup's panel, centred: a heading, what it is for, lines of text, then a
-// row per item.
-Popup_Box :: struct {
-	r:              Rect,
-	item_y, item_h: int,
-	lines:          int, // lines the text over the rows takes
-}
-
-popup_box :: proc(l: ^State) -> (b: Popup_Box) {
-	lo := l.layout
-	items := popup_items(l)
-	_, _, lines := popup_words(l)
-	pad := pt(lo, 18)
-	b.r.w = min(pt(lo, 480), lo.w - 2 * pt(lo, 22))
-	for line in lines {
-		// A line too long for the panel takes 2.
-		b.lines += 1 if letters_width(line, lo.body) <= f32(b.r.w - 2 * pad) else 2
-	}
-	head := pad + int(lo.heading * 1.25 + lo.small * 1.6) + b.lines * int(lo.body * 1.45)
-	if b.lines > 0 {
-		head += pt(lo, 6)
-	}
-	b.item_h = clamp((lo.h - 2 * pt(lo, 8) - head - pad / 2) / max(len(items), 1), 1, pt(lo, 48))
-	b.r.h = head + len(items) * b.item_h + pad / 2
-	b.r.x, b.r.y = (lo.w - b.r.w) / 2, max((lo.h - b.r.h) / 2, 0)
-	b.item_y = b.r.y + head
-	return
-}
-
-// The open popup's row at picture point (x, y), or -1: no popup, or a
-// point off its rows.
-popup_at :: proc(l: ^State, x, y: int) -> int {
-	items := popup_items(l)
-	b := popup_box(l)
-	if len(items) == 0 || x < b.r.x || x >= b.r.x + b.r.w || y < b.item_y {
-		return -1
-	}
-	i := (y - b.item_y) / b.item_h
-	return i if i < len(items) else -1
-}
-
-// The key a popup's row has of its own.
-@(private = "file")
-popup_key :: proc(l: ^State, item: Popup_Item) -> Prompt {
-	#partial switch item {
-	case .Settings, .Scope:
-		return .Tab
-	case .Export:
-		return .Key_X
-	case .Remove, .Clear:
-		return .Del
-	case .Close, .Keep:
-		return .Esc
-	}
-	return .None
-}
-
-@(private = "file")
-draw_popup :: proc(l: ^State, cv: Canvas) {
-	lo := l.layout
-	b := popup_box(l)
-	heading, of, lines := popup_words(l)
-	paint_fill(cv, {0, 0, lo.w, lo.h}, .Black, 0.65)
-	draw_panel(lo, cv, b.r)
-	pad := f32(pt(lo, 18))
-	x, w := f32(b.r.x) + pad, f32(b.r.w) - 2 * pad
-	y := f32(b.r.y) + pad + lo.heading * 0.85
-	paint_text(cv, letters_fit(heading, lo.heading, w), x, int(y), lo.heading, .Title)
-	y += lo.small * 1.5
-	paint_text(cv, letters_fit(of, lo.small, w), x, int(y), lo.small, .Soft)
-	y += lo.body * 1.7
-	for line in lines {
-		// A tab: what follows it is at the right.
-		if tab := strings.index_byte(line, '\t'); tab >= 0 {
-			right := line[tab + 1:]
-			paint_text(cv, line[:tab], x, int(y), lo.body, .Text)
-			paint_text(cv, right, x + w - letters_width(right, lo.body), int(y), lo.body, .Soft)
-			y += lo.body * 1.45
-			continue
-		}
-		first, rest := title_line(line, lo.body, w)
-		paint_text(cv, first, x, int(y), lo.body, .Text)
-		if rest != "" {
-			y += lo.body * 1.45
-			paint_text(cv, letters_fit(rest, lo.body, w), x, int(y), lo.body, .Text)
-		}
-		y += lo.body * 1.45
-	}
-	for item, i in popup_items(l) {
-		row := Rect{b.r.x + pt(lo, 1), b.item_y + i * b.item_h, b.r.w - 2 * pt(lo, 1), b.item_h}
-		if i == l.popup_row {
-			draw_chosen(lo, cv, row)
-		} else if i > 0 && i != l.popup_row + 1 {
-			paint_fill(cv, {b.r.x + int(pad), row.y, b.r.w - 2 * int(pad), max(int(lo.u), 1)}, .White, 0.1)
-		}
-		// The key that does the same without the list, for a keyboard.
-		if key := popup_key(l, item); key != .None && foot_device(l) == .Keyboard {
-			kw := prompt_width(key, .Keyboard, lo.u, lo.small)
-			draw_prompt(cv, lo, key, .Keyboard, x + w - kw / 2, f32(row.y) + f32(row.h) / 2, kw)
-		}
-		c := Color.Bad if item == .Remove_Yes || item == .Remove else .Text
-		paint_text(cv, letters_fit(popup_label(l, item), lo.body, w), x, row.y + int(f32(row.h) / 2 + lo.body * 0.36), lo.body, c)
 	}
 }

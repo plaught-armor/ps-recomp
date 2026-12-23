@@ -202,7 +202,7 @@ launcher_tell :: proc(l: ^Launcher) {
 	alloc := virtual.arena_allocator(&l.lib_arena)
 	l.about = make([]ui.Disc, len(l.discs), alloc)
 	for d, i in l.discs {
-		l.about[i] = {d.info[.Serial], strings.clone(compat_text(d.compat), alloc), d.missing, launcher_removable(d)}
+		l.about[i] = {serial = d.info[.Serial], check = strings.clone(compat_text(d.compat), alloc), missing = d.missing, removable = launcher_removable(d)}
 	}
 	launcher_rows(l)
 }
@@ -292,6 +292,8 @@ launcher_do :: proc(l: ^Launcher, cmd: Command) -> Command {
 	switch cmd {
 	case .None, .Quit, .Launch, .Add, .Export:
 		return cmd
+	case .Restart, .Row, .Closed, .Continue:
+		// Not asked here: no place is kept, and no panel is given.
 	case .Select:
 		launcher_select(l)
 	case .Settings:
