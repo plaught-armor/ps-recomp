@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 16:47 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 16:52 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -42,7 +42,7 @@ message, so the next one to read it knows why.
 
 | Branch | What | State |
 |---|---|---|
-| `claude/phone-join` | The web player with saves, touch, the GS stream, the free discs and faster VU maths together | In progress: merged, final checks still running |
+| `claude/phone-join` | The web player with saves, touch, the GS stream, the free discs and faster VU maths together | Round one done and checked at 4a72466 (`handoff/join.md`). Round two in progress: the conversion bug below, then portweb, ps1exact, ps2exact |
 | `claude/android-app` | The Android app: speed helps, a phone check, a bundled free game | Builds. **Never run on a phone** |
 | `claude/phone-gsgpu` | The WebGPU GS | In progress. `?gpu=1` on the play page. Not run on a real GPU |
 | `claude/phone-ps1exact` | PS1: BIOS calls, plain interpreter, GPU, timers, CD, MDEC, pads, and a small free PS1 game | Done at fbc630b. No commercial game tried |
@@ -57,7 +57,7 @@ then `phone-saves`, `phone-touch`, `phone-gsstream`, `phone-homebrew`,
 
 ## Merging, in this order
 
-1. Finish `phone-join`.
+1. `phone-join` round one: done. The steps below are being done on it.
 2. `phone-portweb`. `web/play.js` conflicts with the saves work; a tried
    resolution, from before the touch merge, is
    `handoff/play.js-merged-with-saves.js.txt`. Turn save states off for ports:
@@ -84,7 +84,9 @@ then `phone-saves`, `phone-touch`, `phone-gsstream`, `phone-homebrew`,
   not known which.
 - Saves: 120 kills at random moments, nothing lost (Chromium).
 - VU and EE loops as wasm: mostly 1.5 to 2.5 times faster in Node and JSC, one
-  slower in Chromium in a single noisy run. No whole game measured.
+  slower in Chromium in a single noisy run. Whole discs in Chromium showed
+  **no gain** so far (a busy machine, and one disc ran interpreted). To be
+  measured again; it is the last merge of round one, so it reverts alone.
 - ps2autotests: 66 of 78 programs match the console, from 39 (interpreter and
   wasm; 65 in native x64). `tests/ps2autotests/run.py` has the reason for each
   that does not.
@@ -100,9 +102,13 @@ The machine was overloaded throughout, so treat its times as rough.
 - Any commercial game on these branches.
 - Safari on an iPhone. WebKitGTK on Linux ran the page; it has no OPFS sync
   handles, so saves and Continue were not seen in that engine.
-- `phone-join` as a whole, until its checks are done.
 
 ## Known and not fixed
+
+- **In the browser one function can stop a whole PS2 game's conversion**, on main
+  too: "wasm32 entry without a block", `recomp/r5900/native.odin`. The game then
+  runs interpreted, so slowly. A function was given an entry at its own end. Being
+  fixed on `phone-join`. If a game is slow in the browser, look for that line.
 
 - `tests/ps2_iop`, "mc2 flush: the write fails": fails as root on main too.
 - PS1 timing is a flat 2 cycles an instruction, with no instruction cache, so
