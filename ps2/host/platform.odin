@@ -118,7 +118,7 @@ window_make :: proc(title: cstring, vulkan: bool) -> ^sdl.Window {
 }
 
 // Where the picture goes on the renderer's surface: the largest 4:3 box,
-// centred, bars on the long sides. A PS2 frame is 4:3 on its TV whatever
+// centred, bars on the long sides; over the touch pad on an upright screen. A PS2 frame is 4:3 on its TV whatever
 // its width in pixels (512, 640); ps2 does not know when a game draws
 // anamorphic 16:9. The whole surface when the window is 4:3 already.
 @(private)
@@ -126,6 +126,10 @@ picture_rect :: proc(ren: ^sdl.Renderer) -> sdl.Rect {
 	ow, oh: i32
 	if sdl.GetRendererOutputSize(ren, &ow, &oh) != 0 || ow <= 0 || oh <= 0 {
 		return {0, 0, gs.DISP_W * 2, 480 * 2}
+	}
+	if core.touch_ui {
+		r, _ := core.pad_picture(core.pad_layout(ow, oh), 4, 3)
+		return r
 	}
 	w, h := ow, oh
 	if i64(ow) * 3 > i64(oh) * 4 {w = i32(i64(oh) * 4 / 3)} else {h = i32(i64(ow) * 3 / 4)}

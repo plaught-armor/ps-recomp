@@ -29,7 +29,7 @@ said :: proc(name: string, got: i32, data: []u8, args: ..f64) {
 	fmt.sbprintf(&out, "%s %d %d %d", name, got, len(bytes), len(data))
 	append(&bytes, ..data)
 	for a in args {
-		fmt.sbprintf(&out, " %.3f", a)
+		fmt.sbprintf(&out, " %.6f", a)
 	}
 	strings.write_byte(&out, '\n')
 }
@@ -330,6 +330,17 @@ main :: proc() {
 					said("pad", 0, sum, f64(part), f64(pw), f64(ph), f64(skin), f64(held))
 				}
 			}
+		}
+		// Where a page puts them: on this screen, turned, with a cutout.
+		for q in 0 ..< 8 {
+			d := f32(s[2]) / 160 if s[2] > 0 else 1
+			sw, sh := f32(s[0]), f32(s[1])
+			if q & 1 != 0 {
+				sw, sh = sh, sw
+			}
+			cut := f32(q >> 1 & 1) * 34 * d
+			p := ([^]u8)(wasm.place(sw, sh, cut, 0, 0, cut / 2, d, 1.1, i32(q >> 2 & 1)))
+			said("place", 0, p[:22 * 16], f64(sw), f64(sh), f64(cut), 0, 0, f64(cut / 2), f64(d), 1.1, f64(q >> 2 & 1))
 		}
 		rows("version", "", wasm.version)
 		rows("heading", "", wasm.heading)

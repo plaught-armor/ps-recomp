@@ -26,9 +26,9 @@ pad_ps1: bool
 // The pad's textures, for a surface of w x h pixels.
 pad_art: struct {
 	ren:  ^sdl.Renderer,
-	w, h: i32,
-	// The game's picture they were made for: where it leaves the pad room
-	// (upright) they hide what is behind them, else they are seen through.
+	// The places and the game's picture they were made for. A part that lies
+	// on the picture is seen through.
+	l:       Pad_Layout,
 	picture: sdl.Rect,
 	// The d-pad's keys (PAD_ARMS), at rest and held.
 	arms: [4][2]Pad_Sprite,
@@ -37,10 +37,19 @@ pad_art: struct {
 	keys: [12][2]Pad_Sprite,
 	// The ring a tap on the picture leaves.
 	mark: Pad_Sprite,
-	// A stick: its ring and its knob, and a port's.
-	stick, stick_knob: Pad_Sprite,
+	// Each stick's ring, and its cap at rest and held; and a port's stick.
+	sticks: [2]struct {
+		ring: Pad_Sprite,
+		cap:  [2]Pad_Sprite,
+	},
 	ring, knob: Pad_Sprite,
 }
+
+// A stick's cap, and how far it leans, in its ring's radius.
+@(private = "file")
+STICK_CAP :: 0.62
+@(private = "file")
+STICK_LEAN :: 0.42
 
 // Real time a tap's ring takes to fade out.
 @(private = "file")
@@ -253,15 +262,21 @@ part_sprite :: proc(part: launcher.Pad_Part, cx, cy: f32, half: [2]f32, over: bo
 // picture at `picture`, unless they are made for that already. Returns whether
 // they were made, and how many SDL failed to make.
 pad_art_ready :: proc(ren: ^sdl.Renderer, l: Pad_Layout, picture: sdl.Rect) -> (built: bool, failed: int) {
-	if pad_art.ren == ren && pad_art.w == i32(l.w) && pad_art.h == i32(l.h) && pad_art.picture == picture {
+	if pad_art.ren == ren && pad_art.l == l && pad_art.picture == picture {
 		return
 	}
 	pad_art_destroy()
-	pad_art.ren, pad_art.picture = ren, picture
+	pad_art.ren, pad_art.l, pad_art.picture = ren, l, picture
 	u := min(l.w, l.h)
-	// A picture clear of the shoulders above it and of the hands below has the
-	// pad on the dark ground round it.
-	over := f32(picture.y) < 0.28 * u || f32(picture.y + picture.h) > l.h - 0.63 * u
+	on :: proc(p: sdl.Rect, x, y, hw, hh: f32) -> bool {
+		return x + hw > f32(p.x) && x - hw < f32(p.x + p.w) && y + hh > f32(p.y) && y - hh < f32(p.y + p.h)
+	}
+	// The four keys of the d-pad look alike, as do the four buttons.
+	cross_on := on(picture, l.dx, l.dy, l.dr, l.dr)
+	face_on := false
+	for b in l.face {
+		face_on ||= on(picture, b.cx, b.cy, b.hw, b.hh)
+	}
 	r := l.dr
 	for arm, i in PAD_ARMS {
 		// Half of its length and of its width.
@@ -269,13 +284,25 @@ pad_art_ready :: proc(ren: ^sdl.Renderer, l: Pad_Layout, picture: sdl.Rect) -> (
 		half := [2]f32{long, wide} if arm.dir.x != 0 else {wide, long}
 		at := [2]f32{l.dx, l.dy} + arm.dir * (r - long)
 		for &s, held in pad_art.arms[i] {
-			s = part_sprite(arm.part, at.x, at.y, half, over, u, held == 1)
+			s = part_sprite(arm.part, at.x, at.y, half, cross_on, u, held == 1)
 		}
 	}
 	for &pair, i in pad_art.keys {
 		b := l.face[i] if i < 4 else l.bars[i - 4] if i < 10 else l.thumbs[i - 10]
+		over := face_on if i < 4 else on(picture, b.cx, b.cy, b.hw, b.hh)
 		for &s, held in pair {
 			s = part_sprite(PAD_PARTS[i], b.cx, b.cy, {b.hw, b.hh}, over, u, held == 1)
+		}
+	}
+	for &s, i in pad_art.sticks {
+		at := l.sticks[i]
+		if at.z <= 0 {
+			continue
+		}
+		over := on(picture, at.x, at.y, at.z, at.z)
+		s.ring = part_sprite(.Ring, at.x, at.y, at.z, over, u)
+		for &c, held in s.cap {
+			c = part_sprite(.Knob, at.x, at.y, STICK_CAP * at.z, over, u, held == 1)
 		}
 	}
 	ring := 0.035 * u
@@ -284,8 +311,6 @@ pad_art_ready :: proc(ren: ^sdl.Renderer, l: Pad_Layout, picture: sdl.Rect) -> (
 	pad_art.mark = canvas_sprite(cv, mid.x, mid.y)
 	reach := TOUCH_STICK_REACH * u
 	knob := 0.45 * reach
-	pad_art.stick = part_sprite(.Ring, 0, 0, reach, true, u)
-	pad_art.stick_knob = part_sprite(.Knob, 0, 0, knob, true, u, true)
 	cv, mid = canvas_make(2 * reach, 2 * reach)
 	canvas_paint(&cv, Pad_Box{mid, {reach, reach}, reach}, {BTN_BODY.r, BTN_BODY.g, BTN_BODY.b, 0.4})
 	canvas_paint(&cv, Pad_Box{mid, {reach, reach}, reach}, BTN_RING, rim = max(2, 0.03 * reach))
@@ -294,7 +319,6 @@ pad_art_ready :: proc(ren: ^sdl.Renderer, l: Pad_Layout, picture: sdl.Rect) -> (
 	canvas_paint(&cv, Pad_Box{mid, {knob, knob}, knob}, BTN_BODY_HELD)
 	canvas_paint(&cv, Pad_Box{mid, {knob, knob}, knob}, BTN_RING, rim = max(2, 0.1 * knob))
 	pad_art.knob = canvas_sprite(cv, mid.x, mid.y)
-	pad_art.w, pad_art.h = i32(l.w), i32(l.h)
 	for s in pad_sprites() {
 		failed += 1 if s.tex == nil && s != {} else 0
 	}
@@ -303,9 +327,13 @@ pad_art_ready :: proc(ren: ^sdl.Renderer, l: Pad_Layout, picture: sdl.Rect) -> (
 
 // Every sprite pad_art holds.
 @(private = "file")
-pad_sprites :: proc() -> (all: [2 * (len(pad_art.keys) + len(pad_art.arms)) + 5]Pad_Sprite) {
-	all[0], all[1], all[2], all[3], all[4] = pad_art.mark, pad_art.ring, pad_art.knob, pad_art.stick, pad_art.stick_knob
-	n := 5
+pad_sprites :: proc() -> (all: [2 * (len(pad_art.keys) + len(pad_art.arms)) + 9]Pad_Sprite) {
+	all[0], all[1], all[2] = pad_art.mark, pad_art.ring, pad_art.knob
+	n := 3
+	for s in pad_art.sticks {
+		all[n], all[n + 1], all[n + 2] = s.ring, s.cap[0], s.cap[1]
+		n += 3
+	}
 	for pair in pad_art.keys {
 		all[n], all[n + 1] = pair[0], pair[1]
 		n += 2
@@ -366,12 +394,19 @@ pad_draw :: proc(l: Pad_Layout, held: Buttons, opacity: f32) {
 	for b, i in l.thumbs {
 		pad_sprite_draw(pad_art.keys[len(l.face) + len(l.bars) + i][b.button in held ? 1 : 0], opacity)
 	}
-	// A stick shows only while a finger steers it, where the finger set it.
-	for f in touch_fingers {
-		if f.down && f.stick != .None {
-			pad_sprite_at(pad_art.stick, f.start, opacity)
-			pad_sprite_at(pad_art.stick_knob, f.last, opacity)
+	// A stick stands where it is, leaning with the finger that has it, or
+	// under a finger put down far from it.
+	for s, i in pad_art.sticks {
+		at, lean, held := l.sticks[i].xy, [2]f32{}, 0
+		for f in touch_fingers {
+			if f.down && int(f.stick) == i + 1 {
+				held = 1
+				lean = (f.last - f.start) / (TOUCH_STICK_REACH * min(l.w, l.h))
+				at = f.start if !f.near else l.sticks[i].xy
+			}
 		}
+		pad_sprite_at(s.ring, at, opacity)
+		pad_sprite_at(s.cap[held], at + lean * STICK_LEAN * l.sticks[i].z, opacity)
 	}
 }
 

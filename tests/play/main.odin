@@ -267,6 +267,7 @@ main :: proc() {
 	test_save_icon()
 	test_launcher_grid()
 	test_look()
+	test_pad()
 	if os.remove_all(tmp) != nil {
 		check("", false, fmt.tprintf("cannot remove %s", tmp))
 	}

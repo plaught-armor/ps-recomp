@@ -149,7 +149,22 @@ logical_size_sync :: proc() {
 		return
 	}
 	window.out_w, window.out_h, window.canvas_w = w, h, cw
+	canvas_place()
+}
+
+// Lay the logical canvas out on the surface: SDL in the middle, or over the
+// touch pad on an upright screen (canvas_on_surface).
+@(private)
+canvas_place :: proc() {
+	cw := canvas_width()
 	sdl.RenderSetLogicalSize(host.renderer, cw, WINDOW_H)
+	if !core.touch_ui {
+		return
+	}
+	r, scale := core.pad_picture(core.pad_layout(window.out_w, window.out_h), cw, WINDOW_H)
+	sdl.RenderSetScale(host.renderer, scale, scale)
+	at := sdl.Rect{i32(f32(r.x) / scale + 0.5), i32(f32(r.y) / scale + 0.5), cw, WINDOW_H}
+	sdl.RenderSetViewport(host.renderer, &at)
 }
 
 // Size the window to the picture's shape: the console's 4:3, or 16:9 for a

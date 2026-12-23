@@ -153,10 +153,8 @@ custom_hit :: proc(l: core.Pad_Layout, p: [2]f32) -> (index: int, ok: bool) {
 // size and its corner.
 @(private)
 canvas_on_surface :: proc(l: core.Pad_Layout) -> (scale: f32, corner: [2]f32) {
-	cw := f32(canvas_width())
-	scale = min(l.w / cw, l.h / WINDOW_H)
-	corner = ([2]f32{l.w, l.h} - [2]f32{cw, WINDOW_H} * scale) / 2
-	return
+	r, k := core.pad_picture(l, canvas_width(), WINDOW_H)
+	return k, {f32(r.x), f32(r.y)}
 }
 
 // A swipe moved to `p`: a d-pad step for each SWIPE_STEP along its axis.

@@ -24,6 +24,7 @@ import "core:math/linalg"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
+import "ps:launcher"
 import sdl "vendor:sdl2"
 
 TOUCH_MAX_FINGERS :: 8
@@ -42,6 +43,9 @@ TOUCH_HOLD :: 8
 TOUCH_STICK_REACH :: 0.14
 TOUCH_STICK_DEAD :: 0.15
 TOUCH_STICK_FULL :: 0.72
+// How far from a stick at rest a finger still takes hold of it, in its radius.
+@(private = "file")
+STICK_NEAR :: 2.2
 
 Finger_Kind :: enum u8 {
 	Down,
@@ -79,6 +83,9 @@ Touch_Finger :: struct {
 	stick_side: Touch_Stick,
 	stick:      Touch_Stick,
 	tilt:       [2]f32,
+	// Put down round the stick as it is drawn at rest, which then leans where
+	// it is; else the stick is drawn under the finger.
+	near:       bool,
 	// Put down off the pad, on the picture: where and when, where it was last,
 	// and whether it has moved far enough to be a drag.
 	screen:   bool,
@@ -159,44 +166,71 @@ Pad_Layout :: struct {
 	face:       [4]Pad_Key,
 	// L2, L1, R2, R1, Select, Start.
 	bars:       [6]Pad_Key,
-	// L3 and R3, above the d-pad and the face buttons: answered and shown
-	// only with touch_sticks.
+	// L3 and R3: answered and shown only with touch_sticks.
 	thumbs:     [2]Pad_Key,
+	// The sticks at rest, left and right, their rings' middle and radius; no
+	// size without touch_sticks.
+	sticks:     [2][3]f32,
+	// How far outside a bar or a thumb's key a finger still has it.
+	slack:      f32,
+	// Where the game's picture goes: the whole screen, or upright its top.
+	box:        sdl.Rect,
 }
 
+// The screen's pixels under a cutout or the system's bars: top, right, bottom,
+// left. Set on Java's thread (touch_inset_set).
+@(private = "file")
+touch_inset: [4]i32
+// The pixels in a point of the screen (1/160 inch), 0 when not known.
+@(private = "file")
+touch_density: f32
+// A port's own buttons are in the pad's place, laid out round a d-pad in the
+// lower left corner and a picture in the middle of the screen: both stay.
+touch_own: bool
+
+touch_inset_set :: proc "contextless" (inset: [4]i32) {
+	for v, i in inset {
+		sync.atomic_store(&touch_inset[i], max(v, 0))
+	}
+}
+
+// The launcher's places (ps:launcher pad_place), which the web page's pad has
+// as well.
 pad_layout :: proc(w, h: i32) -> (l: Pad_Layout) {
 	l.w, l.h = f32(w), f32(h)
-	// Everything is sized from the screen's short side (its height, held
-	// sideways), so a longer phone only moves the two hands apart.
-	u := f32(min(w, h))
-	l.dx, l.dy, l.dr = 0.28 * u, l.h - 0.25 * u, 0.19 * u
-	fx, fy := l.w - 0.31 * u, l.h - 0.27 * u
-	r, o := 0.078 * u, 0.14 * u
-	l.face = {
-		{.Triangle, fx, fy - o, r, r},
-		{.Circle, fx + o, fy, r, r},
-		{.Cross, fx, fy + o, r, r},
-		{.Square, fx - o, fy, r, r},
+	inset: [4]f32
+	for &v, i in inset {
+		v = f32(sync.atomic_load(&touch_inset[i]))
 	}
-	sw, sh := 0.11 * u, 0.05 * u
-	mw, mh := 0.095 * u, 0.0375 * u
-	// Select and Start sit at the bottom, between the two hands; a screen too
-	// narrow for them side by side there (a tablet nearer square) stacks them.
-	y := l.h - 0.075 * u
-	slct, strt := [2]f32{l.w / 2 - 0.13 * u, y}, [2]f32{l.w / 2 + 0.13 * u, y}
-	if l.w < 1.65 * u {
-		slct, strt = {l.w / 2, y - 0.11 * u}, {l.w / 2, y}
+	p := launcher.pad_place(l.w, l.h, inset, touch_density, 1, touch_sticks)
+	key :: proc(p: launcher.Pad_Places, b: Pad_Button, part: launcher.Pad_Part) -> Pad_Key {
+		at := p.at[part]
+		return {b, at.x, at.y, at.hw, at.hh}
 	}
-	l.bars = {
-		{.L2, 0.2 * u, 0.085 * u, sw, sh},
-		{.L1, 0.2 * u, 0.215 * u, sw, sh},
-		{.R2, l.w - 0.2 * u, 0.085 * u, sw, sh},
-		{.R1, l.w - 0.2 * u, 0.215 * u, sw, sh},
-		{.Select, slct.x, slct.y, mw, mh},
-		{.Start, strt.x, strt.y, mw, mh},
+	l.dx, l.dy, l.dr = p.dpad.x, p.dpad.y, p.dpad.hw
+	l.face = {key(p, .Triangle, .Triangle), key(p, .Circle, .Circle), key(p, .Cross, .Cross), key(p, .Square, .Square)}
+	l.bars = {key(p, .L2, .L2), key(p, .L1, .L1), key(p, .R2, .R2), key(p, .R1, .R1), key(p, .Select, .Select), key(p, .Start, .Start)}
+	l.thumbs = {key(p, .L3, .L3), key(p, .R3, .R3)}
+	for &s, i in l.sticks {
+		s = {p.sticks[i].x, p.sticks[i].y, p.sticks[i].hw}
 	}
-	t, ty := 0.06 * u, l.h - 0.56 * u
-	l.thumbs = {{.L3, l.dx, ty, t, t}, {.R3, fx, ty, t, t}}
+	l.slack = p.slack
+	l.box = {0, 0, w, h}
+	if touch_own {
+		u := min(l.w, l.h)
+		l.dx, l.dy, l.dr = 0.28 * u, l.h - 0.25 * u, 0.19 * u
+	} else if h > w {
+		l.box = {0, i32(p.picture.y - p.picture.hh + 0.5), w, i32(2 * p.picture.hh + 0.5)}
+	}
+	return
+}
+
+// Where a picture of cw by ch goes on the screen: as large as its place allows,
+// in the middle of it.
+pad_picture :: proc(l: Pad_Layout, cw, ch: i32) -> (r: sdl.Rect, scale: f32) {
+	scale = min(f32(l.box.w) / f32(cw), f32(l.box.h) / f32(ch))
+	r.w, r.h = i32(f32(cw) * scale + 0.5), i32(f32(ch) * scale + 0.5)
+	r.x, r.y = l.box.x + (l.box.w - r.w) / 2, l.box.y + (l.box.h - r.h) / 2
 	return
 }
 
@@ -225,6 +259,12 @@ pad_dpad_bits :: proc(l: Pad_Layout, x, y: f32) -> (bits: Buttons) {
 // The button a finger here holds, or none: the nearest face button in reach,
 // or the shoulder, Select or Start it is on or just beside.
 pad_button_bits :: proc(l: Pad_Layout, x, y: f32) -> (bits: Buttons) {
+	// A stick's ring is all the stick's.
+	for s in l.sticks {
+		if math.hypot(x - s.x, y - s.y) < s.z {
+			return
+		}
+	}
 	best := max(f32)
 	for b in l.face {
 		d := math.hypot(x - b.cx, y - b.cy)
@@ -232,19 +272,18 @@ pad_button_bits :: proc(l: Pad_Layout, x, y: f32) -> (bits: Buttons) {
 			best, bits = d, {b.button}
 		}
 	}
-	slack := 0.025 * min(l.w, l.h)
 	for b in l.bars {
 		// How far outside the bar's own edges.
 		ox, oy := max(abs(x - b.cx) - b.hw, 0), max(abs(y - b.cy) - b.hh, 0)
 		d := math.hypot(ox, oy)
-		if ox <= slack && oy <= slack && d < best {
+		if ox <= l.slack && oy <= l.slack && d < best {
 			best, bits = d, {b.button}
 		}
 	}
 	if touch_sticks {
 		for b in l.thumbs {
 			d := math.hypot(x - b.cx, y - b.cy)
-			if d <= b.hw + slack && d < best {
+			if d <= b.hw + l.slack && d < best {
 				best, bits = d, {b.button}
 			}
 		}
@@ -272,6 +311,14 @@ touch_env :: proc() {
 touch_init :: proc() {
 	sdl.SetHint(sdl.HINT_TOUCH_MOUSE_EVENTS, "0")
 	sdl.SetEventFilter(touch_filter, nil)
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		dpi: f32
+		if sdl.GetDisplayDPI(0, &dpi, nil, nil) == 0 {
+			touch_density = dpi / 160
+		} else {
+			fmt.eprintln("SDL_GetDisplayDPI:", sdl.GetError())
+		}
+	}
 }
 
 // Keep a finger's event for the pad, and out of SDL's queue.
@@ -379,6 +426,8 @@ touch_apply :: proc(l: Pad_Layout, e: Touch_Event, now: u64) {
 			f.bits = f.dpad ? pad_dpad_bits(l, p.x, p.y) : pad_button_bits(l, p.x, p.y)
 			if touch_sticks && !f.dpad && f.bits == {} {
 				f.stick_side = p.x < l.w / 2 ? .Left : .Right
+				s := l.sticks[int(f.stick_side) - 1]
+				f.near = math.hypot(p.x - s.x, p.y - s.y) <= STICK_NEAR * s.z
 			}
 		}
 		if !f.dpad && !f.button && f.bits == {} {
