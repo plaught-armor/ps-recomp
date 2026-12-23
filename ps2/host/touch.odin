@@ -14,7 +14,7 @@ touch_draw :: proc() {
 	sdl.GetRendererOutputSize(ren, &w, &h)
 	if w <= 0 || h <= 0 {return}
 	l := core.pad_layout(w, h)
-	if built, failed := core.pad_art_ready(ren, l); built {
+	if built, failed := core.pad_art_ready(ren, l, picture_rect(ren)); built {
 		// Once per size: a pad SDL cannot make is drawn without the parts it lacks.
 		if failed > 0 {fmt.eprintfln("pad: texture: %s (%d)", sdl.GetError(), failed)}
 		fmt.eprintfln("pad: laid out for %dx%d", w, h)

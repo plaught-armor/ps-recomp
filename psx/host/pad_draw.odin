@@ -267,15 +267,23 @@ pad_draw :: proc() {
 		return
 	}
 	l := core.pad_layout(w, h)
-	if built, failed := core.pad_art_ready(host.renderer, l); built {
+	lw, lh: i32
+	sdl.RenderGetLogicalSize(host.renderer, &lw, &lh)
+	// Where the canvas is on the screen: as SDL places it, in the middle.
+	picture := sdl.Rect{0, 0, w, h}
+	if lw > 0 && lh > 0 {
+		scale := min(f32(w) / f32(lw), f32(h) / f32(lh))
+		pw, ph := i32(f32(lw) * scale), i32(f32(lh) * scale)
+		picture = {(w - pw) / 2, (h - ph) / 2, pw, ph}
+	}
+	core.pad_ps1 = true
+	if built, failed := core.pad_art_ready(host.renderer, l, picture); built {
 		custom_forget()
 		if failed > 0 {
 			pad_log("pad: texture: %v (%d)", sdl.GetError(), failed)
 		}
 		pad_log("pad: laid out for %dx%d", w, h)
 	}
-	lw, lh: i32
-	sdl.RenderGetLogicalSize(host.renderer, &lw, &lh)
 	sdl.RenderSetLogicalSize(host.renderer, 0, 0)
 	defer sdl.RenderSetLogicalSize(host.renderer, lw, lh)
 	held := core.touch_held()
