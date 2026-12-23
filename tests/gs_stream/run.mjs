@@ -14,6 +14,7 @@ import { readFileSync, writeSync } from "node:fs";
 import { argv, exit, stderr } from "node:process";
 import { Worker } from "node:worker_threads";
 import { NO_BAND } from "../../web/band.js";
+import { NO_STATE } from "../../web/state.js";
 import { AUDIO, CONTROL, PRESENT } from "../../web/layout.js";
 import { Native } from "../../web/native.js";
 import { Sdl } from "../../web/sdl.js";
@@ -66,6 +67,7 @@ async function run(none) {
 		"system:SDL2": sdl.imports,
 		"system:ps_native": native.imports,
 		"system:ps_band": none ? NO_BAND : { ...NO_BAND, gs_attach: attach },
+		"system:ps_state": NO_STATE,
 	});
 	sdl.attach(instance);
 	native.attach(instance);

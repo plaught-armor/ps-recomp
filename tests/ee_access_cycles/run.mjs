@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 import { argv, exit, stderr, stdout } from "node:process";
 import { AUDIO, CONTROL, PRESENT } from "../../web/layout.js";
 import { NO_BAND } from "../../web/band.js";
+import { NO_STATE } from "../../web/state.js";
 import { Native } from "../../web/native.js";
 import { Sdl } from "../../web/sdl.js";
 import { memoryImport, Wasi } from "../../web/wasi.js";
@@ -41,6 +42,7 @@ const instance = await WebAssembly.instantiate(module, {
 	"system:SDL2": sdl.imports,
 	"system:ps_native": native.imports,
 	"system:ps_band": NO_BAND,
+	"system:ps_state": NO_STATE,
 });
 sdl.attach(instance);
 native.attach(instance);
