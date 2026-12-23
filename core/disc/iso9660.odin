@@ -112,7 +112,7 @@ CD_MAX_SECTORS :: 99 * 60 * 75
 @(private)
 dvd_probe :: proc(d: ^Disc) -> bool {
 	for t in d.tracks {
-		if t.raw {
+		if t.raw || t.form {
 			return false
 		}
 	}
@@ -318,6 +318,9 @@ System_Cnf :: struct {
 	ps2:    bool,
 	serial: string,
 	vmode:  string,
+	// PS1: the stack's top, and the kernel's event and thread counts; 0 when
+	// the file has none.
+	stack, events, threads: u32,
 }
 
 // Read SYSTEM.CNF from the root. Strings allocated.
@@ -340,6 +343,9 @@ system_cnf :: proc(d: ^Disc, allocator := context.allocator) -> (c: System_Cnf, 
 		case strings.equal_fold(key, "BOOT2"): boot, c.ps2 = value, true
 		case strings.equal_fold(key, "BOOT") && !c.ps2: boot = value
 		case strings.equal_fold(key, "VMODE"): vmode = value
+		case strings.equal_fold(key, "STACK"): c.stack = cnf_hex(value)
+		case strings.equal_fold(key, "EVENT"): c.events = cnf_hex(value)
+		case strings.equal_fold(key, "TCB"): c.threads = cnf_hex(value)
 		}
 	}
 	parts := split_path(boot) or_return
@@ -353,6 +359,21 @@ system_cnf :: proc(d: ^Disc, allocator := context.allocator) -> (c: System_Cnf, 
 	c.vmode = strings.clone(vmode, allocator)
 	c.serial = serial(parts[len(parts) - 1], allocator)
 	return c, true
+}
+
+// The hex number a value starts with, as the retail BIOS reads STACK, TCB and
+// EVENT; 0 for none.
+@(private = "file")
+cnf_hex :: proc(s: string) -> (v: u32) {
+	for i in 0 ..< len(s) {
+		c := s[i] | 0x20
+		switch {
+		case c >= '0' && c <= '9': v = v << 4 | u32(c - '0')
+		case c >= 'a' && c <= 'f': v = v << 4 | u32(c - 'a' + 10)
+		case: return
+		}
+	}
+	return
 }
 
 // The volume identifier of the primary volume descriptor in sector 16

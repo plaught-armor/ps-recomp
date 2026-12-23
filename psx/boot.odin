@@ -176,10 +176,19 @@ run :: proc(b: Boot) -> bool {
 	if b.cards != {} {bios.card_files = b.cards}
 	bios.memcard_init() or_return
 
+	// The retail BIOS runs the executable with SYSTEM.CNF's stack, whatever
+	// the header names; with no SYSTEM.CNF its default is 801fff00.
+	if cnf, has := disc.system_cnf(spu.disc_image(), context.temp_allocator); has && cnf.stack != 0 {
+		sp = cnf.stack
+	} else if sp == 0 {
+		sp = bios.STACK_TOP
+	}
+	cpu.state.r[4] = 1 // argc
 	cpu.state.r[28] = gp
 	cpu.state.r[29] = sp
 	cpu.state.r[30] = sp
 	cpu.cop0.sr = 0x40000401
+	if core.env("PLAIN") == "1" {cpu.plain_takeover(pc, "PLAIN=1")}
 	when core.FLAT {bios.flat_main(pc)} else {cpu.call(pc)}
 	return true
 }
