@@ -1,4 +1,6 @@
 #!/bin/sh
+# Usage: web/build.sh <out dir> [<port web dir>]
+#
 # Builds the converter page (index.html) and the play page (play.html) into
 # <out dir>: recomp.wasm and play.wasm (wasi_wasm32), the page files and
 # commit.txt (the ps-recomp commit, shown on the pages). Serve the out dir
@@ -35,8 +37,20 @@
 # its stored blobs with (core.blob_cached), as a native build is
 # (README.md); a tree with changes gets "dev", whose blobs are never taken
 # as cached, and commit.txt says -dirty.
+#
+# With a port's web package (docs/porting.md, "On the web"), a directory
+# holding its main package and port.json, play.wasm is that package's build
+# instead and the page is the port's: index.html is the play page too, and
+# there is no converter page. commit.txt then has the port's own version
+# after ps-recomp's commit (`<commit>+<hash>`): its git commit, with a hash
+# of its changes in a tree that has some, so that each build is a new one
+# to sw.js.
+#
+# WEB_OPT is the optimization level (speed), and WEB_FLAGS more odin flags,
+# for a quicker or a test build.
 set -eu
-out=${1:?usage: web/build.sh <out dir>}
+out=${1:?usage: web/build.sh <out dir> [<port web dir>]}
+port=${2:-}
 root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$out"
 commit=$(git -C "$root" rev-parse HEAD)
@@ -45,14 +59,28 @@ if ! git -C "$root" diff --quiet HEAD; then
 	commit="$commit-dirty"
 	define=dev
 fi
-for p in recomp play; do
+port_json=null
+programs="recomp play"
+if [ -n "$port" ]; then
+	port=$(cd "$port" && pwd)
+	port_json=$(cat "$port/port.json")
+	programs=play
+	version=$(git -C "$port" rev-parse HEAD)
+	changes=$(git -C "$port" diff HEAD | sha256sum | cut -c1-8)
+	[ "$changes" = e3b0c442 ] || version=$version$changes
+	commit="$commit+$version"
+fi
+for p in $programs; do
+	src=$root/$p
+	[ -n "$port" ] && src=$port
 	# play exports its function table for native blobs (web/native.js);
 	# odin refuses an empty -extra-linker-flags, so recomp passes none.
 	set -- -target-features:simd128
 	[ "$p" = play ] && set -- -target-features:simd128,atomics,bulk-memory \
 		-extra-linker-flags:"--export-table --growable-table --shared-memory --import-memory --export-memory --max-memory=4294967296 --export=__wasm_init_tls --export=__tls_size --export=__tls_align --export=__stack_pointer"
-	odin build "$root/$p" -target:wasi_wasm32 -collection:ps="$root" -o:speed \
-		-source-code-locations:filename -define:COMMIT="$define" "$@" -out:"$out/$p.wasm"
+	# shellcheck disable=SC2086 # WEB_FLAGS is a list
+	odin build "$src" -target:wasi_wasm32 -collection:ps="$root" -o:"${WEB_OPT:-speed}" \
+		-source-code-locations:filename -define:COMMIT="$define" ${WEB_FLAGS:-} "$@" -out:"$out/$p.wasm"
 	if command -v wasm-opt >/dev/null; then
 		wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
 			--enable-mutable-globals --enable-simd --enable-threads "$out/$p.wasm" -o "$out/$p.wasm"
@@ -60,18 +88,31 @@ for p in recomp play; do
 		echo "build.sh: no wasm-opt, $p.wasm left unoptimized" >&2
 	fi
 done
-files="index.html page.css page.js worker.js readers.js wasi.js
-	play.html play.js play-worker.js band.js band-worker.js learn.js native.js sdl.js net.js keys.js layout.js present.js audio.js"
+files="play.html page.css readers.js wasi.js play.js play-worker.js band.js band-worker.js
+	learn.js native.js sdl.js net.js keys.js layout.js present.js audio.js"
+[ -n "$port" ] || files="index.html page.js worker.js $files"
 for f in $files; do
 	cp "$root/web/$f" "$out/$f"
 done
+# port.js gets PORT, the port's port.json or null, written at its top.
+{
+	printf 'const PORT = %s;\n' "$port_json"
+	cat "$root/web/port.js"
+} > "$out/port.js"
+files="$files port.js"
+if [ -n "$port" ]; then
+	cp "$out/play.html" "$out/index.html"
+	files="index.html $files"
+fi
+wasms=
+for p in $programs; do wasms="$wasms $p.wasm"; done
 printf '%s\n' "$commit" > "$out/commit.txt"
 # sw.js caches the build's files for offline play, under the commit: it
 # gets COMMIT and SHELL (every file above, the two .wasm and commit.txt)
 # written at its top, so each build's sw.js differs and is installed anew.
 {
 	printf 'const COMMIT = "%s";\nconst SHELL = [' "$commit"
-	for f in $files recomp.wasm play.wasm commit.txt; do printf '"%s", ' "$f"; done
+	for f in $files $wasms commit.txt; do printf '"%s", ' "$f"; done
 	printf '];\n'
 	cat "$root/web/sw.js"
 } > "$out/sw.js"

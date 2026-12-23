@@ -61,6 +61,7 @@
 // the file as it was shown, gzipped, for the player to drag in; a
 // maintainer's game-data label then has .github/workflows/game-data.yml
 // check it (tools/gamedata) and open a pull request adding it under games/.
+import { PORT, portEnv, portLog, portRefused, portShow } from "./port.js";
 import { SCANCODE_OF_CODE } from "./keys.js";
 import { LEARN_OUT, learnArgs, learnDeliver, learnSeed, VU_OUT, vuArgs, vuSeed } from "./learn.js";
 import { AUDIO, CONTROL, EV, NET, PAD, PRESENT } from "./layout.js";
@@ -303,8 +304,13 @@ let commit = null;
 // the next Play. A failed conversion stores nothing (failSaves: false)
 // and the game starts interpreted. Once the Worker says {saving} it is
 // writing /data, so Skip goes away and the page waits for it.
-function playStored(name) {
-	const play = () => start({ wasm: "play.wasm", args: [`/disc/${name}`], stored: name });
+//
+// A port's page (web/port.js) does the same for a disc just picked, whose
+// files are given: they are stored as the conversion reads them. A port's
+// first run is so converted too, its patches in it.
+function playStored(name, files = null) {
+	let from = files ? { files, store: name } : { stored: name };
+	const play = () => start({ wasm: "play.wasm", args: [`/disc/${name}`], ...from });
 	if (commit === null) return play();
 	$("start").disabled = true;
 	for (const b of $("stored").querySelectorAll("button")) b.disabled = true;
@@ -317,24 +323,33 @@ function playStored(name) {
 	const timer = setInterval(show, 1000);
 	const conv = new Worker("play-worker.js", { type: "module" });
 	let over = false;
-	const finish = (note) => {
+	const finish = (note, then = play) => {
 		if (over) return;
 		over = true;
 		clearInterval(timer);
 		conv.terminate();
 		box.hidden = true;
 		skip.onclick = null;
-		play(); // clears the log, so the note goes after
+		then(); // clears the log, so the note goes after
 		if (note) log(note);
 	};
 	conv.onmessage = ({ data }) => {
-		if (data.log !== undefined) {
+		if (data.store !== undefined) {
+			if (files && data.store.kind === "opfs") from = { stored: name };
+			onStore(data.store);
+		} else if (data.log !== undefined) {
+			portLog(data.log);
 			const line = data.log.trim().split("\n").pop();
 			if (line) last = line;
 			show();
 		} else if (data.saving !== undefined) {
 			skip.hidden = true;
 		} else if (data.done !== undefined) {
+			if (portRefused(data.done.code)) {
+				finish("", () => {});
+				$("start").disabled = false;
+				return (files ? forget(name).catch(() => {}) : Promise.resolve()).then(showStored);
+			}
 			finish(data.done.code === 0 ? "" : `The native code was not made (${last || `exit ${data.done.code}`}); this run is interpreted.\n`);
 		} else if (data.error !== undefined) {
 			finish(`The native code was not made (${data.error.split("\n")[0]}); this run is interpreted.\n`);
@@ -345,7 +360,7 @@ function playStored(name) {
 	skip.onclick = () => finish("Conversion skipped; this run is interpreted.\n");
 	show();
 	box.hidden = false;
-	conv.postMessage({ wasm: "play.wasm", args: ["--convert-store", `/disc/${name}`], stored: name, failSaves: false, ...shared });
+	conv.postMessage({ wasm: "play.wasm", args: ["--convert-store", `/disc/${name}`], ...from, env: portEnv(), failSaves: false, ...shared });
 }
 
 // The Worker's word on the disc: stored, or why not.
@@ -535,7 +550,10 @@ let written = []; // test mode: [name, bytes] of the module's files
 let gamedata = null; // the run's gamedata.tsv as last written (Uint8Array)
 
 function onMessage({ data }) {
-	if (data.log !== undefined) return log(data.log);
+	if (data.log !== undefined) {
+		portLog(data.log);
+		return log(data.log);
+	}
 	if (data.csp !== undefined) return errors.push(data.csp);
 	if (data.title !== undefined) {
 		document.title = data.title || "ps-recomp player";
@@ -797,6 +815,7 @@ function tick() {
 
 // msg: {wasm, args} plus {files} or {urls}, and in test mode {env, test}.
 function start(msg) {
+	if (PORT) msg = { ...msg, env: { ...portEnv(), ...msg.env } };
 	if (netRoom !== null) {
 		msg = { ...msg, env: { ...msg.env } };
 		msg.net = startNet(msg.env);
@@ -1025,9 +1044,11 @@ async function sendGamedata() {
 }
 
 async function main() {
+	portShow();
 	fetch("commit.txt").then((r) => (r.ok ? r.text() : "?")).then((t) => {
 		$("sha").textContent = t.trim();
-		commit = /^[0-9a-f]{40}$/.test(t.trim()) ? t.trim() : null;
+		// A port's build adds its own version, `+<hash>` (web/build.sh).
+		commit = /^([0-9a-f]{40})(?:\+[0-9a-f]+)?$/.exec(t.trim())?.[1] ?? null;
 	});
 	if (!(await isolate())) {
 		if (test) await postReport({ isolated: crossOriginIsolated, errors, userAgent: navigator.userAgent });
@@ -1050,6 +1071,7 @@ async function main() {
 		const img = image(files);
 		// Asked on the click: some browsers grant it only on a user gesture.
 		if (canStore) navigator.storage.persist?.().catch(() => {});
+		if (PORT && canStore) return playStored(img.name, files);
 		start({ wasm: "play.wasm", args: [`/disc/${img.name}`], files, store: canStore ? img.name : undefined });
 	});
 	$("report").addEventListener("click", saveReport);
