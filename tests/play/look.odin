@@ -475,7 +475,12 @@ test_look_walk :: proc() {
 			return -1, -1
 		}
 		fx, fy := foot(&l, "Play")
+		does(&w, &l, px, mouse(.MOUSEBUTTONUP, 0, 0))
+		up := slice.clone(px, context.temp_allocator)
 		see(&l, s.name, "tap on Play", does(&w, &l, px, mouse(.MOUSEBUTTONDOWN, fx, fy)) == .Launch)
+		see(&l, s.name, "Play goes down", !slice.equal(px, up))
+		does(&w, &l, px, mouse(.MOUSEBUTTONUP, fx, fy))
+		see(&l, s.name, "and comes up", slice.equal(px, up))
 		fx, fy = foot(&l, "Saves")
 		does(&w, &l, px, mouse(.MOUSEBUTTONDOWN, fx, fy))
 		see(&l, s.name, "tap on Saves", l.popup == .Saves)

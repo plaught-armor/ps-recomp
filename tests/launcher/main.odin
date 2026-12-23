@@ -341,22 +341,28 @@ main :: proc() {
 		// Many, a press held on one, a drag, and the last: the blank disc.
 		library(games(60))
 		draw(ms)
-		x, y := f32(s[0]) / 2, f32(s[1]) / 2
+		pw, ph := f32(wasm.width()), f32(wasm.height())
+		x, y := pw / 2, ph / 2
 		point(0, x, y, ms + 100)
 		said("next", wasm.next(ms + 200), nil, ms + 200)
 		said("tick", wasm.tick(ms + 650), nil, ms + 650)
 		draw(ms + 700)
 		act(10)
 		point(0, x, y, ms + 800)
-		point(1, x, y - f32(s[1]) / 3, ms + 850)
-		point(1, x, y - f32(s[1]) / 3, ms + 860)
-		point(2, x, y - f32(s[1]) / 3, ms + 900)
+		point(1, x, y - ph / 3, ms + 850)
+		point(1, x, y - ph / 3, ms + 860)
+		point(2, x, y - ph / 3, ms + 900)
 		draw(ms + 900)
 		for _ in 0 ..< 30 {
 			act(6)
 		}
 		act(4)
 		draw(ms + 1000)
+		// The foot's first button, down and up.
+		point(0, pw * 0.09, ph * 0.93, ms + 1010)
+		draw(ms + 1010)
+		point(2, pw * 0.09, ph * 0.93, ms + 1020)
+		draw(ms + 1020)
 		act(7)
 		draw(ms + 1100)
 		for i in 0 ..< 8 {

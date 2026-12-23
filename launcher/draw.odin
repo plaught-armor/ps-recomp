@@ -236,7 +236,7 @@ still_key :: proc(l: ^State) -> u64 {
 	k := Key{0xcbf29ce484222325}
 	lo := l.layout
 	key_add(&k, int(l.view.age), l.game, int(l.insert), int(l.on_resume), l.sel, l.top, int(l.rest), int(l.device), int(l.toast_bad), len(l.games))
-	key_add(&k, lo.w, lo.h, int(lo.u * 4096), lo.block, lo.cols, lo.grid_rows)
+	key_add(&k, lo.w, lo.h, int(lo.u * 4096), lo.block, lo.cols, lo.grid_rows, l.pushed.x, l.pushed.w)
 	key_text(&k, l.toast)
 	if len(l.games) > 0 {
 		key_add(&k, int(l.about[l.sel].missing))
@@ -261,7 +261,7 @@ draw_all :: proc(l: ^State, cv: Canvas, still: bool) {
 	if l.screen == .List {
 		discs := len(l.games[l.game].discs) if len(l.games) > 0 else 0
 		k := Key{0xcbf29ce484222325}
-		key_add(&k, int(l.view.age), int(l.device), int(inserting(l)), int(l.on_resume), int(len(l.about) > 0 && l.about[l.sel].missing), min(discs, 2), int(grid_lines(l) > lo.grid_rows), int(lo.u * 4096))
+		key_add(&k, int(l.view.age), int(l.device), int(inserting(l)), int(l.on_resume), int(len(l.about) > 0 && l.about[l.sel].missing), min(discs, 2), int(grid_lines(l) > lo.grid_rows), int(lo.u * 4096), l.pushed.x, l.pushed.w)
 		if k.h |= 1; k.h != l.view.base_key {
 			base := Canvas{l.view.base, lo.w, lo.h}
 			copy(base.px, l.view.back)

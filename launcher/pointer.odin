@@ -37,12 +37,12 @@ clock :: proc(l: ^State, ms: u64) {
 // second of a double click. The action to apply next (step), and before it what
 // the host must do.
 pointer_down :: proc(l: ^State, x, y, clicks: int, ms: u64) -> (a: Action, cmd: Command) {
-	l.press = {}
+	l.press, l.pushed = {}, {}
 	if l.room.on {
 		buf: [2]Rect
 		for r, i in room_buttons(l, buf[:]) {
 			if rect_has(r, x, y) {
-				l.room.chosen, l.room.key = i, 0
+				l.room.chosen, l.room.key, l.pushed = i, 0, r
 				return .Ok, .None
 			}
 		}
@@ -65,7 +65,7 @@ pointer_down :: proc(l: ^State, x, y, clicks: int, ms: u64) -> (a: Action, cmd: 
 	}
 	r := row_at(l, x, y) if l.screen == .Settings else block_at(l, x, y)
 	if r < 0 {
-		if a = foot_at(l, x, y); a != .None {
+		if a, l.pushed = foot_at(l, x, y); a != .None {
 			return
 		}
 		// The blank disc answers when the finger is lifted, and anywhere
@@ -89,6 +89,9 @@ pointer_down :: proc(l: ^State, x, y, clicks: int, ms: u64) -> (a: Action, cmd: 
 pointer_up :: proc(l: ^State) -> Action {
 	p := l.press
 	l.press = {}
+	if l.pushed != {} {
+		l.pushed, l.room.key = {}, 0
+	}
 	if p.panel {
 		if i := popup_at(l, p.x, p.y); i >= 0 && !p.dragging {
 			l.popup_row = i

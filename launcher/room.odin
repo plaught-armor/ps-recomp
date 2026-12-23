@@ -262,7 +262,7 @@ room_words :: proc(l: ^State, cv: Canvas) {
 	}
 	buf: [2]Rect
 	for b, i in room_buttons(l, buf[:]) {
-		up := paint_button(cv, b, lo.u)
+		up := paint_button(cv, b, lo.u, 4 if b == l.pushed else 0)
 		label := letters_fit(r.buttons[i].label, lo.body, f32(b.w - pt(lo, 20)))
 		paint_text(cv, label, f32(b.x) + (f32(b.w) - letters_width(label, lo.body)) / 2, b.y + b.h / 2 + int(lo.body * 0.36 - up), lo.body, .Title if i == r.chosen else .Text)
 	}

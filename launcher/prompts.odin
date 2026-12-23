@@ -218,15 +218,15 @@ foot_buttons :: proc(l: ^State, dev: Device, buf: []Foot_Button) -> (out: []Foot
 }
 
 // What a press at picture point (x, y) of the foot does, None off its buttons.
-foot_at :: proc(l: ^State, x, y: int) -> Action {
+foot_at :: proc(l: ^State, x, y: int) -> (Action, Rect) {
 	buf: [8]Foot_Button
 	buttons, _ := foot_buttons(l, foot_device(l), buf[:])
 	for b in buttons {
 		if rect_has(b.r, x, y) {
-			return b.hint.action
+			return b.hint.action, b.r
 		}
 	}
-	return .None
+	return .None, {}
 }
 
 draw_foot :: proc(l: ^State, cv: Canvas) {
@@ -240,7 +240,7 @@ draw_foot :: proc(l: ^State, cv: Canvas) {
 		for p in (b.hint.key if dev == .Keyboard else b.hint.pad) {
 			if p != .None {
 				w := prompt_width(p, dev, lo.u, lo.small)
-				draw_prompt(cv, lo, p, dev, x + w / 2, cy, w)
+				draw_prompt(cv, lo, p, dev, x + w / 2, cy, w, b.r == l.pushed)
 				x += w
 			}
 		}
@@ -255,7 +255,7 @@ centred :: proc(cv: Canvas, str: string, cx, cy, size: f32, c: Color, bold := fa
 }
 
 // Draw button p for device dev, its middle at (cx, cy), w wide.
-draw_prompt :: proc(cv: Canvas, lo: Layout, p: Prompt, dev: Device, cx, cy, w: f32) {
+draw_prompt :: proc(cv: Canvas, lo: Layout, p: Prompt, dev: Device, cx, cy, w: f32, pushed := false) {
 	u := lo.u
 	#partial switch p {
 	case .Pad_A, .Pad_B, .Pad_X, .Pad_Y:
@@ -265,10 +265,12 @@ draw_prompt :: proc(cv: Canvas, lo: Layout, p: Prompt, dev: Device, cx, cy, w: f
 		n := int(44 * u) + 1
 		x, y := int(cx - f32(n) / 2 + 0.5), int(cy - f32(n) / 2 + 0.5)
 		t := target_make(n, n)
-		high := 16.8 * LOW_SIN * 15 * u / 24
-		round_draw(&t, {far = 3200, sn = LOW_SIN, cs = LOW_COS, k = 15 * u / 24, mid = {cx - f32(x), cy - f32(y) + high / 2}}, 0, 20, KEY_BLACK)
+		s := 15 * u / 24
+		high: f32 = 16.8 * LOW_SIN * s
+		d: f32 = 7 if pushed else 0
+		round_draw(&t, {far = 3200, sn = LOW_SIN, cs = LOW_COS, k = s, mid = {cx - f32(x), cy - f32(y) + high / 2}}, d, 20, KEY_BLACK)
 		paint_picture(cv, t.px, n, x, y)
-		top := cy - high / 2
+		top := cy - high / 2 + d * LOW_SIN * s
 		if dev == .PlayStation {
 			// Cross south, circle east, square west, triangle north.
 			SHAPES := [4]Face{.Cross, .Circle, .Square, .Triangle}
@@ -280,7 +282,7 @@ draw_prompt :: proc(cv: Canvas, lo: Layout, p: Prompt, dev: Device, cx, cy, w: f
 		centred(cv, LETTERS[k], cx, top, 17 * u, XBOX[k] if dev == .Xbox else .Text)
 	case:
 		h := 28 * u
-		up := paint_button(cv, {int(cx - w / 2 + u), int(cy - h / 2), int(w - 2 * u), int(h)}, u)
+		up := paint_button(cv, {int(cx - w / 2 + u), int(cy - h / 2), int(w - 2 * u), int(h)}, u, 4 if pushed else 0)
 		text := KEY_TEXT[p]
 		if p >= .Pad_L1 {
 			text = SHOULDER_TEXT[dev][int(p) - int(Prompt.Pad_L1)]

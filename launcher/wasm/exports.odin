@@ -417,6 +417,9 @@ pointer :: proc "c" (kind: i32, x, y: f32, clicks: i32, ms: f64) -> i32 {
 			return i32(c)
 		}
 	case 3:
+		if l.pushed != {} {
+			l.pushed, l.room.key = {}, 0
+		}
 		l.press, owed = {}, .None
 	}
 	return do_action(a) if a != .None else 0
