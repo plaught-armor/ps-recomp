@@ -17,8 +17,8 @@
 // executable, on the overlay's function interpreted, and on the same once
 // its learned code was loaded mid-run; an option reaches the port. Then a
 // page load later, from the stored disc, the option and the port's own file
-// are kept. Last, with Skip pressed at once the hooks hold on a run with no
-// converted code at all.
+// are kept, and Forget takes the disc away. A run with no converted code at
+// all is the FLAT build's of the port (docs/testing.md).
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -121,7 +121,8 @@ async function drive(name, b) {
 	const until = async (what, cond) => {
 		for (const end = Date.now() + WAIT; Date.now() < end; await sleep(500)) if (await cond()) return check(true, `${name}: ${what}`);
 		check(false, `${name}: ${what}`);
-		console.log((await log()).split("\n").slice(-25).join("\n"));
+		const lines = (await log()).split("\n");
+		console.log((lines.length > 40 ? [...lines.slice(0, 25), "...", ...lines.slice(-10)] : lines).join("\n"));
 	};
 	const has = (text) => async () => (await log()).includes(text);
 	const start = async () => {
@@ -142,11 +143,14 @@ async function drive(name, b) {
 
 	await b.go();
 	await until("the page is back", () => b.js("return !!document.querySelector('#port-options select')"));
-	await b.js("const s = document.querySelector('#port-options select'); s.value = '2000'; s.dispatchEvent(new Event('change'))");
+	await b.js("for (const [s, v] of [[0, '2000'], [1, '1800']]) { const e = document.querySelectorAll('#port-options select')[s]; e.value = v; e.dispatchEvent(new Event('change')); }");
 	await b.pick(DISC);
 	await start();
 	await until("the option reaches the port", has("webport: run 1, extra 2000"));
-	await until("the executable's hooks run converted code", async () => /Add through converted[^]*Loop through converted[^]*Change through converted/.test(await log()));
+	await until("the executable's hooks run converted code", async () => /Add through converted[^]*Loop through converted/.test(await log()));
+	// Left out of a wasm32 blob, as it switches threads (recomp/r3000
+	// switch.odin): hooked all the same, in the interpreter.
+	await until("the hook on a function that switches threads runs", has("webport: Change through the interpreter"));
 	await until("the overlay's hook runs the interpreter first", has("webport: Twice through the interpreter"));
 	await until("the overlay's hook runs learned code after a mid-run load", has("webport: Twice through converted code"));
 	await until("the port's patch holds", has("webport: the patch holds"));
@@ -155,6 +159,9 @@ async function drive(name, b) {
 	await until("the hooks hold after the load", async () => (await oks()) > n);
 	await clean("no wrong result, converted");
 	await b.shot(join(out, `${name}-converted.png`));
+	// /data is stored by the run's end at the latest.
+	await until("the run ends", () => b.js("const p = document.querySelector('#stored button'); return p && !p.disabled"));
+	await clean("no wrong result to the end");
 	writeFileSync(join(out, `${name}-converted.log`), await log());
 
 	await b.go();
@@ -163,11 +170,9 @@ async function drive(name, b) {
 	await b.js("document.querySelector('#stored button').click()");
 	await until("the port's own file is kept", has("webport: run 2, extra 2000"));
 
-	await b.go();
-	await b.js("return navigator.storage.getDirectory && indexedDB && true");
-	await until("the page is back", () => b.js("return document.querySelectorAll('#stored button').length > 0"));
-	await b.js("[...document.querySelectorAll('#stored button')].find((x) => /remove|delete|forget/i.test(x.textContent)).click()");
-	await until("the disc is removed", () => b.js("return document.getElementById('stored').hidden || document.getElementById('stored').children.length === 0"));
+	await until("the second run ends", () => b.js("return !document.querySelector('#stored button').disabled"));
+	await b.js("[...document.querySelectorAll('#stored button')].find((x) => x.textContent === 'Forget').click()");
+	await until("Forget takes the disc away", () => b.js("return document.getElementById('stored').hidden || document.getElementById('stored').children.length === 0"));
 }
 
 for (const [name, open] of Object.entries({ chromium, webkit })) {

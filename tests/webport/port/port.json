@@ -3,6 +3,7 @@
 	"disc": "the test disc tests/webport/run.mjs makes (TEST-00001)",
 	"about": "A port of a program of our own, for tests/webport.",
 	"options": [
-		{ "key": "add.extra", "label": "What the hook adds", "choices": [["1000", "1000"], ["2000", "2000"]] }
+		{ "key": "add.extra", "label": "What the hook adds", "choices": [["1000", "1000"], ["2000", "2000"]] },
+		{ "key": "end.after", "label": "Stop at frame", "choices": [["1800", "1800"]] }
 	]
 }

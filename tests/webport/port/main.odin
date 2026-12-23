@@ -58,14 +58,18 @@ calls: [Hook]int
 // converted code.
 said: [Hook]int
 extra: u32 = 1000
+// The frame the run ends at, 0 never.
+end: u32
 frames, bad: int
 last: u32
 
 setup :: proc() -> bool {
 	for kv in play.port_settings() {
-		if kv[0] == "add.extra" {
-			v, ok := strconv.parse_uint(kv[1], 10)
-			if ok {extra = u32(v)}
+		v, ok := strconv.parse_uint(kv[1], 10)
+		if !ok {continue}
+		switch kv[0] {
+		case "add.extra": extra = u32(v)
+		case "end.after": end = u32(v)
 		}
 	}
 	// A file of the port's own, kept with the disc's data.
@@ -137,4 +141,5 @@ vblank :: proc() {
 	cpu.sw(STATUS + 64, 1 if bad == 0 else 0)
 	if good && bad == 0 {frames += 1}
 	if n % REPORT == 0 && bad == 0 {fmt.eprintln("webport: ok", frames)}
+	if end != 0 && n >= end {os.exit(0)}
 }
