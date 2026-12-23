@@ -126,6 +126,8 @@ class Launcher {
 		this.keys = games.map((g) => g.key);
 		if (at >= 0) this.m.choose(at, 0);
 		else if (last && !first) this.m.choose(games.length, 0);
+		// Another game chosen takes the module's panel down; the page's is still up.
+		if (this.sheet) this.panel(this.sheet, this.over);
 	}
 
 	async japanese() {

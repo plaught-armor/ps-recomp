@@ -211,6 +211,22 @@ for (const size of Object.keys(SIZES)) {
 	await same(page, size, "refused");
 	await page.keyboard.press("Escape");
 
+	// A message that comes as the page goes back to its library stays there
+	// when the library has been read again.
+	await page.evaluate(() => {
+		window.net = window.fetch;
+		window.fetch = (u, ...a) => String(u?.url ?? u).includes("free/Windward") ? Promise.reject(new TypeError("no network")) : window.net(u, ...a);
+	});
+	await tap(page, "Windward Light, PS1");
+	await tap(page, "Play");
+	await shows(page, "The game was not fetched");
+	await page.waitForTimeout(1500);
+	check(await shows(page, "The game was not fetched", 100), `${size}: what went wrong stays on the screen`, await words(page));
+	await page.evaluate(() => {
+		window.fetch = window.net;
+	});
+	await tap(page, "OK");
+
 	// The tab key alone: a ring on the picture, and Enter.
 	if (!touch) {
 		for (let i = 0; i < 12 && await page.evaluate(() => document.activeElement.textContent) !== "Saves"; i++) await page.keyboard.press("Tab");
