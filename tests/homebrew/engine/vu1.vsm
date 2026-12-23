@@ -1,0 +1,223 @@
+; VU1 programs: transform, light, fog and clip triangle strips, and spread
+; point particles into sprites, sent to the GS by XGKICK (PATH1).
+;
+; Memory, in quadwords. 0-31 is set per object by the EE:
+;   0-3   position to clip space, whose x and y reach w at the GS guard band
+;   4-6   the three lights' directions, one row an axis (object space, / 127)
+;   7-9   the lights' colours, 0..255     10    ambient colour, w the alpha
+;   11    {x, y, z scale, -fog per w}     12    {x, y, z offset, fog at w = 0}
+;   13    0 for a drawn vertex            14    2048 in w for an undrawn one
+;   15    {255, 2048, 0, 0}               16    the GIFtag, NLOOP 0
+;   17    texture {s, t offset, scale}     18    particle half size {x, y} at w = 1
+; 32-1023 is two buffers (BASE 32, OFFSET 496). Each holds the batch as the
+; EE unpacks it, {count}, then 3 quadwords a vertex, and after it the packet
+; made of it. While one is drawn from, the next is filled.
+;
+; F and the "do not draw" bit share a word of XYZF2 (F at bit 4, ADC at bit
+; 15), so an undrawn vertex is one whose fog has 2048 added before FTOI4.
+
+		.vu
+		.align 4
+		.global	vu1_start
+		.global	vu1_end
+vu1_start:
+; MSCAL 0, 2 and 4 come here
+	NOP	B prelit
+	NOP	NOP
+	NOP	B lit
+	NOP	NOP
+	NOP	B points
+	NOP	NOP
+
+; ---------------------------------------------------------------- VI05 = the packet, constants loaded
+setup:
+	NOP	LQ VF01, 0(VI00)
+	NOP	LQ VF02, 1(VI00)
+	NOP	LQ VF03, 2(VI00)
+	NOP	LQ VF04, 3(VI00)
+	NOP	LQ VF19, 11(VI00)
+	NOP	LQ VF20, 12(VI00)
+	NOP	LQ VF21, 15(VI00)
+	NOP	LQ VF22, 17(VI00)
+	NOP	LQ VF23, 16(VI00)
+	NOP	XTOP VI02
+	NOP	ILW.x VI03, 0(VI02)
+	NOP	IADDIU VI04, VI02, 1
+	NOP	IADDIU VI06, VI00, 0x7fff
+	NOP	IADDIU VI06, VI06, 1
+	NOP	IADD VI05, VI03, VI03
+	NOP	IADD VI05, VI05, VI03
+	NOP	JR VI15
+	NOP	IADD VI05, VI05, VI04
+
+; ---------------------------------------------------------------- vertex colours
+prelit:
+	NOP	BAL VI15, setup
+	NOP	NOP
+	NOP	SQ VF23, 0(VI05)
+	NOP	IOR VI06, VI06, VI03
+	NOP	ISW.x VI06, 0(VI05)
+	NOP	IADDIU VI07, VI05, 1
+prelit_loop:
+	NOP	LQ VF11, 0(VI04)
+	NOP	LQ.xy VF13, 2(VI04)
+	NOP	LQ VF12, 1(VI04)
+	NOP	NOP
+	MULAx ACC, VF01, VF11x	NOP
+	MADDAy ACC, VF02, VF11y	NOP
+	MADDAz ACC, VF03, VF11z	NOP
+	MADDw VF14, VF04, VF00w	NOP
+	ITOF12.xy VF13, VF13	NOP
+	ADDw.z VF13, VF00, VF00w	NOP
+	NOP	IADDIU VI04, VI04, 3
+	CLIPw.xyz VF14xyz, VF14w	DIV Q, VF00w, VF14w
+	MULAw.xy ACC, VF22, VF00w	NOP
+	MADDz.xy VF13, VF13, VF22z	IADDI VI03, VI03, -1
+	MULAw ACC, VF20, VF00w	SQ VF12, 1(VI07)
+	MADDw.w VF15, VF19, VF14w	NOP
+	NOP	WAITQ
+	MULq.xyz VF14, VF14, Q	FCAND VI01, 0x3ffff
+	MULq.xyz VF13, VF13, Q	NOP
+	MAXx.w VF15, VF15, VF00x	LQ.w VF16, 13(VI01)
+	NOP	NOP
+	MADD.xyz VF15, VF14, VF19	SQ VF13, 0(VI07)
+	MINIx.w VF15, VF15, VF21x	NOP
+	MAX.w VF16, VF16, VF11	NOP
+	NOP	NOP
+	NOP	NOP
+	ADD.w VF15, VF15, VF16	NOP
+	FTOI4 VF15, VF15	IADDIU VI07, VI07, 3
+	NOP	IBNE VI03, VI00, prelit_loop
+	NOP	SQ VF15, -1(VI07)
+	NOP	XGKICK VI05
+	NOP[E]	NOP
+	NOP	NOP
+
+; ---------------------------------------------------------------- three lights and ambient
+lit:
+	NOP	BAL VI15, setup
+	NOP	NOP
+	NOP	LQ VF05, 4(VI00)
+	NOP	LQ VF06, 5(VI00)
+	NOP	LQ VF07, 6(VI00)
+	NOP	LQ VF08, 7(VI00)
+	NOP	LQ VF09, 8(VI00)
+	NOP	LQ VF10, 9(VI00)
+	NOP	LQ VF18, 10(VI00)
+	NOP	SQ VF23, 0(VI05)
+	NOP	IOR VI06, VI06, VI03
+	NOP	ISW.x VI06, 0(VI05)
+	NOP	IADDIU VI07, VI05, 1
+lit_loop:
+	NOP	LQ VF11, 0(VI04)
+	NOP	LQ VF12, 1(VI04)
+	NOP	LQ.xy VF13, 2(VI04)
+	NOP	NOP
+	MULAx ACC, VF01, VF11x	NOP
+	MADDAy ACC, VF02, VF11y	NOP
+	MADDAz ACC, VF03, VF11z	NOP
+	MADDw VF14, VF04, VF00w	NOP
+	ITOF0.xyz VF12, VF12	NOP
+	ITOF12.xy VF13, VF13	NOP
+	ADDw.z VF13, VF00, VF00w	IADDIU VI04, VI04, 3
+	CLIPw.xyz VF14xyz, VF14w	DIV Q, VF00w, VF14w
+	MULAx.xyz ACC, VF05, VF12x	IADDI VI03, VI03, -1
+	MADDAy.xyz ACC, VF06, VF12y	NOP
+	MADDz.xyz VF12, VF07, VF12z	NOP
+	MULAw.xy ACC, VF22, VF00w	NOP
+	MADDz.xy VF13, VF13, VF22z	NOP
+	MULAw ACC, VF20, VF00w	FCAND VI01, 0x3ffff
+	MADDw.w VF15, VF19, VF14w	NOP
+	MAXx.xyz VF12, VF12, VF00x	WAITQ
+	MULq.xyz VF14, VF14, Q	LQ.w VF16, 13(VI01)
+	MULq.xyz VF13, VF13, Q	NOP
+	MAXx.w VF15, VF15, VF00x	NOP
+	NOP	NOP
+	MADD.xyz VF15, VF14, VF19	NOP
+	MULAx ACC, VF08, VF12x	SQ VF13, 0(VI07)
+	MADDAy ACC, VF09, VF12y	NOP
+	MADDAz ACC, VF10, VF12z	NOP
+	MADDw VF12, VF18, VF00w	NOP
+	MINIx.w VF15, VF15, VF21x	NOP
+	MAX.w VF16, VF16, VF11	NOP
+	NOP	NOP
+	MINIx VF12, VF12, VF21x	NOP
+	ADD.w VF15, VF15, VF16	NOP
+	NOP	NOP
+	NOP	NOP
+	FTOI0 VF12, VF12	NOP
+	FTOI4 VF15, VF15	IADDIU VI07, VI07, 3
+	NOP	NOP
+	NOP	NOP
+	NOP	SQ VF12, -2(VI07)
+	NOP	IBNE VI03, VI00, lit_loop
+	NOP	SQ VF15, -1(VI07)
+	NOP	XGKICK VI05
+	NOP[E]	NOP
+	NOP	NOP
+
+; ---------------------------------------------------------------- particles
+; {x, y, z, size}, {colour}, {s0, t0, s1, t1}, two vertices of a sprite each
+points:
+	NOP	BAL VI15, setup
+	NOP	NOP
+	NOP	LQ VF24, 18(VI00)
+	NOP	SQ VF23, 0(VI05)
+	NOP	IADD VI08, VI03, VI03
+	NOP	IOR VI06, VI06, VI08
+	NOP	ISW.x VI06, 0(VI05)
+	NOP	IADDIU VI07, VI05, 1
+points_loop:
+	NOP	LQ VF11, 0(VI04)
+	NOP	LQ VF13, 2(VI04)
+	NOP	LQ VF12, 1(VI04)
+	NOP	NOP
+	MULAx ACC, VF01, VF11x	NOP
+	MADDAy ACC, VF02, VF11y	NOP
+	MADDAz ACC, VF03, VF11z	NOP
+	MADDw VF14, VF04, VF00w	NOP
+	ITOF12 VF13, VF13	NOP
+	NOP	IADDIU VI04, VI04, 3
+	NOP	SQ VF12, 1(VI07)
+	CLIPw.xyz VF14xyz, VF14w	DIV Q, VF00w, VF14w
+	MULw.xy VF25, VF24, VF11w	SQ VF12, 4(VI07)
+	ADDw.z VF26, VF00, VF00w	MR32.xyz VF28, VF13
+	ADDw.z VF27, VF00, VF00w	MOVE.xy VF26, VF13
+	NOP	NOP
+	MULAw ACC, VF20, VF00w	FCAND VI01, 0x3f
+	MADDw.w VF15, VF19, VF14w	WAITQ
+	MULq.xyz VF14, VF14, Q	LQ.w VF16, 13(VI01)
+	MULq.xy VF25, VF25, Q	NOP
+	NOP	MR32.xy VF27, VF28
+	MAXx.w VF15, VF15, VF00x	NOP
+	MADD.xyz VF15, VF14, VF19	NOP
+	NOP	NOP
+	NOP	NOP
+	MINIx.w VF15, VF15, VF21x	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	ADD.w VF15, VF15, VF16	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	SUB.xy VF29, VF15, VF25	MOVE.zw VF29, VF15
+	ADD.xy VF30, VF15, VF25	MOVE.zw VF30, VF15
+	NOP	NOP
+	NOP	NOP
+	FTOI4 VF29, VF29	SQ VF26, 0(VI07)
+	FTOI4 VF30, VF30	ISUBIU VI03, VI03, 1
+	NOP	IADDIU VI07, VI07, 6
+	NOP	NOP
+	NOP	SQ VF29, -4(VI07)
+	NOP	NOP
+	NOP	SQ VF27, -3(VI07)
+	NOP	IBNE VI03, VI00, points_loop
+	NOP	SQ VF30, -1(VI07)
+	NOP	XGKICK VI05
+	NOP[E]	NOP
+	NOP	NOP
+
+		.align 4
+vu1_end:
+		.end

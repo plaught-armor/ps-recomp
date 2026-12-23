@@ -460,7 +460,9 @@ jump_unknown :: proc(func, pc: u32) {
 		call(pc)
 		return
 	}
-	if has_func(pc) {
+	// A host call too: an IOP import stub is known by its address, its words
+	// a bare `jr $ra`, and a learned function may end in a `j` to one.
+	if has_func(pc) || host_call(pc, false) {
 		when FALLBACK_COUNT {fallback_jump[{func, pc, .Call}] += 1}
 		call(pc)
 		return
