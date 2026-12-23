@@ -214,18 +214,19 @@ const CASES = {
 			if (rnd() < 0.5) upload([a + 1]);
 		}
 	},
-	// More than one submission holds, and states replaced while in use.
+	// More than one submission holds (its arena is 4M words), with states
+	// and a CLUT sent once and drawn with in each, or replaced while in use.
 	full() {
-		const vs = [];
-		for (let i = 0; i < 36000; i++) {
-			const x = int(0, 500), y = int(0, 300), z = int(0, 1 << 24);
-			vs.push(vert(x, y, z, colour()), vert(x + int(1, 9), y, z, colour()), vert(x, y + int(1, 9), z + 5000, colour()));
+		const tex = { flags: F.TME | F.FST | F.FLAT | F.COLCLAMP | F.ABE, tpsm: 0x13, tbw: 2, tw: 128, th: 128, self: 0, blend: [0, 1, 2, 1] };
+		state(1, tex);
+		state(2, { flags: F.IIP | F.COLCLAMP | Z, zpsm: 0x31 });
+		for (let k = 0; k < 140; k++) {
+			upload(Array.from({ length: 254 }, (_, i) => (8000 + k * 131 + i) & 16383));
+			state(0, { flags: F.IIP | F.COLCLAMP | (k & 1 ? F.ABE : 0) });
+			const x = int(0, 200), y = int(0, 100);
+			draw(6, 1, [vert(x, y, 0, colour(), { u: 0, v: 0 }), vert(x + 30, y + 20, 0, colour(), { u: 60, v: 40 })]);
+			for (const st of [0, 2]) draw(3, st, [vert(x, y, int(0, 1 << 24), colour()), vert(x + 50, y + 9, int(0, 1 << 24), colour()), vert(x + 9, y + 40, int(0, 1 << 24), colour())]);
 		}
-		for (let k = 0; k < 12; k++) {
-			state(0, { flags: F.IIP | F.COLCLAMP | Z | (k & 1 ? F.ABE : 0), zpsm: 0x31 });
-			draw(3, 0, vs.slice((k * vs.length) / 12, ((k + 1) * vs.length) / 12));
-		}
-		for (let k = 0; k < 3; k++) draw(3, 0, vs);
 	},
 	// No width: every page column is one page.
 	narrow() {
