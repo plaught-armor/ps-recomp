@@ -188,10 +188,15 @@ card_event :: proc(spec: u32) {
 	deliver_event(EV_SWCARD, spec)
 }
 
+// The port the last low-level call named, for B(58h) _card_chan.
+@(private)
+last_card_port: u32
+
 // Port byte from _card_info/_card_load/_card_read/_card_write: 0x00 slot 1,
 // 0x10 slot 2.
 @(private)
 card_port :: proc(port: u32) -> (img: ^Card_Image, ok: bool) {
+	last_card_port = port
 	slot := int(port >> 4) & 0xf
 	if slot >= CARD_SLOTS {
 		return nil, false
@@ -574,4 +579,54 @@ card_nextfile :: proc(dst: u32, first: bool, pattern: string = "") -> u32 {
 card_erase :: proc(path: string) -> u32 {
 	slot, name, ok := card_filename(path)
 	return ok && delete_file(&card.images[slot], name) ? 1 : 0
+}
+
+// B(41h) format("bu00:"): 1 on success.
+card_format_device :: proc(path: string) -> u32 {
+	slot, _, ok := card_filename(path)
+	if !ok {return 0}
+	img := &card.images[slot]
+	card_format(img)
+	done := card_save(img)
+	card_event(done ? EV_SPEC_IOE : EV_SPEC_TIMEOUT)
+	return done ? 1 : 0
+}
+
+// B(44h) rename(from, to): 1 on success; both on one card, and the new name
+// not taken.
+card_rename :: proc(from, to: string) -> u32 {
+	slot, old, ok := card_filename(from)
+	slot2, name, ok2 := card_filename(to)
+	if !ok || !ok2 || slot != slot2 || len(name) == 0 || len(name) > 20 {return 0}
+	img := &card.images[slot]
+	first := find_file(img, old)
+	if first < 0 || find_file(img, name) >= 0 {return 0}
+	f := frame_ptr(img, first)
+	for &c in f[0x0a:][:21] {c = 0}
+	copy(f[0x0a:], name)
+	frame_checksum(f)
+	return card_save(img) ? 1 : 0
+}
+
+// B(46h) undelete(name): an erased file's directory frames say what they
+// were, so they are put back when none has been taken since.
+card_undelete :: proc(path: string) -> u32 {
+	slot, name, ok := card_filename(path)
+	if !ok {return 0}
+	img := &card.images[slot]
+	if find_file(img, name) >= 0 {return 0}
+	for first in 1 ..< CARD_BLOCKS {
+		if dir_state(img, first) != DIR_FREE | DIR_FIRST & 0x0f || dir_name(img, first) != name {continue}
+		blocks, n := file_chain(img, first)
+		whole := true
+		for b in blocks[:n] {whole &&= dir_state(img, b) & 0xf0 == DIR_FREE && dir_state(img, b) & 0x0f != 0}
+		if !whole {continue}
+		for b in blocks[:n] {
+			f := frame_ptr(img, b)
+			put_u32(f, 0, get_u32(f, 0) & 0x0f | DIR_FIRST & 0xf0)
+			frame_checksum(f)
+		}
+		return card_save(img) ? 1 : 0
+	}
+	return 0
 }

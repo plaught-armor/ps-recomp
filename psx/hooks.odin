@@ -2,6 +2,8 @@
 // variables; this sets them all before anything runs.
 package psx
 
+import "core:fmt"
+
 import "ps:core"
 import "ps:core/disc"
 import bios "bios"
@@ -48,6 +50,22 @@ hooks_init :: proc "contextless" () {
 	bios.disc_file = proc(path: string, allocator := context.allocator) -> ([]u8, bool) {
 		return disc.read_file(spu.disc_image(), path, allocator)
 	}
+	bios.disc_find = proc(path: string) -> (lba, size: u32, ok: bool) {
+		e := disc.find(spu.disc_image(), path, context.temp_allocator) or_return
+		return e.lba, e.size, !e.dir
+	}
+	bios.disc_read = proc(lba: u32, buf: []u8) -> bool {return disc.read(spu.disc_image(), lba, buf)}
+	bios.disc_list = proc(path: string) -> []bios.Disc_Entry {
+		entries, ok := disc.list(spu.disc_image(), path, context.temp_allocator)
+		out := make([dynamic]bios.Disc_Entry, context.temp_allocator)
+		if ok {
+			for e in entries {
+				if !e.dir {append(&out, bios.Disc_Entry{fmt.tprintf("%s;1", e.name), e.lba, e.size})}
+			}
+		}
+		return out[:]
+	}
+	cpu.irq_line = proc() -> bool {return io.irq_regs.stat & io.irq_regs.mask != 0}
 	io.event_handlers = event_handler_table
 	io.dma_channels = dma_channel_table
 	spu.platform_audio = host.platform_audio

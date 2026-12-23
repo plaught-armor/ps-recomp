@@ -19,6 +19,9 @@ SCRATCH_SIZE :: 1024
 SCRATCH_MASK :: 0x7ffffc00
 
 ram: [RAM_SIZE]u8
+// What of the BIOS ROM the host-side kernel stands for (bios rom_init); nil
+// where there is none: the ROM reads 0.
+rom: []u8
 scratch: [SCRATCH_SIZE]u8
 
 // RAM pages, the unit a frozen-time pass saves RAM in (checkpoint.odin).
@@ -123,9 +126,11 @@ load_exe :: proc(data: []u8) -> (pc, gp, sp: u32, ok: bool) {
 	text := hdr(data, 0x18)
 	size := hdr(data, 0x1c)
 	sp = hdr(data, 0x30)
-	if int(size) + 0x800 > len(data) {
-		return
-	}
+	if sp != 0 {sp += hdr(data, 0x34)}
+	// The BIOS reads what the file has and checks no size: a last sector cut
+	// short is common.
+	text &= RAM_SIZE - 1
+	size = min(size, u32(len(data) - 0x800), RAM_SIZE - text)
 	copy(mem_slice(text, size), data[0x800:][:size])
 	ok = true
 	return
@@ -335,7 +340,10 @@ load_slow :: proc(a: u32, size: u32, k: u64 = 0) -> u32 {
 	case p >= 0x1f801000 && p < 0x1f803000:
 		return io_read(p, size)
 	case p >= 0x1fc00000 && p < 0x1fc80000:
-		return 0
+		if rom == nil {return 0}
+		o := p - 0x1fc00000
+		if o & 3 + size > 4 {return 0}
+		return u32((^u32le)(&rom[o &~ 3])^) >> (8 * (o & 3))
 	case p - MOD_BASE < u32(len(mod_ram)):
 		o := p - MOD_BASE
 		if o > u32(len(mod_ram)) - size {
