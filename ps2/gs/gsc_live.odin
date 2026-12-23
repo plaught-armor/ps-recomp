@@ -31,10 +31,10 @@ CHUNK :: 1 << 15
 // changed, when it cannot. sure: skip the check. path: where what the
 // device's driver compiled is kept, with the check's result, "" nowhere.
 // bands: the workers the software GS starts with if the device is lost.
-gsc_start :: proc(sure, exact: bool, path: string, bands: int) -> bool {
+gsc_start :: proc(sure: bool, path: string, bands: int) -> bool {
 	context.allocator = runtime.heap_allocator()
 	t := time.tick_now()
-	g := gsc_open({fast = !exact, cache = path, sure = sure})
+	g := gsc_open({cache = path, sure = sure})
 	if g == nil {return false}
 	live = g
 	if core.env("GST") != "0" {gst_start()} // before gss_go: a snapshot's save joins it first
@@ -53,7 +53,7 @@ gsc_start :: proc(sure, exact: bool, path: string, bands: int) -> bool {
 		clear(&gss.out)
 	}
 	gss_go()
-	fmt.eprintfln("gs: drawing in compute shaders%s, ready in %.0f ms", exact ? ", exact" : "", time.duration_milliseconds(time.tick_since(t)))
+	fmt.eprintfln("gs: drawing in compute shaders, ready in %.0f ms", time.duration_milliseconds(time.tick_since(t)))
 	return true
 }
 
@@ -214,9 +214,6 @@ gsc_check :: proc(g: ^Gsc) -> bool {
 		fmt.eprintln("gsc: the check's own scenes are wrong")
 		return false
 	}
-	fast := g.fast
-	g.fast = false
-	defer g.fast = fast
 	all := [16]u32{0 ..< 16 = max(u32)}
 	for own in ([2]int{0, 6}) {
 		gsc_own(own)

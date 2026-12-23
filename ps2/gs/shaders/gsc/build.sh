@@ -8,4 +8,4 @@
 set -e
 cd "$(dirname "$0")"
 cargo run --release --locked -q -- ../../../../web . ../../gsc_fields.odin
-for f in draw mem probe; do spirv-val --target-env vulkan1.1 $f.spv; done
+for f in raster8 raster16 one setup mem probe; do spirv-val --target-env vulkan1.1 $f.spv; done

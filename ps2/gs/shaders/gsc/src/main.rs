@@ -18,7 +18,8 @@ use std::fmt::Write;
 use std::fs;
 
 const MARKS: [u32; 5] = [0xe5c0_a001, 0xe5c0_b003, 0xe5c0_d007, 0xe5c0_c00b, 0xe5c0_f00d];
-const FLAGS: [&str; 8] = ["SOFT", "BIGTRI", "HAS_TRI", "SNAP", "NEEDF", "NEEDZ", "GENERIC", "ORDERED"];
+// WIDE says which module a batch's pipeline is made from: no shader asks.
+const FLAGS: [&str; 9] = ["SOFT", "BIGTRI", "HAS_TRI", "SNAP", "NEEDF", "NEEDZ", "GENERIC", "ORDERED", "WIDE"];
 
 struct Field {
 	name: String,
@@ -125,7 +126,63 @@ fn compile(name: &str, src: &str, zero: bool) -> Vec<u32> {
 		},
 		..Default::default()
 	};
-	spv::write_vec(&module, &info, &options, None).unwrap_or_else(|e| panic!("{name}: {e}"))
+	layouts(&spv::write_vec(&module, &info, &options, None).unwrap_or_else(|e| panic!("{name}: {e}")))
+}
+
+// naga gives every array and struct a buffer's layout, which is only valid
+// on a type that is in a buffer (VUID-StandaloneSpirv-None-10684); drivers
+// that check refuse the module. Drops it from the others.
+fn layouts(words: &[u32]) -> Vec<u32> {
+	const TYPE_ARRAY: u32 = 28;
+	const TYPE_RUNTIME_ARRAY: u32 = 29;
+	const TYPE_STRUCT: u32 = 30;
+	const TYPE_POINTER: u32 = 32;
+	const DECORATE: u32 = 71;
+	const MEMBER_DECORATE: u32 = 72;
+	const LAYOUT: [u32; 4] = [4, 5, 6, 7]; // RowMajor, ColMajor, ArrayStride, MatrixStride
+	const OFFSET: u32 = 35;
+	const BUFFERS: [u32; 2] = [2, 12]; // Uniform, StorageBuffer
+	let mut ops = Vec::new();
+	let mut at = 5;
+	while at < words.len() {
+		let n = (words[at] >> 16) as usize;
+		ops.push(&words[at..at + n]);
+		at += n;
+	}
+	let mut parts = std::collections::HashMap::new();
+	let (mut inside, mut outside) = (Vec::new(), Vec::new());
+	for op in &ops {
+		match op[0] & 0xffff {
+			TYPE_ARRAY | TYPE_RUNTIME_ARRAY => drop(parts.insert(op[1], &op[2..3])),
+			TYPE_STRUCT => drop(parts.insert(op[1], &op[2..])),
+			TYPE_POINTER if BUFFERS.contains(&op[2]) => inside.push(op[3]),
+			TYPE_POINTER => outside.push(op[3]),
+			_ => {}
+		}
+	}
+	let reach = |mut todo: Vec<u32>| {
+		let mut seen = std::collections::HashSet::new();
+		while let Some(t) = todo.pop() {
+			if parts.contains_key(&t) && seen.insert(t) {
+				todo.extend_from_slice(parts[&t]);
+			}
+		}
+		seen
+	};
+	let (inside, outside) = (reach(inside), reach(outside));
+	assert!(inside.is_disjoint(&outside), "a type both in a buffer and out of one");
+	let mut out = words[..5].to_vec();
+	for op in ops {
+		let layout = match op[0] & 0xffff {
+			DECORATE => LAYOUT.contains(&op[2]),
+			MEMBER_DECORATE => LAYOUT.contains(&op[3]) || op[3] == OFFSET,
+			_ => false,
+		};
+		if !layout || inside.contains(&op[1]) {
+			out.extend_from_slice(op);
+		}
+	}
+	out
 }
 
 // MARKS' constants made specialization constants.
@@ -193,10 +250,17 @@ fn main() {
 		let b: Vec<u8> = w.iter().flat_map(|w| w.to_le_bytes()).collect();
 		fs::write(format!("{out}/{n}.spv"), b).unwrap();
 	};
-	let draw = format!("{}{core}{}{}{}{}", prelude(&fields), wgsl("pixel"), wgsl("raster"), wgsl("serial"), wgsl("ordered"));
-	save("draw", specialize(&compile("draw", &draw, false)));
+	// A workgroup's size cannot be a specialization constant in naga's WGSL,
+	// so there is a module a tile size, as gs-gpu.js picks them.
+	let base = |one: bool| format!("const ONE = {one};\n{}{core}{}", prelude(&fields), wgsl("pixel"));
+	for (name, wide) in [("raster8", 8), ("raster16", 16)] {
+		let src = format!("const TW = {wide}u;\nconst TH = 8u;\nconst QUADS = true;\nconst LATE = true;\nconst PART = 0u;\n{}{}", base(false), wgsl("raster"));
+		save(name, specialize(&compile(name, &src, false)));
+	}
+	save("one", specialize(&compile("one", &format!("{}{}{}", base(true), wgsl("serial"), wgsl("ordered")), false)));
 	let hard = "fn SOFT() -> bool {return false;}\n";
 	save("mem", compile("mem", &format!("{hard}{core}{}", wgsl("mem")), true));
+	save("setup", compile("setup", &format!("{hard}{core}{}", wgsl("setup")), true));
 	save("probe", compile("probe", &format!("{hard}{core}{}", wgsl("probe")), true));
 	fs::write(table, odin(&fields)).unwrap();
 }

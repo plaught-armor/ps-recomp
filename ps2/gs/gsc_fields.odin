@@ -88,4 +88,5 @@ Gsc_Flag :: enum u32 {
 	NEEDZ,
 	GENERIC,
 	ORDERED,
+	WIDE,
 }

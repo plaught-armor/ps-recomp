@@ -211,8 +211,7 @@ platform_init :: proc(title: cstring) -> bool {
 	// Vulkan GS can use, the software GS too.
 	hw = gs.HW && core.env("SW") != "1"
 	// GSGPU=1: the GS in compute shaders, on any Vulkan 1.1 device, at the
-	// native resolution (gs/gsc.odin); exact the same, slower where a game
-	// samples what it is drawing over; auto, Android's default, only on a
+	// native resolution (gs/gsc.odin); auto, Android's default, only on a
 	// device that passes its check. Not with the texture hooks, which want
 	// the GS here to draw.
 	streams := false
@@ -220,12 +219,12 @@ platform_init :: proc(title: cstring) -> bool {
 		gpu := core.env("GSGPU")
 		ANDROID :: ODIN_PLATFORM_SUBTARGET == .Android
 		if gpu == "" && ANDROID {gpu = "auto"}
-		if hw && (gpu == "1" || gpu == "exact" || gpu == "auto") && core.env("TEXTURE_DUMP") == "" && core.env("TEXTURE_PACK") == "" {
+		if hw && (gpu == "1" || gpu == "auto") && core.env("TEXTURE_DUMP") == "" && core.env("TEXTURE_PACK") == "" {
 			path: string
 			if data, ok := core.data_dir(context.temp_allocator); ok {path, _ = filepath.join({data, "gsc-cache"}, context.allocator)}
 			n := strconv.parse_int(core.env("BANDS")) or_else 1
 			when ANDROID {if core.env("BANDS") == "" {n = core.android_band_workers()}}
-			streams = gs.gsc_start(gpu != "auto", gpu == "exact", path, n)
+			streams = gs.gsc_start(gpu != "auto", path, n)
 			hw = !streams
 			if !streams {fmt.eprintln("ps2: this device cannot draw the GS in compute shaders")}
 		}

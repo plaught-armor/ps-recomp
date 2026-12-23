@@ -7,7 +7,6 @@
 //
 //     --specialize sync|off|async   how pipelines are picked (sync)
 //     --soft     the integer f32 arithmetic
-//     --fast     the mode that is not exact: counts words, fails nothing
 //     --whole    the pictures' submissions as the game's: no wait at each
 //     --check <file>  the check a game's device must pass first, its result
 //                and the driver's pipelines kept in the file
@@ -60,7 +59,6 @@ main :: proc() {
 		a := os.args[i]
 		switch a {
 		case "--soft": opts.soft = true
-		case "--fast": opts.fast = true
 		case "--cpu": time_only = true
 		case "--check":
 			i += 1
@@ -153,7 +151,7 @@ main :: proc() {
 				bad += 1
 			}
 		}
-		good := !g.lost && (opts.fast || (bad == 0 && bad_pics == 0 && (whole || pics == npics)))
+		good := !g.lost && bad == 0 && bad_pics == 0 && (whole || pics == npics)
 		failed += int(!good)
 		fmt.printf("%s: %s", name, good ? "right" : "WRONG")
 		if bad != 0 {fmt.printf(", %d words, the first %x (is %08x, not %08x)", bad, first, shadow[first], vram1[first])}

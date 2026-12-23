@@ -152,7 +152,7 @@ PERF_CHOICE := Setting_Choice{.Perf, "Phone speed", {"", "hints,cores,rate,spin"
 
 // Android's PS2 renderer: the compute GS where the phone draws right with it.
 @(private = "file", rodata)
-GSGPU_CHOICE := Setting_Choice{.Gsgpu, "PS2 graphics chip", {"", "1", "exact", "0"}, {"default (if it draws right)", "on", "on, exact", "off"}}
+GSGPU_CHOICE := Setting_Choice{.Gsgpu, "PS2 graphics chip", {"", "1", "0"}, {"default (if it draws right)", "on", "off"}}
 
 @(private = "file")
 global_choices: [len(GLOBAL_CHOICES) + 2]Setting_Choice

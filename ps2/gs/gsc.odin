@@ -6,11 +6,13 @@
 // - Primitives gather in a batch, across state changes, while none reads or
 //   writes a word another of the batch writes other than at its own pixel
 //   (fits, word_fits). A batch is one dispatch.
-// - The CPU bins a batch to 16x16 tiles, each a workgroup that loads its
+// - The CPU bins a batch to 8x8 tiles, each a workgroup that loads its
 //   pixels, runs its primitives in order and stores the pixels once.
+// - Of a triangle the CPU looks at its box and tiles alone; its edges, area
+//   and depth are made on the GPU ahead of the frame.
 // - Uploads that miss the open batch's pages run ahead of it.
-// - What samples its own writes goes to one of three slower ways
-//   (feedback, flush_serial).
+// - What samples or overlaps its own words is cut into steps of pixels that
+//   do not wait for each other (feedback, ordered).
 //
 // This file is the CPU's half and knows no graphics API: it fills an arena
 // of u32 words, a list of uniforms and a list of commands, and hands them
@@ -26,7 +28,7 @@ GSC_ARENA :: 1 << 21 // words: a submission's records, at most
 SLACK :: 1 << 17 + 2 * ORDER_PIXELS // room a primitive and a flush can take
 @(private = "file")
 ORDER_PIXELS :: 1 << 17 // pixels `ordered` schedules at once, two words each
-GSC_UNIFORMS :: 4096 // dispatches a submission, at most
+GSC_UNIFORMS :: 4096 // dispatches a submission, at most, but its triangles' setup
 GSC_UNIFORM_WORDS :: 64 // 256 bytes, the most a device may align them to
 GSC_PICS :: 4 // pictures kept, each DISP_W x DISP_H words
 @(private = "file")
@@ -35,8 +37,6 @@ TARGETS :: 8
 SERIAL_PIXELS :: 1 << 14 // a serial dispatch draws at most, so none runs long
 @(private = "file")
 WORD_PIXELS :: 4096 // the largest sprite whose texels are followed one by one
-@(private = "file")
-FAST_PIXELS :: 2048
 @(private = "file")
 Z_NONE :: 4
 
@@ -50,7 +50,33 @@ P_FLAT :: 4
 @(private = "file")
 P_Z0 :: 8
 @(private = "file")
-TRI_WORDS :: 40
+P_LATE :: 16
+@(private = "file")
+P_COVER :: 32
+@(private = "file")
+P_ZEXACT :: 64
+// What a triangle's setup needs of its state, beside them.
+@(private = "file")
+P_SWAP :: 128
+@(private = "file")
+P_USESZ :: 256
+@(private = "file")
+P_GOURAUD :: 512
+@(private = "file")
+P_ST :: 1024
+@(private = "file")
+P_UV :: 2048
+@(private = "file")
+P_FOG :: 4096
+// Triangles are numbered from TRI_BASE, the place / 4 a record of the arena
+// never has. The CPU writes a triangle's head: flags, state, box, CLUT and
+// where its vertices are; gs-gpu-setup.wgsl makes the rest, TRI_WORDS.
+@(private = "file")
+TRI_BASE :: 1 << 19
+#assert(GSC_ARENA / 4 <= TRI_BASE)
+GSC_TRIS :: 1 << 16 // a submission
+GSC_HEAD_WORDS :: 8
+TRI_WORDS :: 48
 @(private = "file")
 SPRITE_WORDS :: 20
 @(private = "file")
@@ -114,6 +140,8 @@ State :: struct {
 	a, b:    u32,
 	uses_z, z_write, odd, tme, need_f, fine, indexed, fst: bool,
 	fchan, zchan, tchan: u8,
+	how:     u32, // P_LATE and P_COVER
+	setup:   u32, // the flags of a triangle
 	fbytes:  u8, // of a pixel's word, those a frame write changes
 	levels:  u32,
 	set:     ^Tex_Set, // nil until asked for
@@ -191,10 +219,12 @@ Gsc :: struct {
 	epoch:       u32, // from 1
 	uniforms:    []u32,
 	n_uniform:   u32,
+	heads:       []u32, // of the submission's triangles
+	n_tri:       u32,
+	tri_sent:    u32, // of them, set up by an earlier send
 	cmds:        [dynamic]Gsc_Cmd,
 	runs:        [dynamic][2]u32, // page, pages
 	soft:        bool, // the device's f32 is not to be trusted
-	fast:        bool, // what samples its own writes may see them late
 	states:      [GSS_STATES]State,
 	cluts:       [GSS_CLUTS]Clut,
 
@@ -209,7 +239,8 @@ Gsc :: struct {
 	n_targets:   int,
 	t:           u32, // the target the last primitive fits in
 	n_prims:     int,
-	pairs:       [dynamic][2]u32, // tile, primitive
+	sx, sy:      u32, // a tile's size, log2: 8x8, or 16x8 with a 16-bit buffer
+	pairs:       [dynamic][2]u32, // tile (target, y, x), list entry
 	tile_count:  []u32,
 	tiles_used:  []u32,
 	a, b, da, db: u32,
@@ -430,6 +461,10 @@ state_set :: proc(st: ^State, w: []u32, version: u32) #no_bounds_check {
 	st.tme = f & F_TME != 0
 	st.fst = f & F_FST != 0
 	st.need_f = fb24 || fmsk != 0 || f & (1 << 13) != 0
+	// Whether a pixel is drawn is known without its colour, and whether that
+	// then hides all under it: gs-gpu-raster.wgsl's `pend`.
+	st.how = v[.ATE] != 0 || v[.DATE] != 0 ? 0 : P_LATE | (abe || fmsk != 0 ? 0 : P_COVER)
+	st.setup = P_TRI | st.how | (st.uses_z ? P_USESZ : 0) | (f & F_IIP != 0 ? P_GOURAUD : 0) | (f & F_FGE != 0 ? P_FOG : 0) | (!st.tme ? 0 : st.fst ? P_UV : P_ST)
 	switch {
 	case fb24: st.fchan = LOW
 	case fc == 0 || fc == 4: st.fchan = (s[5] >> 24 != 0xff ? HIGH : 0) | (s[5] & 0xffffff != 0xffffff ? LOW : 0)
@@ -498,9 +533,10 @@ gsc_make :: proc() -> ^Gsc {
 	tables_init()
 	g := new(Gsc)
 	g.words = make([]u32, GSC_ARENA)
-	g.uniforms = make([]u32, GSC_UNIFORMS * GSC_UNIFORM_WORDS)
-	g.tile_count = make([]u32, TARGETS << 14)
-	g.tiles_used = make([]u32, TARGETS << 14)
+	g.uniforms = make([]u32, (GSC_UNIFORMS + 1) * GSC_UNIFORM_WORDS)
+	g.heads = make([]u32, GSC_TRIS * GSC_HEAD_WORDS)
+	g.tile_count = make([]u32, TARGETS << 16)
+	g.tiles_used = make([]u32, TARGETS << 16)
 	g.stamps = make([]u32, VRAM_WORDS)
 	g.cmds.allocator, g.runs.allocator, g.pairs.allocator = context.allocator, context.allocator, context.allocator
 	g.uploads.allocator, g.groups.allocator, g.serials.allocator = context.allocator, context.allocator, context.allocator
@@ -514,6 +550,7 @@ gsc_make :: proc() -> ^Gsc {
 gsc_free :: proc(g: ^Gsc) {
 	delete(g.words)
 	delete(g.uniforms)
+	delete(g.heads)
 	delete(g.tile_count)
 	delete(g.tiles_used)
 	delete(g.stamps)
@@ -547,7 +584,7 @@ gsc_dispatch :: proc(g: ^Gsc, pipe: Gsc_Pipe, x, y, first, count: u32, a: u32 = 
 gsc_submit :: proc(g: ^Gsc) {
 	flush(g)
 	send(g)
-	g.at = 0
+	g.at, g.n_tri, g.tri_sent = 0, 0, 0
 	g.epoch += 1
 	if g.epoch == 0 { // 0 marks a state in no arena
 		g.epoch = 1
@@ -560,7 +597,14 @@ gsc_submit :: proc(g: ^Gsc) {
 @(private = "file")
 send :: proc(g: ^Gsc) {
 	if len(g.cmds) > 0 {
+		if n := g.n_tri - g.tri_sent; n > 0 { // the setup's uniforms: words 0 and 1 of the last
+			u := g.uniforms[g.n_uniform * GSC_UNIFORM_WORDS:]
+			u[0], u[1] = g.tri_sent, n
+			g.n_uniform += 1
+			g.stats.dispatches += 1
+		}
 		g.submit(g)
+		g.tri_sent = g.n_tri
 		g.stats.submits += 1
 	}
 	clear(&g.cmds)
@@ -571,8 +615,13 @@ send :: proc(g: ^Gsc) {
 // The room one more primitive or record needs, plus the lists of a flush.
 @(private = "file")
 room :: #force_inline proc(g: ^Gsc, words: u32) {
-	if g.at + u32(len(g.pairs)) * 5 + u32(len(g.uploads)) + words + SLACK > GSC_ARENA || g.n_uniform > GSC_UNIFORMS - 256 {gsc_submit(g)}
+	align(g)
+	if g.at + u32(len(g.pairs)) * 5 + u32(len(g.uploads)) + words + SLACK > GSC_ARENA || g.n_uniform > GSC_UNIFORMS - 256 || g.n_tri > GSC_TRIS - 64 {gsc_submit(g)}
 }
+
+// Records are read four words at a time.
+@(private = "file")
+align :: #force_inline proc(g: ^Gsc) {g.at = (g.at + 3) &~ 3}
 
 @(private = "file")
 batch_reset :: proc(g: ^Gsc) {
@@ -610,6 +659,7 @@ flush_before :: proc(g: ^Gsc) #no_bounds_check {
 		clear(&g.groups)
 		g.upload_bits = 0
 	}
+	align(g)
 	if len(g.serials) > 0 {flush_serial(g)}
 }
 
@@ -632,9 +682,9 @@ flush :: proc(g: ^Gsc) #no_bounds_check {
 	list := first + n * 4
 	for t, i in used[:n] {
 		r := w[first + u32(i) * 4:]
-		tg := &g.targets[t >> 14]
+		tg := &g.targets[t >> 16]
 		c := count[t]
-		r[0] = t & 127 | (t >> 7 & 127) << 16
+		r[0] = t & 255 | (t >> 8 & 255) << 16
 		r[1] = list
 		r[2] = c
 		r[3] = tg.fbp >> 5 | u32(max(tg.zbp, 0)) >> 5 << 9 | tg.fbw << 18
@@ -648,6 +698,7 @@ flush :: proc(g: ^Gsc) #no_bounds_check {
 	}
 	for t in used[:n] {count[t] = 0}
 	g.at = list
+	align(g)
 	if n == 0 { // triangles between the pixels
 		batch_reset(g)
 		return
@@ -664,9 +715,11 @@ flush :: proc(g: ^Gsc) #no_bounds_check {
 	da := g.da &~ 0x3f
 	key := Gsc_Key {
 		a &~ da, g.b &~ g.db, da, g.db,
-		fl(.SOFT, g.soft) | fl(.BIGTRI, g.big) | fl(.HAS_TRI, g.tri) | fl(.SNAP, g.snap) | fl(.NEEDF, g.need_f) | fl(.NEEDZ, g.need_z),
+		fl(.SOFT, g.soft) | fl(.BIGTRI, g.big) | fl(.HAS_TRI, g.tri) | fl(.SNAP, g.snap) | fl(.NEEDF, g.need_f) | fl(.NEEDZ, g.need_z) | fl(.WIDE, g.sx == 4),
 	}
-	gsc_dispatch(g, .Raster, n, 1, first, n, a, u32(g.need_f) | u32(g.need_z) << 1, key = key)
+	for i := u32(0); i < n; i += 65535 {
+		gsc_dispatch(g, .Raster, min(n - i, 65535), 1, first + 4 * i, n, a, u32(g.need_f) | u32(g.need_z) << 1, key = key)
+	}
 	g.stats.batches += 1
 	g.stats.prims += u64(g.n_prims)
 	g.stats.pairs += u64(len(pairs))
@@ -694,7 +747,7 @@ flush_serial :: proc(g: ^Gsc) {
 serially :: proc(g: ^Gsc, s: ^Serial) {
 	first := g.at
 	g.words[first] = s.p
-	g.at += 1
+	g.at += 4
 	b := s.box
 	g.stats.serial += u64((b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1))
 	rows := max(1, SERIAL_PIXELS / (b.x1 - b.x0 + 1))
@@ -744,6 +797,7 @@ ordered :: proc(g: ^Gsc, list: []Serial) #no_bounds_check {
 		}
 		base := g.at
 		g.at += 2 * n
+		align(g)
 		first := u32(0)
 		for k in 1 ..= r.steps { // from[k] is now where step k ends
 			m := from[k] - first
@@ -1003,25 +1057,27 @@ exec_draw :: proc(g: ^Gsc, w: []u32) #no_bounds_check {
 	for i := 0; i + per <= n; i += per {
 		if kind == 1 {
 			line(g, st, clut, r)
+		} else if kind == 3 {
+			triangle(g, st, clut, r)
 		} else {
 			room(g, 0)
 			s := state_at(g, st)
 			c := clut == nil ? 0 : clut_at(g, clut)
-			switch kind {
-			case 3: triangle(g, st, s, c, r)
-			case 6: sprite(g, st, s, c, r)
-			case: point(g, st, s, c, r, i32(r[0]) >> 4, i32(r[1]) >> 4)
+			if kind == 6 {
+				sprite(g, st, s, c, r)
+			} else {
+				point(g, st, s, c, r, i32(r[0]) >> 4, i32(r[1]) >> 4)
 			}
 		}
 		r = r[per * GSS_VERTEX:]
 	}
 }
 
+// A triangle's vertices go to the arena as they are.
 @(private = "file")
-triangle :: proc(g: ^Gsc, st: ^State, s, c: u32, a: [^]u32) #no_bounds_check {
+triangle :: proc(g: ^Gsc, st: ^State, clut: ^Clut, a: [^]u32) #no_bounds_check {
 	S := &st.s
-	b, d := a[10:], a[20:]
-	ax, ay, bx, by, dx, dy := i32(a[0]), i32(a[1]), i32(b[0]), i32(b[1]), i32(d[0]), i32(d[1])
+	ax, ay, bx, by, dx, dy := i32(a[0]), i32(a[1]), i32(a[10]), i32(a[11]), i32(a[20]), i32(a[21])
 	// Its box first: most of what a game sends off screen ends here.
 	box := Box {
 		max((min(ax, bx, dx) + 15) >> 4, i32(S[8])), max((min(ay, by, dy) + 15) >> 4, i32(S[10])),
@@ -1030,57 +1086,82 @@ triangle :: proc(g: ^Gsc, st: ^State, s, c: u32, a: [^]u32) #no_bounds_check {
 	if box.x0 > box.x1 || box.y0 > box.y1 {return}
 	area := i64(bx - ax) * i64(dy - ay) - i64(by - ay) * i64(dx - ax)
 	if area == 0 {return}
-	if area < 0 {
-		area = -area
-		b, d = d, b
-		bx, dx = dx, bx
-		by, dy = dy, by
-	}
-	p := g.at
-	w := raw_data(g.words[p:])
-	w[1] = s
-	w[2] = u32(box.x0) | u32(box.y0) << 16
-	w[3] = u32(box.x1) | u32(box.y1) << 16
-	w[4] = c
-	// The edge from (px, py) to (qx, qy): 16 (ex y - ey x) + k at pixel
-	// (x, y), inside from 0, or from 1 unless it is a top or left edge.
-	edge :: #force_inline proc(w: [^]u32, i: u32, px, py, qx, qy: i32) #no_bounds_check {
-		ex, ey := qx - px, qy - py
+	room(g, 0)
+	s := state_at(g, st)
+	c := clut == nil ? 0 : clut_at(g, clut)
+	from := g.at
+	mem.copy_non_overlapping(&g.words[from], a, 3 * GSS_VERTEX * 4)
+	g.at += 32
+	p := TRI_BASE + g.n_tri
+	g.n_tri += 1
+	h := raw_data(head(g, p))
+	h[0] = area < 0 ? st.setup | P_SWAP : st.setup
+	h[1] = s
+	h[2] = u32(box.x0) | u32(box.y0) << 16
+	h[3] = u32(box.x1) | u32(box.y1) << 16
+	h[4] = c
+	h[5] = from
+	if add(g, st, p, a, box, .Tri) && abs(area) >= 1 << 32 {g.big = true}
+}
+
+@(private = "file")
+head :: #force_inline proc(g: ^Gsc, p: u32) -> []u32 {return g.heads[(p - TRI_BASE) * GSC_HEAD_WORDS:][:GSC_HEAD_WORDS]}
+
+// A triangle's second and third vertex, in the order that goes round it the
+// way the edges are tried in.
+@(private = "file")
+round :: #force_inline proc(a: [^]u32, h: u32) -> (b, d: [^]u32) {
+	if h & P_SWAP != 0 {return a[20:], a[10:]}
+	return a[10:], a[20:]
+}
+
+// The least ex y - ey x a pixel (x, y) inside the edge from (px, py) has.
+@(private = "file")
+edge_from :: #force_inline proc(px, py, ex, ey: i32) -> i64 {
+	own := i64(ey < 0 || (ey == 0 && ex > 0) ? 0 : 1)
+	return (own - i64(ey) * i64(px) + i64(ex) * i64(py) + 15) >> 4
+}
+
+// The whole record of triangle p, whose vertices are a, in the arena, as the
+// setup shader makes it but for the plane of its depth: for the passes that
+// draw it out of its batch. Its offset.
+@(private = "file")
+record :: proc(g: ^Gsc, p: u32, a: [^]u32) -> u32 #no_bounds_check {
+	align(g)
+	at := g.at
+	g.at += TRI_WORDS
+	h := head(g, p)
+	b, d := round(a, h[0])
+	w := raw_data(g.words[at:])
+	w[1], w[2], w[3], w[4] = h[1], h[2], h[3], h[4]
+	// The edge from p to q: 16 (ex y - ey x) + k at pixel (x, y).
+	edge :: #force_inline proc(w: [^]u32, i: u32, p, q: [^]u32) -> i64 #no_bounds_check {
+		px, py := i32(p[0]), i32(p[1])
+		ex, ey := i32(q[0]) - px, i32(q[1]) - py
 		k := i64(ey) * i64(px) - i64(ex) * i64(py)
-		own := i64(ey < 0 || (ey == 0 && ex > 0) ? 0 : 1)
-		w[5 + i] = u32(i32((own - k + 15) >> 4))
+		w[5 + i] = u32(i32(edge_from(px, py, ex, ey)))
 		w[8 + 2 * i], w[9 + 2 * i] = u32(ex), u32(ey)
 		w[14 + i] = u32(k)
 		w[36 + i] = u32(k >> 32)
+		return k
 	}
-	edge(w, 0, bx, by, dx, dy)
-	edge(w, 1, dx, dy, ax, ay)
-	edge(w, 2, ax, ay, bx, by)
+	area := edge(w, 0, b, d) + edge(w, 1, d, a) + edge(w, 2, a, b)
 	inv := transmute(u64)(256 / f64(area))
 	w[17] = u32(inv >> 32) & 0xfffff | 0x100000
 	w[18] = u32(inv)
 	w[19] = u32(i32(inv >> 52 & 0x7ff) - 1075 - 8)
-	w[20], w[21], w[22] = a[2], b[2], d[2]
-	z0 := !st.uses_z || a[2] | b[2] | d[2] == 0
-	f := S[0]
-	flat := f & F_IIP == 0 || (a[3] == b[3] && b[3] == d[3])
-	w[23] = flat ? a[23] : a[3]
-	w[24], w[25] = b[3], d[3]
-	if st.tme {
-		o := st.fst ? 7 : 4
-		w[26], w[27] = a[o], a[o + 1]
-		w[28], w[29] = b[o], b[o + 1]
-		w[30], w[31] = d[o], d[o + 1]
-		w[32], w[33], w[34] = a[6], b[6], d[6]
-	} else if f & F_FGE != 0 {
-		for i in 26 ..< 35 {w[i] = 0} // only the fog beside them is used
+	o := h[0] & P_UV != 0 ? 7 : 4
+	w[35] = 0
+	for v, i in ([3][^]u32{a, b, d}) {
+		w[20 + i], w[23 + i] = v[2], v[3]
+		w[26 + 2 * i], w[27 + 2 * i] = v[o], v[o + 1]
+		w[32 + i] = v[6]
+		if h[0] & P_FOG != 0 {w[35] |= u32(transmute(f32)v[9]) << (8 * u32(i))}
 	}
-	if f & F_FGE != 0 {
-		w[35] = u32(transmute(f32)a[9]) | u32(transmute(f32)b[9]) << 8 | u32(transmute(f32)d[9]) << 16
-	}
-	w[0] = P_TRI | (flat ? P_FLAT : 0) | (z0 ? P_Z0 : 0)
-	g.at = p + TRI_WORDS
-	if add(g, st, p, a, box, .Tri) && area >= 1 << 32 {g.big = true}
+	flat := h[0] & P_GOURAUD == 0
+	if flat {w[23] = a[23]}
+	w[0] = h[0] | P_ZEXACT | (flat ? P_FLAT : 0) | (h[0] & P_USESZ == 0 ? P_Z0 : 0)
+	return at
 }
 
 @(private = "file")
@@ -1098,7 +1179,7 @@ sprite :: proc(g: ^Gsc, st: ^State, s, c: u32, v: [^]u32) #no_bounds_check {
 	w := raw_data(g.words[p:])
 	f := ([^]f32)(w)
 	vf := ([^]f32)(v)
-	w[0] = P_SPRITE
+	w[0] = P_SPRITE | st.how
 	w[1] = s
 	w[2] = u32(box.x0) | u32(box.y0) << 16
 	w[3] = u32(box.x1) | u32(box.y1) << 16
@@ -1124,7 +1205,7 @@ point :: proc(g: ^Gsc, st: ^State, s, c: u32, v: [^]u32, x, y: i32) #no_bounds_c
 	p := g.at
 	w := raw_data(g.words[p:])
 	o := st.fst ? 7 : 4
-	w[0], w[1] = 0, s
+	w[0], w[1] = st.how, s
 	w[2] = u32(x) | u32(y) << 16
 	w[3], w[4] = w[2], c
 	w[5], w[6], w[7] = v[2], v[3], u32(transmute(f32)v[9])
@@ -1171,21 +1252,21 @@ add :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) -> boo
 	// The case of most primitives.
 	pg := Box{box.x0 >> 6, box.y0 >> 5, box.x1 >> 6, box.y1 >> 5}
 	if g.last == st && g.last_batch == g.batch && pg.x0 >= g.last_box.x0 && pg.y0 >= g.last_box.y0 && pg.x1 <= g.last_box.x1 && pg.y1 <= g.last_box.y1 {
-		enter(g, st, p, box, kind)
+		enter(g, st, p, v, box, kind)
 		return true
 	}
 	px := (box.x1 - box.x0 + 1) * (box.y1 - box.y0 + 1)
 	words := kind == .Sprite && st.fine && !st.odd && st.levels == 0 && st.s[24] < 64 && layouts[st.s[24]].ok && px <= WORD_PIXELS
 	if g.wordy {
 		if words && word_fits(g, st, p, box) {
-			enter(g, st, p, box, kind)
+			enter(g, st, p, v, box, kind)
 			return true
 		}
 		flush(g)
 	}
 	if !st.odd && fits(g, st, p, v, box, kind) {
 		if len(g.serials) > 0 {flush(g)} // no batch is open: the uploads before them, then they
-		enter(g, st, p, box, kind)
+		enter(g, st, p, v, box, kind)
 		return true
 	}
 	if words && g.conflict == .Texture {
@@ -1193,20 +1274,20 @@ add :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) -> boo
 		batch_reset(g)
 		if word_fits(g, st, p, box) {
 			if len(g.serials) > 0 {flush_before(g)}
-			enter(g, st, p, box, kind)
+			enter(g, st, p, v, box, kind)
 			return true
 		}
 		batch_reset(g)
 		if fits(g, st, p, v, box, kind) { // it met another's pages, not its own
 			if len(g.serials) > 0 {flush_before(g)}
-			enter(g, st, p, box, kind)
+			enter(g, st, p, v, box, kind)
 			return true
 		}
 	}
 	if g.n_prims > 0 {
 		flush(g)
 		if !st.odd && fits(g, st, p, v, box, kind) {
-			enter(g, st, p, box, kind)
+			enter(g, st, p, v, box, kind)
 			return true
 		}
 	}
@@ -1221,8 +1302,6 @@ add :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) -> boo
 		} else if strips_keep_order(g, st, p, v, box, kind) {
 			strips(g, st, p, v, box, kind)
 			return false
-		} else if g.fast && px > FAST_PIXELS {
-			how = .Live
 		}
 		batch_reset(g)
 	}
@@ -1236,7 +1315,7 @@ add :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) -> boo
 		g.t = 0
 		g.targets[0] = {st.s[1], st.s[2], st.uses_z ? i32(st.s[6]) : -1}
 		g.n_targets = 1
-		enter(g, st, p, box, kind)
+		enter(g, st, p, v, box, kind)
 		g.big = kind == .Tri
 		g.snap = how == .Snap
 		flush(g)
@@ -1248,6 +1327,8 @@ add :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) -> boo
 	s := &st.s
 	drawn :: proc(psm: u32) -> bool {return channels(psm) != HIGH && psm != PSMT8 && psm != PSMT4 && psm < 64 && layouts[psm].ok}
 	known := drawn(s[3]) && (!st.uses_z || (s[7] >= PSMZ32 && drawn(s[7]))) && (!st.tme || (st.levels == 0 && s[24] < 64 && layouts[s[24]].ok))
+	p := p
+	if kind == .Tri {p = record(g, p, v)}
 	append(&g.serials, Serial{p, u32(len(g.kept) - 1), kind, known, box})
 	g.serial_px += px
 	return false
@@ -1276,11 +1357,22 @@ strips :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) #no
 		b := Box{max(box.x0, k * wide), box.y0, min(box.x1, (k + 1) * wide - 1), box.y1}
 		// The last strips' batches may have been submitted, but the arena
 		// is only so full: `room` left SLACK, and a buffer has at most 32.
-		q := g.at
-		mem.copy_non_overlapping(&g.words[q], &g.words[p], TRI_WORDS * 4)
-		g.at += TRI_WORDS
-		g.words[q + 2] = u32(b.x0) | u32(b.y0) << 16
-		g.words[q + 3] = u32(b.x1) | u32(b.y1) << 16
+		q: u32
+		w: [^]u32
+		if kind == .Tri {
+			q = TRI_BASE + g.n_tri
+			g.n_tri += 1
+			w = raw_data(head(g, q))
+			mem.copy_non_overlapping(w, raw_data(head(g, p)), GSC_HEAD_WORDS * 4)
+		} else {
+			align(g)
+			q = g.at
+			g.at += SPRITE_WORDS
+			w = raw_data(g.words[q:])
+			mem.copy_non_overlapping(w, &g.words[p], SPRITE_WORDS * 4)
+		}
+		w[2] = u32(b.x0) | u32(b.y0) << 16
+		w[3] = u32(b.x1) | u32(b.y1) << 16
 		if add(g, st, q, v, b, kind) && kind == .Tri {g.big = true}
 	}
 }
@@ -1365,7 +1457,10 @@ fits :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) -> bo
 joins :: proc(g: ^Gsc, st: ^State) -> int #no_bounds_check {
 	g.conflict = .None
 	if g.fclass >= 0 && g.fclass != i32(st.a & 7) {return -1}
-	if st.uses_z && g.zclass >= 0 && g.zclass != z_class(st) {return -1}
+	if st.uses_z {
+		// A batch of 8x8 tiles takes no 16-bit depth.
+		if g.zclass >= 0 ? g.zclass != z_class(st) : z_class(st) >= 2 && g.n_prims > 0 && g.sx == 3 {return -1}
+	}
 	for t, i in g.targets[:g.n_targets] {
 		if t.fbp == st.s[1] && t.fbw == st.s[2] && (!st.uses_z || t.zbp < 0 || t.zbp == i32(st.s[6])) {return i}
 	}
@@ -1527,8 +1622,12 @@ sprite_texels :: proc(g: ^Gsc, st: ^State, p: u32, box: Box) -> int #no_bounds_c
 
 // Adds a primitive that fits to the batch, on each tile it can reach.
 @(private = "file")
-enter :: proc(g: ^Gsc, st: ^State, p: u32, box: Box, kind: Kind) #no_bounds_check {
-	if g.n_prims == 0 {g.a, g.b = st.a, st.b}
+enter :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) #no_bounds_check {
+	if g.n_prims == 0 {
+		g.a, g.b = st.a, st.b
+		// 8x8 tiles hold no whole block of a 16-bit buffer; 16x8 do.
+		g.sx, g.sy = frame_tall(st) || (st.uses_z && z_class(st) >= 2) ? 4 : 3, 3
+	}
 	g.n_prims += 1
 	g.da |= g.a ~ st.a
 	g.db |= g.b ~ st.b
@@ -1537,41 +1636,49 @@ enter :: proc(g: ^Gsc, st: ^State, p: u32, box: Box, kind: Kind) #no_bounds_chec
 	g.need_f ||= st.need_f
 	g.need_z ||= st.uses_z
 	g.tri ||= kind == .Tri
-	tx0, tx1, ty0, ty1 := box.x0 >> 4, box.x1 >> 4, box.y0 >> 4, box.y1 >> 4
+	sx, sy := g.sx, g.sy
+	tx0, tx1, ty0, ty1 := box.x0 >> sx, box.x1 >> sx, box.y0 >> sy, box.y1 >> sy
 	most := int((tx1 - tx0 + 1) * (ty1 - ty0 + 1))
-	base := g.t << 14
+	base := g.t << 16
 	n := len(g.pairs)
 	if n + most > cap(g.pairs) {reserve(&g.pairs, max(n + most, 2 * cap(g.pairs), 1 << 15))}
 	out := raw_data(g.pairs)
-	if kind != .Tri || most <= 3 {
-		for ty in ty0 ..= ty1 {
-			for tx in tx0 ..= tx1 {
-				out[n] = {base | u32(ty << 7 | tx), p}
-				n += 1
-			}
-		}
-	} else {
-		// A larger triangle: only the tiles no edge leaves outside, each
-		// edge tried at the tile's corner furthest inside it.
-		w := raw_data(g.words[p:])
-		e, dx, dy: [3]i64
+	// An entry is the primitive's place and, for the pixels to look at first,
+	// its box in the tile in eighths of it.
+	entry := kind == .Tri ? p : p >> 2
+	ux, uy := sx - 3, sy - 3
+	left, right := (u32(box.x0) >> ux & 7) << 20, (u32(box.x1) >> ux & 7) << 26
+	top, bottom := (u32(box.y0) >> uy & 7) << 23, (u32(box.y1) >> uy & 7) << 29
+	if most == 1 { // most of a game's
+		out[n] = {base | u32(ty0 << 8 | tx0), entry | left | top | right | bottom}
+		(^mem.Raw_Dynamic_Array)(&g.pairs).len = n + 1
+		return
+	}
+	// A large triangle: only the tiles no edge leaves outside, each edge
+	// tried at the tile's corner furthest inside it.
+	e, dx, dy: [3]i64
+	if kind == .Tri && most > 3 {
+		b, d := round(v, head(g, p)[0])
+		c := [4][^]u32{b, d, v, b}
 		for i in 0 ..< 3 {
-			ex, ey := i64(i32(w[8 + 2 * i])), i64(i32(w[9 + 2 * i]))
-			l := i64(i32(w[5 + i])) - max(ex, 0) * 15 + min(ey, 0) * 15
-			dx[i], dy[i] = -ey * 16, ex * 16
+			px, py := i32(c[i][0]), i32(c[i][1])
+			ex, ey := i32(c[i + 1][0]) - px, i32(c[i + 1][1]) - py
+			l := edge_from(px, py, ex, ey) - i64(max(ex, 0)) * (1 << sy - 1) + i64(min(ey, 0)) * (1 << sx - 1)
+			dx[i], dy[i] = -i64(ey) << sx, i64(ex) << sy
 			e[i] = dy[i] * i64(ty0) + dx[i] * i64(tx0) - l
 		}
-		for ty in ty0 ..= ty1 {
-			k := e
-			for tx in tx0 ..= tx1 {
-				if k[0] | k[1] | k[2] >= 0 {
-					out[n] = {base | u32(ty << 7 | tx), p}
-					n += 1
-				}
-				k += dx
+	}
+	for ty in ty0 ..= ty1 {
+		k := e
+		row := entry | (ty == ty0 ? top : 0) | (ty == ty1 ? bottom : 7 << 29)
+		for tx in tx0 ..= tx1 {
+			if k[0] | k[1] | k[2] >= 0 {
+				out[n] = {base | u32(ty << 8 | tx), row | (tx == tx0 ? left : 0) | (tx == tx1 ? right : 7 << 26)}
+				n += 1
 			}
-			e += dy
+			k += dx
 		}
+		e += dy
 	}
 	(^mem.Raw_Dynamic_Array)(&g.pairs).len = n
 }
@@ -1749,8 +1856,7 @@ How :: enum u8 {
 
 // How to draw a primitive that samples pages it draws in: Live when no pixel
 // samples a word another writes, Snap when none samples a word an earlier
-// one writes, so that memory as it was serves; else Serial, or Snap all the
-// same for a large one when g.fast.
+// one writes, so that memory as it was serves; else Serial.
 @(private = "file")
 feedback :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) -> How #no_bounds_check {
 	tex, out: [PAGES]u32
@@ -1770,7 +1876,6 @@ feedback :: proc(g: ^Gsc, st: ^State, p: u32, v: [^]u32, box: Box, kind: Kind) -
 			if how := sprite_order(g, st, p, box); how != .Serial {return how}
 		}
 	}
-	if g.fast && (box.x1 - box.x0 + 1) * (box.y1 - box.y0 + 1) > FAST_PIXELS {return .Snap}
 	return .Serial
 }
 
