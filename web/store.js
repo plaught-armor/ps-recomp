@@ -227,6 +227,18 @@ async function recoverNow() {
 	return made;
 }
 
+// Makes journal `name` and gives its handle; leaves no file where the
+// browser has no such handles.
+async function journalMake(dir, name) {
+	const file = await dir.getFileHandle(name, { create: true });
+	try {
+		return await file.createSyncAccessHandle();
+	} catch (e) {
+		await dir.removeEntry(name).catch(() => {});
+		throw e;
+	}
+}
+
 // Named by the time, so recover takes several in order.
 const newRun = () => `${String(Date.now()).padStart(15, "0")}-${crypto.randomUUID()}`;
 
@@ -246,8 +258,7 @@ export class Front {
 		const run = newRun();
 		let handle = null;
 		try {
-			const dir = await dirAt(JOURNALS);
-			handle = await (await dir.getFileHandle(run + NOW, { create: true })).createSyncAccessHandle();
+			handle = await journalMake(await dirAt(JOURNALS), run + NOW);
 		} catch {}
 		return new Front(run, handle);
 	}
@@ -300,7 +311,7 @@ export class Journal {
 	// alone (put).
 	static async open(front = { run: newRun(), done: new Int32Array(1) }) {
 		const dir = await dirAt(JOURNALS);
-		const handle = await (await dir.getFileHandle(front.run, { create: true })).createSyncAccessHandle();
+		const handle = await journalMake(dir, front.run);
 		const j = new Journal(await dirAt(DATA), dir, front, handle);
 		j.floor(0);
 		return j;
