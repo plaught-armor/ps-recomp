@@ -19,7 +19,7 @@ import wasm "ps:launcher/wasm"
 
 out: strings.Builder
 bytes: [dynamic]u8
-shots, w, h: int
+shots: int
 dir: string
 failed: bool
 
@@ -168,9 +168,8 @@ list :: proc() {
 }
 
 size :: proc(sw, sh: int, dpi: f32) {
-	w, h = sw, sh
-	wasm.size(i32(w), i32(h), dpi)
-	said("size", 0, nil, f64(w), f64(h), f64(dpi))
+	wasm.size(i32(sw), i32(sh), dpi)
+	said("size", 0, nil, f64(sw), f64(sh), f64(dpi))
 	said("width", wasm.width(), nil)
 	said("height", wasm.height(), nil)
 }
