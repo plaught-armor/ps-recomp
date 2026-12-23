@@ -38,7 +38,7 @@ message, so the next one to read it knows why.
 | A PS2 system call that is not served no longer stops the game | It writes a line to stderr, counts as a gap and returns 0, as `--compat` already did: going on may work, stopping never did. So look for `kernel: unimplemented syscall` when a game misbehaves |
 | Bit-exact FPU add and multiply are off by default (`PS_FPU_EXACT=1`) | Their cost. Try it on a game whose physics or collisions go wrong |
 | The app and the launcher are 1 to 1: one launcher on the computer, Android and the web. The web page runs the launcher's own code as a small wasm module (`launcher.wasm`, being built on `claude/launcher-look` and hosted on `claude/phone-try`) and no longer copies it in HTML | The owner's words: "It should be 1 to 1". A copy drifts. Platforms differ only where they must, such as picking a file or touch controls; `docs/look.md` holds the design |
-| One look for the launcher, the web player and the ports' pages: the PS2 memory card browser the launcher already had, a dark room of glass cubes while loading, a black controller for PS2 discs and a light grey one for PS1 | The owner's choice, over the web page's teal and orange. Our own drawing only: no Sony logos, sounds or fonts |
+| One look for the launcher, the web player and the ports' pages: the PS2 memory card browser the launcher already had, a dark room of glass cubes while loading, a black controller for PS2 discs and a light grey one for PS1. Buttons are matte plastic, no shine | The owner's choice, over the web page's teal and orange. Our own drawing only: no Sony logos, sounds or fonts |
 | Cards 206 and 216 are not merged | They wait for the owner's playtest. Leave room for them |
 
 ## Branches
