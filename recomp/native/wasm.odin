@@ -71,10 +71,53 @@ Wasm :: struct {
 	consts:   bit_set[Wasm_Const],
 	const_at: [Wasm_Const]int,
 	dest_at:  [16]int,
+	mirror:   Mirror, // the open function's; base "" none
+	mirror_k: int, // base's import index
+	mir:      Wasm_Mirror,
+	touched:  [dynamic]Mirror_Range, // mirror_touch's, of the next call
+	has_touched: bool,
+	syncs:    [dynamic]Mirror_Range, // of the Sync items, lo ..< hi each
 	shared_math: bool, // the open function calls the ps2_* routines (Asm.shared_math)
 	math:     [Wasm_Math]Label, // the routines' labels; bound when math_used
 	math_used: bit_set[Wasm_Math],
 	routine:  bool, // a ps2_* routine is being emitted
+}
+
+// The fields of import base that a function keeps in wasm locals from its
+// start to its end, rather than in memory (mirror_begin): base's first
+// MIRROR_SIZE bytes, 16-byte fields below word_at and at vecs, halfwords at
+// halves ..< halves + 32, 32-bit words elsewhere, each always read and
+// written as that, though a 16-byte field's lanes can be read and written
+// too. scratch: an import whose 16-byte fields at 0, 16 and 32, and word at
+// 32, no code outside the function reads: they get locals and no memory.
+// calls: the runtime procedures whose use of the fields is known, for the
+// rest every field goes to memory before the call and comes back after.
+Mirror :: struct {
+	base, scratch: string,
+	halves:        u32,
+	word_at:       u32,
+	vecs:          [2]u32,
+	calls:         []Mirror_Call,
+}
+Mirror_Call :: struct {
+	name:   string,
+	ranges: []Mirror_Range,
+}
+Mirror_Range :: struct {
+	lo, hi: u32,
+}
+MIRROR_SIZE :: 736
+
+// The local of each field used so far, 0 none, by offset / 4 (a halfword's
+// by its own place past them), and whether the function writes it.
+@(private)
+Wasm_Mirror :: struct {
+	at:      [MIRROR_SIZE / 4]int,
+	half:    [16]int,
+	dirty:   [MIRROR_SIZE / 4]bool,
+	half_dirty: bit_set[0 ..< 16],
+	scratch: [3]int,
+	scratch_word: int,
 }
 
 // What the shared in-line call routine checks and keeps: a guest CPU's
@@ -129,6 +172,8 @@ Wasm_Item_Kind :: enum u8 {
 	Bind,
 	Br,
 	Br_If,
+	Sync_Out, // the mirrored fields of Wasm.syncs[lo:hi] to memory
+	Sync_In, // and from it
 }
 
 // A 5-byte function index field at `at`, to be the index label is bound to.
@@ -738,6 +783,8 @@ wasm_func_begin :: proc(a: ^Asm, state: string) -> int {
 	w.ctx_only = a.ctx_only
 	w.mark = len(a.code)
 	w.set_hi = -1
+	w.mirror = a.mirror
+	if a.mirror.base != "" {w.mirror_k = imp(a, a.mirror.base)}
 	w.shared_math = a.shared_math
 	cache_sync(a, false)
 	return idx
@@ -754,6 +801,7 @@ wasm_func_end :: proc(a: ^Asm) {
 
 wasm_ret :: proc(a: ^Asm) {
 	cache_sync(a, true)
+	mir_sync(a, MIRROR_ALL[:], .Sync_Out)
 	emit8(a, OP_RETURN)
 }
 
@@ -898,6 +946,7 @@ wasm_set_cond :: proc(a: ^Asm, c: Cond, dst, src: Reg) {
 
 wasm_imp_ldst :: proc(a: ^Asm, r: Reg, base: string, store: bool, off: u32, w: Width, signed: bool) {
 	assert(w == .B32 || w == .B16, "native: imp_load width")
+	if mir_imp_ldst(a, r, base, store, off, w, signed) {return}
 	wa_global(a, imp(a, base))
 	if store {
 		wa_get(a, wa_reg(r))
@@ -968,6 +1017,11 @@ wasm_float_to_int :: proc(a: ^Asm, r: Reg) {
 // ---------------------------------------------------------------- vectors
 
 wasm_vec_ldst :: proc(a: ^Asm, v: Vreg, off: u32, store: bool, base: string) {
+	if l := mir_vec(a, base, off, store); l != 0 {
+		wa_get(a, wa_vreg(v) if store else l)
+		wa_set(a, l if store else wa_vreg(v))
+		return
+	}
 	wa_global(a, a.wa.st if base == "" else imp(a, base))
 	if store {
 		wa_get(a, wa_vreg(v))
@@ -1196,6 +1250,12 @@ wasm_vec_shuf16 :: proc(a: ^Asm, dst, src: Vreg, lanes: [4]u8) {
 }
 
 wasm_vec_splat_load :: proc(a: ^Asm, dst: Vreg, base: string, off: u32) {
+	if l := mir_word(a, base, off, false); l != 0 {
+		wa_get(a, l)
+		wa_simd(a, V_I32_SPLAT)
+		wa_set(a, wa_vreg(dst))
+		return
+	}
 	wa_global(a, imp(a, base))
 	wa_simd_mem(a, V_LOAD32_SPLAT, 2, off)
 	wa_set(a, wa_vreg(dst))
@@ -1389,6 +1449,8 @@ wasm_call :: proc(a: ^Asm, k: int, args: []Reg) {
 	}
 	params := [5]u8{I32, I32, I32, I32, I32}
 	t := wa_type(a, params[:sig.args + 1], I32 if sig.result else 0)
+	touched := mir_touched(a, name)
+	mir_sync(a, touched, .Sync_Out)
 	for r in args {wa_get(a, wa_reg(r))}
 	wa_get(a, wa_ctx(a))
 	wa_global(a, k)
@@ -1396,6 +1458,7 @@ wasm_call :: proc(a: ^Asm, k: int, args: []Reg) {
 	wa_uleb(&a.code, u64(t))
 	emit8(a, 0x00) // table 0
 	if sig.result {wa_set(a, wa_reg(.A))}
+	mir_sync(a, touched, .Sync_In)
 }
 
 // Local dst = the call table entry at the guest address in local t, 0 for
@@ -2207,6 +2270,7 @@ wasm_finalize :: proc(a: ^Asm) {
 	}
 	wa_const_init(w, body)
 	wa_dest_init(w, body)
+	mir_emit(w, body, MIRROR_ALL[:], false)
 	if n_regions > 1 {
 		append(body, OP_LOOP, VOID)
 		for _ in 0 ..< n_regions {append(body, OP_BLOCK, VOID)}
@@ -2254,6 +2318,8 @@ wasm_finalize :: proc(a: ^Asm) {
 				ci += 1
 			}
 		case .Bind:
+		case .Sync_Out, .Sync_In:
+			mir_emit(w, body, w.syncs[it.lo:it.hi], it.kind == .Sync_Out)
 		case .Br, .Br_If:
 			if it.kind == .Br_If {append(body, ..a.code[it.lo:it.hi])}
 			w.stats.branches += 1
@@ -2303,7 +2369,9 @@ wasm_finalize :: proc(a: ^Asm) {
 	clear(&w.calls)
 	clear(&w.at_item)
 	clear(&w.locals)
+	clear(&w.syncs)
 	w.consts, w.dest_at = {}, {}
+	w.mirror, w.mir = {}, {}
 	clear(&a.code)
 	w.mark = 0
 	w.set_hi = -1

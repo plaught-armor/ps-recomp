@@ -223,8 +223,10 @@ Fixup_Kind :: enum u8 {
 
 Asm :: struct {
 	arch:      Arch,
-	// wasm32: whether the functions begun from here call one routine for
-	// each PS2 float op rather than hold it inline (wasm_ps2.odin).
+	// wasm32: the fields the functions begun from here keep in locals
+	// (mirror_begin), and whether they call one routine for each PS2 float
+	// op rather than hold it inline (wasm_ps2.odin).
+	mirror:      Mirror,
 	shared_math: bool,
 	// x86-64: the vector ISA its code may use (core/isa host), in the
 	// blob header; None on the other archs. Every op has an SSE2 form.

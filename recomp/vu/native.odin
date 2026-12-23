@@ -146,11 +146,29 @@ W_SH, W_I, W_Q, W_CK, W_FL, W_RUN, W_END :: 1120, 1184, 1200, 1712, 1776, 1784, 
 @(private = "file")
 WIDE_STORES, WIDE_BASES :: 8, 32
 
+// What a wasm32 microprogram keeps in locals (native.Mirror): every field of
+// vu.Vu up to mac_raw, VF, ACC and the lazy MAC's value as v128s, each VI as
+// an i32. A call of the interpreter's moves them all to memory and back; the
+// others only what they use: vu_wait shifts the flags and adds to cycle, an
+// XGKICK or a store beside one reads cycle, and the kick is set.
+WASM_VU_LOCALS :: #config(WASM_VU_LOCALS, true)
 // A wasm32 microprogram of more pairs than this calls a routine for each PS2
 // add and multiply rather than hold it inline (native.Asm.shared_math):
 // JavaScriptCore never compiles a function past 100,000 bytes with its
 // optimizing tier, and V8's takes long over one.
-WASM_VU_INLINE_PAIRS :: #config(WASM_VU_INLINE_PAIRS, 500)
+WASM_VU_INLINE_PAIRS :: #config(WASM_VU_INLINE_PAIRS, 400)
+@(private = "file", rodata)
+FLAG_FIELDS := [2]native.Mirror_Range{{VU_CLIP, VU_Q_NEXT}, {VU_CYCLE, VU_CYCLE + 4}}
+@(private = "file", rodata)
+KICK_FIELDS := [1]native.Mirror_Range{{VU_CYCLE, VU_KICK + 4}}
+@(private = "file", rodata)
+BRANCH_FIELDS := [2]native.Mirror_Range{{VU_VI, VU_VI + 32}, {VU_VIH, VU_VIH + 16}}
+@(private = "file")
+MIRROR_CALLS := [Unit][5]native.Mirror_Call {
+	.VU0 = {{"vu.wait", FLAG_FIELDS[:]}, {"vu.branch_vi", BRANCH_FIELDS[:]}, {EFU, nil}, {}, {}},
+	.VU1 = {{"vu1.wait", FLAG_FIELDS[:]}, {"vu1.branch_vi", BRANCH_FIELDS[:]}, {EFU, nil}, {"vu1.xgkick", KICK_FIELDS[:]}, {"vu1.kick_store", KICK_FIELDS[:]}},
+}
+
 // The slot of import vf that a microprogram's register holds, on x86-64
 // its address plus 544 (Asm.pin_bias): vf26 to vf31 and every field from
 // VU_VI to VU_KICK (offsets 416 to 671) in a disp8's reach.
@@ -953,6 +971,10 @@ window_end :: proc(a: ^native.Asm, win: Window, lw, pc: u32) {
 // the reader if the op reads VU1 status through the window.
 @(private = "file")
 window_call :: proc(a: ^native.Asm, lw, pc: u32) {
+	// A load or a store: it uses its two registers' fields, and vi0.
+	ft, fs := (lw >> 16) & 31, (lw >> 11) & 31
+	it, is := VU_VI + 2 * (ft & 15), VU_VI + 2 * (fs & 15)
+	native.mirror_touch(a, {16 * ft, 16 * ft + 16}, {16 * fs, 16 * fs + 16}, {it, it + 2}, {is, is + 2}, {VU_VI, VU_VI + 2})
 	native.mov_imm(a, .A, lw)
 	native.mov_imm(a, .B, pc)
 	native.call(a, IMPORTS[.VU0][.Lower], .A, .B)
@@ -3116,6 +3138,10 @@ native_program :: proc(a: ^native.Asm, words: []u32, ext: []bool, entries: []u32
 		}
 	}
 	fell := false // the previous pair falls through
+	if a.arch == .Wasm32 && WASM_VU_LOCALS {
+		native.mirror_begin(a, {IMPORTS[u][.Vf], IMPORTS[u][.Scratch], VU_VI, 512, {VU_ACC, VU_MAC_RAW}, MIRROR_CALLS[u][:]})
+	}
+	defer if a.arch == .Wasm32 {native.mirror_begin(a, {})}
 	n_pairs := 0
 	for _, i in pairs {n_pairs += int(in_ext(ext, i))}
 	a.shared_math = a.arch == .Wasm32 && n_pairs > WASM_VU_INLINE_PAIRS
