@@ -126,7 +126,6 @@ tap_present :: proc() -> bool {
 }
 
 // Player on a port and slot, or -1 for an empty socket.
-@(private)
 pad_player :: proc(port, slot: u32) -> int {
 	if port != 0 {return -1}
 	if slot == 0 {return 0}
@@ -403,6 +402,17 @@ padman :: proc(sid: u32, buf: []u8) -> bool {
 		w[3] = 0
 	}
 	return true
+}
+
+// The first libmtaps wait for a server per function, 0x80000901 to
+// 0x80000903, each call's fno 1: the new server's functions 1 to 3.
+MTAP_SID_ROM :: 0x80000901
+
+@(private)
+mtap_servers_rom := [3]Rpc_Server {
+	proc(fno: u32, buf: []u8, send_size: u32) -> bool {return mtap_server(1, buf, send_size)},
+	proc(fno: u32, buf: []u8, send_size: u32) -> bool {return mtap_server(2, buf, send_size)},
+	proc(fno: u32, buf: []u8, send_size: u32) -> bool {return mtap_server(3, buf, send_size)},
 }
 
 // mtapman: arguments and results are words of the 128-byte buffer.

@@ -2399,6 +2399,19 @@ test_padman_rom :: proc() {
 	n = le(d)
 	iop.pad_update()
 	check(w[3] == 1 && le(d) == n, "rom padman: Close")
+
+	// The multitap library of that time: a server per function.
+	iop.pads[1].connected = true
+	defer iop.pads[1].connected = false
+	mtap :: proc(sid: u32, port: u32) -> u32 {
+		b: [128]u8
+		w := ([^]u32)(&b)
+		w[0] = port
+		check(iop.sif.servers[sid] != nil && iop.sif.servers[sid](1, b[:], 4), "rom mtapman: served")
+		return w[1]
+	}
+	check(mtap(0x80000901, 2) == 1 && mtap(0x80000903, 0) == 1 && mtap(0x80000903, 1) == 0, "rom mtapman: PortOpen, GetConnection")
+	check(iop.pad_player(0, 1) == 1 && mtap(0x80000902, 2) == 1 && iop.pad_player(0, 1) == -1, "rom mtapman: a second player only while its port is open")
 }
 
 test_padman :: proc() {
