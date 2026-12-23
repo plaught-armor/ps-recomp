@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#5a5a55">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ps-recomp test">
+<meta name="format-detection" content="telephone=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'">
+<title>ps-recomp test</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="page.css">
+<link rel="stylesheet" href="phone.css">
+<script type="module" src="play.js"></script>
+</head>
+<body>
+<main>
+<h1>ps-recomp player</h1>
+<p id="isolation" hidden></p>
+<p>Plays a disc image in this tab. The disc is read here and nothing is
+sent anywhere.</p>
+<p>A disc you start is kept in this browser's storage for this site, so it
+can be played again without picking it; Forget removes it. Settings and
+memory cards are kept there too, as the game writes them, and where you were
+in the game, each minute and when you leave the page: Continue goes on from
+there.</p>
+<ul id="states" hidden></ul>
+<ul id="stored" hidden></ul>
+<label id="drop">
+<input id="disc" type="file" multiple>
+<span>Pick or drop a disc image (.iso, .bin, or a .cue with its track files)</span>
+</label>
+<p id="convert" hidden><span id="convert-text"></span> <button id="skip" type="button">Skip</button></p>
+<p id="copy" hidden><span id="copy-text"></span> <button id="nocopy" type="button">Play without storing it</button></p>
+<p id="picked"></p>
+<p><button id="start" type="button" disabled>Start</button></p>
+<p><button id="report" type="button" disabled>Save a report</button>
+<button id="send" type="button" disabled>Send game data</button></p>
+<dialog id="send-dialog">
+<form method="dialog">
+<h2>Send game data</h2>
+<p>This opens a new GitHub issue in another tab and downloads
+<code id="send-name"></code>, for you to drag into the issue. The issue
+is <strong>public</strong>, under your GitHub account, and nothing is sent
+until you submit it there.</p>
+<p>The file is <span id="send-size"></span>: what this run saw of the game
+(addresses, counts, hashes, the system calls it made), never the
+game&rsquo;s own bytes, your file names or your browser. Its first rows:</p>
+<pre id="send-rows"></pre>
+<p>The issue:</p>
+<pre id="send-body"></pre>
+<p><button id="send-cancel" value="cancel">Cancel</button>
+<button id="send-ok" value="ok">Open issue</button></p>
+</form>
+</dialog>
+<canvas id="screen" tabindex="0"></canvas>
+<p id="kept" hidden></p>
+<pre id="log"></pre>
+<p id="commit">Built from ps-recomp <code id="sha">?</code>.</p>
+</main>
+<!-- The phone's page (phone.js, phone.css), in place of the one above; a
+test version's page on every device. -->
+<div id="phone" hidden>
+<canvas id="ph-launcher" aria-hidden="true" hidden></canvas>
+<div id="ph-ring" hidden></div>
+<div id="ph-list" hidden></div>
+<div id="ph-safe"></div>
+<section id="ph-home">
+<header id="ph-top">
+<div><h1>Your games</h1><p id="ph-count"></p></div>
+<div id="ph-sel" aria-live="polite"><h2></h2><p></p><p id="ph-sel-note"></p></div>
+</header>
+<div id="ph-scroll">
+<div id="ph-refused" class="ph-card ph-bad" role="alert" hidden></div>
+<ul id="ph-discs" aria-label="Your games"><li id="ph-insert" class="ph-item"><label id="ph-pick"><input id="ph-disc" type="file" multiple aria-label="Insert a disc"><i class="ph-cd"></i><span>Insert a disc</span></label></li></ul>
+<button id="ph-continue" type="button" hidden><canvas width="320" height="240"></canvas><span><b></b><i></i><small></small></span></button>
+<div id="ph-hint" class="ph-card" hidden>
+<h2 id="ph-hint-title"></h2>
+<p id="ph-hint-text"></p>
+<div class="ph-row"><button id="ph-install" type="button" class="ph-main" hidden>Install</button>
+<button id="ph-hint-no" type="button">Not now</button></div>
+</div>
+<p id="ph-first" class="ph-card" hidden></p>
+</div>
+<footer id="ph-foot">
+<button id="ph-go" type="button" aria-keyshortcuts="Enter"><kbd aria-hidden="true"></kbd><span>Play</span></button>
+<button id="ph-opts-open" type="button" aria-keyshortcuts="S"><kbd aria-hidden="true"></kbd><span>Options</span></button>
+<button id="ph-saves-open" type="button" aria-keyshortcuts="A"><kbd aria-hidden="true"></kbd><span>Saves</span></button>
+<button id="ph-page" type="button" aria-keyshortcuts="PageDown" hidden><kbd aria-hidden="true"></kbd><span>Page</span></button>
+<p id="ph-version" hidden></p>
+</footer>
+</section>
+<section id="ph-busy" hidden>
+<div id="ph-room" aria-hidden="true"></div>
+<div id="ph-busy-say">
+<h2 id="ph-busy-step"></h2>
+<p id="ph-busy-title"></p>
+<progress id="ph-busy-bar" max="1"></progress>
+<p id="ph-busy-text"></p>
+<p id="ph-busy-note"></p>
+<div class="ph-row"><button id="ph-busy-stop" type="button"></button>
+<button id="ph-busy-direct" type="button" hidden>Play without storing it</button></div>
+</div>
+</section>
+<section id="ph-stage" hidden>
+<div id="ph-body"></div>
+<div id="ph-picture"></div>
+<div id="ph-pad"></div>
+<button id="ph-menu-open" type="button"><i></i><span>Menu</span></button>
+<p id="ph-toast" role="status" hidden></p>
+<div id="ph-edit" hidden>
+<p id="ph-edit-name"></p>
+<div class="ph-row"><button id="ph-edit-less" type="button" aria-label="Smaller">&minus;</button>
+<button id="ph-edit-more" type="button" aria-label="Larger">+</button>
+<button id="ph-edit-off" type="button">Hide</button></div>
+<label>Visibility <input id="ph-opacity" type="range" min="0.15" max="1" step="0.05"></label>
+<label>Size of all <input id="ph-size" type="range" min="0.8" max="1.3" step="0.05"></label>
+<div class="ph-row"><button id="ph-edit-reset" type="button">Reset</button>
+<button id="ph-edit-done" type="button" class="ph-main">Done</button></div>
+</div>
+</section>
+<section id="ph-menu" class="ph-over" hidden>
+<div class="ph-sheet">
+<h2 id="ph-menu-title">Paused</h2>
+<p id="ph-menu-text" hidden></p>
+<p id="ph-kept" role="status" hidden></p>
+<button id="ph-resume" type="button">Resume</button>
+<button id="ph-edit-open" type="button">Move and size controls</button>
+<button id="ph-quit" type="button">Quit game</button>
+<div id="ph-options">
+<label class="ph-opt"><span>Stick follows the thumb</span><input id="ph-floating" type="checkbox"></label>
+<label class="ph-opt"><span>Stick dead zone</span><input id="ph-dead" type="range" min="0" max="0.4" step="0.02"></label>
+<label class="ph-opt" id="ph-opt-vibrate"><span>Vibration</span><input id="ph-vibrate" type="checkbox"></label>
+<label class="ph-opt" id="ph-opt-full"><span>Full screen</span><input id="ph-full" type="checkbox"></label>
+<label class="ph-opt" id="ph-opt-turn"><span>Screen</span><select id="ph-turn">
+<option value="auto">Turns with the phone</option><option value="landscape">Always sideways</option><option value="portrait">Always upright</option></select></label>
+<label class="ph-opt" id="ph-opt-loud"><span>Sound in silent mode</span><input id="ph-loud" type="checkbox"></label>
+</div>
+<button id="ph-report" type="button">Save a report</button>
+<button id="ph-send" type="button">Send game data</button>
+<details><summary>Log</summary><div id="ph-log"></div></details>
+</div>
+</section>
+<section id="ph-opts" class="ph-over" role="dialog" aria-label="Options" hidden>
+<div class="ph-sheet">
+<h2>Options</h2>
+<h3></h3>
+<button id="ph-anew" type="button">Start over</button>
+<div id="ph-more"></div>
+<button id="ph-drop" type="button" class="ph-bad">Remove this disc</button>
+<details id="ph-help"><summary>Help</summary>
+<p>Make a disc image from your own disc on a computer, put it on this device
+(or in a cloud drive its file app shows), then pick <b>Insert a disc</b>: an
+.iso or .bin file, or a .cue and its .bin files together.</p>
+<p>The disc is copied into this browser, on this device. Nothing is sent
+anywhere.</p>
+<p>Your place in a game is kept each time you pause it, leave this page or
+play for a minute: <b>Play</b> goes on from there. <b>Start over</b> starts the
+game from its beginning, with the saves on its memory card.</p>
+<p>A game controller works too, here and in a game; the touch controls hide
+while one is connected. On a keyboard the arrow keys move, Enter is Play, S is
+Options, A is Saves and Escape goes back.</p>
+<p id="ph-silent">No sound? An iPhone in silent mode silences web games too: check the
+switch on its side, or Silent Mode in Control Centre. The game&rsquo;s menu
+can turn that off.</p>
+</details>
+<p id="ph-built"></p>
+<button id="ph-opts-close" type="button">Back<kbd class="keys" aria-hidden="true">Esc</kbd></button>
+</div>
+</section>
+<section id="ph-about" class="ph-over" hidden>
+<div class="ph-sheet"><h2>Help</h2><div></div><button id="ph-about-close" type="button">Back</button></div>
+</section>
+<section id="ph-extra" class="ph-over" hidden>
+<div class="ph-sheet"><h2>Game options</h2><div></div><button id="ph-extra-close" type="button">Back</button></div>
+</section>
+<section id="ph-app" class="ph-over" hidden>
+<div class="ph-sheet"><h2></h2><div></div><button id="ph-app-close" type="button">Back</button></div>
+</section>
+<section id="ph-remove" class="ph-over" role="alertdialog" aria-label="Remove this disc?" hidden>
+<div class="ph-sheet">
+<h2>Remove this disc?</h2>
+<h3></h3>
+<p>Its copy in this browser and your place in the game are lost. The saves on its memory cards are kept.</p>
+<button id="ph-keep" type="button">Keep</button>
+<button id="ph-drop-yes" type="button" class="ph-bad">Remove</button>
+</div>
+</section>
+<section id="ph-saves" class="ph-over" role="dialog" aria-label="Saves" hidden>
+<div class="ph-sheet">
+<h2>Saves</h2>
+<h3></h3>
+<div class="ph-save"><canvas width="320" height="240"></canvas><p>Place in the game<span id="ph-save-place"></span></p></div>
+<p class="ph-value">Memory card 1<span id="ph-save-card1"></span></p>
+<p class="ph-value">Memory card 2<span id="ph-save-card2"></span></p>
+<button id="ph-saves-close" type="button">Back<kbd class="keys" aria-hidden="true">Esc</kbd></button>
+</div>
+</section>
+<section id="ph-chosen" class="ph-over" role="dialog" aria-label="The disc you picked" hidden>
+<div class="ph-sheet">
+<h2></h2><p></p>
+<button id="ph-play-on" type="button" hidden></button>
+<button id="ph-play" type="button">Play</button>
+<button id="ph-unpick" type="button">Cancel</button>
+</div>
+</section>
+<section id="ph-problem" class="ph-over" role="alertdialog" aria-label="A problem" hidden>
+<div class="ph-sheet">
+<h2></h2><p></p>
+<div class="ph-row"></div>
+</div>
+</section>
+</div>
+</body>
+</html>

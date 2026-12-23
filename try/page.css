@@ -1,0 +1,18 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0; }
+main { max-width: 48rem; margin: 0 auto; padding: 1rem; }
+#drop { display: block; border: 2px dashed GrayText; border-radius: 0.5rem; padding: 1.5rem; text-align: center; cursor: pointer; }
+#drop.over { border-color: Highlight; }
+#drop input { display: block; margin: 0 auto 0.5rem; }
+#log { min-height: 8rem; max-height: 24rem; overflow: auto; padding: 0.5rem; border: 1px solid GrayText; white-space: pre-wrap; }
+#result a { font-weight: bold; }
+#screen { display: block; width: 100%; aspect-ratio: 4 / 3; margin: 1rem 0; background: #000; }
+#screen:fullscreen { aspect-ratio: auto; height: 100%; }
+#port-note { border: 2px solid Mark; padding: 0.5rem; font-weight: bold; }
+#port-options label { display: block; margin: 0.5rem 0; }
+.gpu-picture { position: relative; }
+.gpu-picture:fullscreen #screen { aspect-ratio: auto; height: 100%; margin: 0; }
+.gpu-screen { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#isolation { border: 2px solid Mark; padding: 0.5rem; }
+#send-dialog { max-width: 44rem; }
+#send-dialog pre { max-height: 12rem; overflow: auto; padding: 0.5rem; border: 1px solid GrayText; white-space: pre; font-size: 0.8rem; }
