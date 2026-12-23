@@ -349,15 +349,19 @@ exact_add :: proc "contextless" (a, b: f32) -> f32 {
 // radix-4 Booth multiplier that leaves out the carries of its low columns,
 // so that the product can come out one unit of bit 15 short, and then a
 // unit of the last place once it is cut. The order counts: 1 * x can be
-// below x, x * 1 is x. The tree is that of PCSX2's software float (GPLv3); it gives ps2autotests'
-// products (cpu/ee_fpu muldiv) and, through the EFU, all of its ESIN
-// results (vu/lower/efu), which nearest and plain truncation do not.
+// below x, x * 1 is x. The tree is that of PCSX2's software float (GPLv3);
+// it gives ps2autotests' products (cpu/ee_fpu muldiv) and, through the EFU,
+// all of its ESIN results (vu/lower/efu), which nearest and plain truncation
+// do not. It matters only where the bits the cut drops are less than that
+// unit, one product in 256 of random ones: the others leave it out.
 exact_mul :: proc "contextless" (a, b: f32) -> f32 {
 	ua, ub := transmute(u32)a, transmute(u32)b
 	sign := (ua ~ ub) & 0x80000000
 	ea, eb := i32(ua >> 23 & 0xff), i32(ub >> 23 & 0xff)
 	if ea == 0 || eb == 0 {return transmute(f32)sign}
-	m := exact_mantissa(ua & 0x7fffff | 0x800000, ub & 0x7fffff | 0x800000)
+	ma, mb := ua & 0x7fffff | 0x800000, ub & 0x7fffff | 0x800000
+	m := u64(ma) * u64(mb)
+	if m & (m >> 47 != 0 ? 0xffffff : 0x7fffff) < 0x8000 {m = exact_mantissa(ma, mb, m)}
 	e := ea + eb - 127
 	if m >> 47 != 0 {
 		m >>= 1
@@ -368,9 +372,10 @@ exact_mul :: proc "contextless" (a, b: f32) -> f32 {
 	return transmute(f32)(sign | u32(e) << 23 | u32(m >> 23) & 0x7fffff)
 }
 
-// The product of two 24-bit mantissas as exact_mul's multiplier gives it.
+// The product of two 24-bit mantissas, `full` exactly, as exact_mul's
+// multiplier gives it.
 @(private)
-exact_mantissa :: proc "contextless" (a, b: u32) -> u64 {
+exact_mantissa :: proc "contextless" (a, b: u32, full: u64) -> u64 {
 	// Digit i of b, -2 to 2, times a, in place, a negative one as its
 	// complement with the 1 still to add in neg.
 	digit :: #force_inline proc "contextless" (a, b: u32, i: u32) -> (v, neg: u32) {
@@ -407,7 +412,6 @@ exact_mantissa :: proc "contextless" (a, b: u32) -> u64 {
 	l4, h4 := csa(h2, l3, h3)
 	l5, h5 := csa(l2, l4, h4)
 	low := l5 &~ 0x7fff + (h5 + n7) &~ 0x7fff
-	full := u64(a) * u64(b)
 	return full - (u64(low) ~ full) & 0x8000
 }
 
