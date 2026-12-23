@@ -80,8 +80,8 @@ gsc_print :: proc() {
 	if live == nil {return}
 	s := &live.stats
 	n := max(gsc_gpu_n, 1)
-	fmt.eprintfln("gsc: %d submissions, %.2f ms of the GPU's each; %d batches, %d of them on %d pipelines of their own; %d dispatches, %d primitives, %d pixels one by one",
-		gsc_gpu_n, f64(gsc_gpu_ns) / 1e6 / f64(n), s.batches, gsc_special, gsc_compiled, s.dispatches, s.prims, s.serial)
+	fmt.eprintfln("gsc: %d submissions, %.2f ms of the GPU's each; %d batches, %d of them on %d pipelines of their own; %d dispatches, %d primitives, %d pixels in %d ordered steps, %d one by one",
+		gsc_gpu_n, f64(gsc_gpu_ns) / 1e6 / f64(n), s.batches, gsc_special, gsc_compiled, s.dispatches, s.prims, s.ordered, s.steps, s.serial)
 }
 
 // ------------------------------------------------------------- the check

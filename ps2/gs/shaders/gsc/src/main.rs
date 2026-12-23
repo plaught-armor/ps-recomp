@@ -18,7 +18,7 @@ use std::fmt::Write;
 use std::fs;
 
 const MARKS: [u32; 5] = [0xe5c0_a001, 0xe5c0_b003, 0xe5c0_d007, 0xe5c0_c00b, 0xe5c0_f00d];
-const FLAGS: [&str; 7] = ["SOFT", "BIGTRI", "HAS_TRI", "SNAP", "NEEDF", "NEEDZ", "GENERIC"];
+const FLAGS: [&str; 8] = ["SOFT", "BIGTRI", "HAS_TRI", "SNAP", "NEEDF", "NEEDZ", "GENERIC", "ORDERED"];
 
 struct Field {
 	name: String,
@@ -91,7 +91,7 @@ fn calls(src: &str) -> String {
 				continue;
 			}
 			out += &word;
-			if ["SOFT", "BIGTRI", "HAS_TRI", "SNAP"].contains(&word.as_str()) {
+			if ["SOFT", "BIGTRI", "HAS_TRI", "SNAP", "ORDERED"].contains(&word.as_str()) {
 				out += "()";
 			}
 			word.clear();
@@ -193,7 +193,7 @@ fn main() {
 		let b: Vec<u8> = w.iter().flat_map(|w| w.to_le_bytes()).collect();
 		fs::write(format!("{out}/{n}.spv"), b).unwrap();
 	};
-	let draw = format!("{}{core}{}{}{}", prelude(&fields), wgsl("pixel"), wgsl("raster"), wgsl("serial"));
+	let draw = format!("{}{core}{}{}{}{}", prelude(&fields), wgsl("pixel"), wgsl("raster"), wgsl("serial"), wgsl("ordered"));
 	save("draw", specialize(&compile("draw", &draw, false)));
 	let hard = "fn SOFT() -> bool {return false;}\n";
 	save("mem", compile("mem", &format!("{hard}{core}{}", wgsl("mem")), true));

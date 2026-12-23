@@ -400,6 +400,8 @@ generics :: proc(g: ^Gsc) -> bool {
 	gv.fixed[.Serial] = pipeline(gv.draw, "serial", &k) or_return
 	k = generic_key(g, true)
 	gv.generic[1] = pipeline(gv.draw, "raster", &k) or_return
+	k.flags |= 1 << u32(Gsc_Flag.ORDERED)
+	gv.fixed[.Ordered] = pipeline(gv.draw, "ordered", &k) or_return
 	// Local memory starts as the producer's shadow does: zero.
 	gsc_fill(g, nil)
 	return !g.lost
