@@ -221,7 +221,7 @@ test_save_icon :: proc() {
 	}
 
 	// Lit: clear around the model, the texel at half light; the spin a
-	// step a 2 vblanks, 150 a turn; a half turn shows the triangle mirrored
+	// step a vblank, 300 a turn; a half turn shows the triangle mirrored
 	// left to right, and a turn back to the front draws the same picture.
 	half := play.Icon_Light{ambient = {0.5, 0.5, 0.5}}
 	n :: 96
@@ -242,18 +242,18 @@ test_save_icon :: proc() {
 		play.icon_draw(&shaded, 48, 0, 0, context.temp_allocator)
 		check(name, len(shaded.px) == 48 * 48 && raw_data(shaded.px) == kept, "redrawn at another size, kept at the same")
 	}
-	for c in ([?][2]int{{0, 0}, {1, 0}, {2, 1}, {299, 149}, {300, 0}, {301, 0}}) {
+	for c in ([?][2]int{{0, 0}, {1, 1}, {2, 2}, {299, 299}, {300, 0}, {301, 1}}) {
 		check(name, play.icon_spin(u64(c[0])) == c[1], fmt.tprint("spin at vblank", c[0], play.icon_spin(u64(c[0]))))
 	}
-	// A case swings to CASE_ROCK steps each way and back, never further.
+	// A case swings to CASE_ROCK degrees each way and back, never further.
 	for c in ([?][2]int{{0, 0}, {75, play.CASE_ROCK}, {150, 0}, {225, -play.CASE_ROCK}, {300, 0}}) {
-		check(name, play.case_rock(u64(c[0])) == c[1], fmt.tprint("case swing at vblank", c[0], play.case_rock(u64(c[0]))))
+		check(name, abs(play.case_rock(c[0]) - f32(c[1])) < 0.01, fmt.tprint("case swing at step", c[0], play.case_rock(c[0])))
 	}
-	widest := 0
+	widest: f32
 	for v in 0 ..< 300 {
-		widest = max(widest, abs(play.case_rock(u64(v))))
+		widest = max(widest, abs(play.case_rock(v)))
 	}
-	check(name, widest == play.CASE_ROCK, fmt.tprint("case swing widest:", widest))
+	check(name, widest <= play.CASE_ROCK, fmt.tprint("case swing widest:", widest))
 
 	// On disc, under a data directory of the test's own.
 	data, _ := filepath.join({tmp, "icon_data"}, context.temp_allocator)
@@ -295,15 +295,14 @@ test_save_icon :: proc() {
 	check(name, icon.kind == .Case && !icon.cover, fmt.tprint("never played, its case:", icon.kind))
 }
 
-// Twelve games on a 480 x 360 picture, GRID_COLS wide, the last a set of
+// Twelve games on a 480 x 640 picture, GRID_COLS wide, the last a set of
 // two discs: arrows move in two dimensions, stopping at the ends, a page is
 // the grid's rows; Prev_Disc/Next_Disc pick the set's disc round, and do
 // nothing for one disc; a point maps to its block, not a gap or past the
 // last game, and to none on the settings screen. A PS1 icon shows its
 // frames at 11 PAL vblanks each, and the grid's next frame comes when the
-// nearest icon's does; the set's block has its count in the corner; a game
-// with no picture gets a card shaped like its system's case, its title
-// wrapped inside.
+// nearest icon's does; a game with no picture gets a card shaped like its
+// system's case.
 test_launcher_grid :: proc() {
 	name :: "launcher_grid"
 	data, _ := filepath.join({tmp, "grid_data"}, context.temp_allocator)
@@ -326,10 +325,10 @@ test_launcher_grid :: proc() {
 	games[2].title = "Breath of Fire IV Utsurowazaru Mono"
 	games[GAMES - 1].discs = index[GAMES - 1:]
 	l.games = games
-	W, H :: 480, 360
+	W, H :: 480, 640
 	play.launcher_resize(&l, W, H)
 	lo := l.layout
-	check(name, lo.cols == play.GRID_COLS && lo.grid_rows == 3 && lo.block > 0, fmt.tprint("grid:", lo.cols, lo.grid_rows, lo.block))
+	check(name, lo.cols == play.GRID_COLS && lo.grid_rows >= 3 && lo.block > 0, fmt.tprint("grid:", lo.cols, lo.grid_rows, lo.block))
 
 	step :: proc(l: ^play.Launcher, a: play.Action) {_ = play.launcher_step(l, a)}
 	moves := [?]struct {
@@ -361,7 +360,7 @@ test_launcher_grid :: proc() {
 	x11, y11 := at(&l, 11)
 	x12, y12 := at(&l, 12)
 	check(name, play.launcher_block_at(&l, lo.grid_x, lo.list_y) == 0 && play.launcher_block_at(&l, x6 + lo.block - 1, y6 + lo.block - 1) == 6 && play.launcher_block_at(&l, x11, y11) == 11, "blocks by point")
-	check(name, play.launcher_block_at(&l, x6 + lo.block, y6) == -1 && play.launcher_block_at(&l, x6, y6 + lo.block) == -1 && play.launcher_block_at(&l, x12, y12) == -1 && play.launcher_block_at(&l, lo.grid_x - 1, lo.list_y) == -1, "gaps and past the last game")
+	check(name, play.launcher_block_at(&l, x6, y6 + lo.block) == -1 && play.launcher_block_at(&l, x12, y12) == -1 && play.launcher_block_at(&l, lo.grid_x - 1, lo.list_y) == -1, "gaps and past the last game")
 
 	// A 3-frame PS1 icon on game 0, a 2-frame one on game 1.
 	icon, _, _ := play.ps1_icon(ps1_card(), context.temp_allocator)
@@ -397,40 +396,46 @@ test_launcher_grid :: proc() {
 	spun, _ := play.ps2_icon(ps2_ico(0x07, tex), play.ICON_LIGHT_FLAT, context.temp_allocator)
 	l.icons[1] = spun
 	check(name, play.launcher_next_frame(&l) == -1, "an unselected PS2 icon is still")
+	l.vblank = 0
 	play.launcher_select_row(&l, 1)
 	l.vblank = 3
 	check(name, play.launcher_next_frame(&l) == 1, fmt.tprint("the selected PS2 icon's next step:", play.launcher_next_frame(&l)))
 	play.launcher_draw(&l, px)
-	check(name, l.icons[1].step == 1, fmt.tprint("turned to", l.icons[1].step))
+	check(name, l.icons[1].step == 3, fmt.tprint("turned to", l.icons[1].step))
 	play.launcher_select_row(&l, 0)
 	play.launcher_draw(&l, px)
 	check(name, l.icons[1].step == 0 && play.launcher_next_frame(&l) == -1, fmt.tprint("faces front again:", l.icons[1].step))
 	l.icons[1] = {}
 
-	// The set's badge, in its item's bottom right corner; none on game 10.
 	// Games 2 and 3 have no cover: their case cards.
 	l.icons[2], l.icons[3] = {kind = .Case, frames = 1}, {kind = .Case, frames = 1}
 	play.launcher_draw(&l, px)
-	x10, y10 := at(&l, 10)
 	b := lo.block
-	check(name, px[(y11 + b - 1) * W + x11 + b - 1] == 0x14181e && has_color(px, W, x11 + b - 10, y11 + b - 10, 10, 10, 0xd8d8d8), "the set's badge")
-	check(name, px[(y10 + b - 1) * W + x10 + b - 1] != 0x14181e, "no badge on one disc")
-	// Game 2's long title, in white: its second line drawn, nothing right of
-	// its item or below it.
 	x2, y2 := at(&l, 2)
-	k := max(lo.scale / 2, 1)
-	line := (core.FONT_GLYPH + 1) * k
-	check(name, has_color(px, W, x2, y2 + line, b, line, 0xffffff), "a title's second line")
-	check(name, !has_color(px, W, x2 + b, y2, lo.pitch - b, b, 0xffffff) && !has_color(px, W, x2, y2 + b, b, lo.row_pitch - b, 0xffffff), "a title kept inside its item")
-	// Its case, front on: a PS1 one the item's square with a grey spine
-	// strip on its front; a PS2 one (game 3) upright and narrower, its
-	// strip blue, the item clear beside it.
-	check(name, l.icons[2].kind == .Case && px[(y2 + b - 4) * W + x2 + b - 4] == 0x24262c && px[(y2 + b / 2) * W + x2 + 3] == 0xb0b2ba, fmt.tprintf("a PS1 case: %v %6x %6x", l.icons[2].kind, px[(y2 + b - 4) * W + x2 + b - 4], px[(y2 + b / 2) * W + x2 + 3]))
+	// Its case, front on: a PS1 one a square with a dark strip down its front's
+	// left; a PS2 one (game 3) upright and narrower, a blue band on its top,
+	// the item clear beside it. Each its own size in the middle of the item.
+	of := l.view.back
+	box :: proc(px, of: []u32, w, x, y, b: int) -> (x0, x1: int) {
+		row := (y + b / 2) * w
+		x0, x1 = -1, -1
+		for i in x ..< x + b {
+			if d := int(px[row + i] & 255) - int(of[row + i] & 255); abs(d) > 9 {
+				if x0 < 0 {x0 = i}
+				x1 = i
+			}
+		}
+		return
+	}
+	k := f32(b) / play.CASE_BLOCK
+	near :: proc(a: int, b: f32) -> bool {return abs(f32(a) - b) <= 2}
+	x0, x1 := box(px, of, W, x2, y2, b)
+	check(name, near(x1 - x0 + 1, 104 * k) && near(x0 - x2, 10 * k) , fmt.tprintf("a PS1 case: %d to %d of an item %d at %d", x0, x1, b, x2))
 	l.games[3].system = "ps2"
 	play.icon_forget(&l.icons[3])
 	play.launcher_draw(&l, px)
 	x3, y3 := at(&l, 3)
-	fw := (b - 2) * 5 / 7
-	cx := x3 + (b - fw) / 2
-	check(name, px[(y3 + b / 2) * W + x3 + 1] != 0x24262c && px[(y3 + b / 2) * W + x3 + 1] != 0x1e3c9c && px[(y3 + b / 2) * W + cx + 3] == 0x1e3c9c && px[(y3 + b - 4) * W + cx + fw - 4] == 0x24262c, fmt.tprintf("a PS2 case: %6x %6x %6x", px[(y3 + b / 2) * W + x3 + 1], px[(y3 + b / 2) * W + cx + 3], px[(y3 + b - 4) * W + cx + fw - 4]))
+	x0, x1 = box(px, of, W, x3, y3, b)
+	band := px[(y3 + int(8 * k)) * W + x3 + b / 2]
+	check(name, near(x1 - x0 + 1, 82 * k) && band & 255 > 0x30 && band >> 16 & 255 < 0x20, fmt.tprintf("a PS2 case: %d to %d of an item %d at %d, band %6x", x0, x1, b, x3, band))
 }

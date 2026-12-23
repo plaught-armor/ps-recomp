@@ -84,10 +84,10 @@
 //   RDown in entries that overlap, push both axes at once; a name that is
 //   neither a button nor a direction is a bad entry.
 // - launcher: the launcher's steps, settings, picture, dropped files and
-//   runs (test_launcher), a value cut to its width on a rune boundary
-//   (test_launcher_fit), and play.log's plain lines (test_log_strip). The
-//   block grid's moves, disc switch, hit test, PS1 icon frames, badge and
-//   wrapped titles (test_launcher_grid); save icons decoded from a PS1 card
+//   runs (test_launcher), and play.log's plain lines (test_log_strip). The
+//   block grid's moves, disc switch, hit test, PS1 icon frames and cases
+//   (test_launcher_grid); its pictures, its letters, and every device's way
+//   through every screen (look.odin); save icons decoded from a PS1 card
 //   and PS2 icons the test builds, broken ones passed over, and never a
 //   save state's thumbnail (test_save_icon). Cover art (test_covers): names
 //   and URLs, a fake fetcher's kept covers, symlinks, misses and failures,
@@ -261,11 +261,11 @@ main :: proc() {
 	test_log_strip()
 	test_icon_db()
 	test_covers()
-	test_launcher_fit()
 	test_launcher_games()
 	test_launcher()
 	test_save_icon()
 	test_launcher_grid()
+	test_look()
 	if os.remove_all(tmp) != nil {
 		check("", false, fmt.tprintf("cannot remove %s", tmp))
 	}
@@ -1711,7 +1711,7 @@ test_documents :: proc() {
 	// Through the action list: Remove, then Remove where it asks.
 	l.forget = .None
 	_ = play.launcher_step(&l, .Actions)
-	for a in ([]play.Action{.Up, .Ok, .Down, .Ok}) {
+	for a in ([]play.Action{.Up, .Up, .Ok, .Down, .Ok}) {
 		_ = play.launcher_step(&l, a)
 	}
 	discs, loaded = play.library_load(context.temp_allocator)
@@ -1721,17 +1721,17 @@ test_documents :: proc() {
 	play.launcher_add(&l, path)
 	_ = play.launcher_step(&l, .Remove)
 	check(name, l.forget == .None && len(l.discs) == 1 && strings.contains(l.toast, "Only a missing disc"), fmt.tprint("file remove:", l.forget, l.toast))
-	// The action list's Remove asks nothing then: the same toast at once.
+	// Its action list has no Remove at all.
 	_ = play.launcher_step(&l, .Actions)
-	_ = play.launcher_step(&l, .Up)
-	_ = play.launcher_step(&l, .Ok)
-	check(name, l.popup == .None && len(l.discs) == 1 && strings.contains(l.toast, "Only a missing disc"), fmt.tprint("action list file remove:", l.popup, l.toast))
-	// On Android only a tap on the add button, or on an empty library, adds.
+	check(name, !slice.contains(play.launcher_popup_items(&l), play.Popup_Item.Remove), fmt.tprint("a file's action list:", play.launcher_popup_items(&l)))
+	_ = play.launcher_step(&l, .Back)
+	// The blank disc asks for the picker on Android; elsewhere it says how.
+	_ = play.launcher_step(&l, .Right)
+	cmd := play.launcher_step(&l, .Ok)
 	when ODIN_PLATFORM_SUBTARGET == .Android {
-		lo := l.layout
-		check(name, play.launcher_add_at(&l, lo.margin + 1, lo.margin + 2 * lo.line + 3) && !play.launcher_add_at(&l, lo.margin + 1, lo.margin + 1), "add button")
+		check(name, l.insert && cmd == .Add, "insert a disc")
 	} else {
-		check(name, !play.launcher_add_at(&l, l.layout.margin + 1, l.layout.margin + 2 * l.layout.line + 3), "add button off Android")
+		check(name, l.insert && cmd == .None && l.toast == play.INSERT_HOW, fmt.tprint("insert a disc:", l.insert, cmd, l.toast))
 	}
 }
 
@@ -2550,45 +2550,48 @@ test_launcher :: proc() {
 	W, H :: 480, 360
 	play.launcher_resize(&l, W, H)
 	lo := l.layout
-	check(name, lo.scale == 1 && lo.rows > 2, fmt.tprint("layout:", lo))
-	play.launcher_resize(&l, 2 * W + 7, 3 * H)
-	check(name, l.layout.scale == 2, fmt.tprint("scale at 967 x 1080:", l.layout.scale))
-	// A phone (Pixel 8 Pro, 360 dpi): a glyph about 2.5 mm high (at least
-	// 1.8 once whole scales and the value column have their say), the grid
-	// in fewer columns in portrait, every item inside the picture.
-	for c in ([?][3]int{{1008, 2244, 360}, {2244, 1008, 360}, {720, 1280, 320}}) {
+	check(name, lo.rows > 2 && lo.cols == play.GRID_COLS && lo.grid_rows > 0, fmt.tprint("layout:", lo))
+	play.launcher_resize(&l, 1920, 1080)
+	check(name, l.layout.large && l.layout.u > 1.4 && l.layout.u < 1.41, fmt.tprint("points at 1920 x 1080:", l.layout.u))
+	// Phones: letters at least 1.5 mm high (capitals, the smallest size), the
+	// grid in 3 columns upright and 5 on its side, every item on the picture
+	// and above the foot, and the foot's buttons at least 7 mm high.
+	for c in ([?][4]int{{1008, 2244, 360, 3}, {2244, 1008, 360, 5}, {720, 1280, 320, 3}, {1080, 2340, 420, 3}, {2340, 1080, 420, 5}}) {
 		play.launcher_resize(&l, c[0], c[1], f32(c[2]))
 		p := l.layout
 		right := p.grid_x + (p.cols - 1) * p.pitch + p.block
 		bottom := p.list_y + (p.grid_rows - 1) * p.row_pitch + p.block
-		ok := p.scale * 8 * 254 >= c[2] * 18 && right <= c[0] - p.margin && bottom <= p.footer_y && play.launcher_value_chars(&l) >= 8
-		check(name, ok, fmt.tprint("phone layout at", c, p, play.launcher_value_chars(&l)))
+		mm := 25.4 / f32(c[2])
+		ok := p.cols == c[3] && p.small * core.LETTER_CAP * mm >= 1.5 && f32(p.foot_h) * mm >= 7 && p.grid_x >= 0 && right <= c[0] && bottom <= p.footer_y && p.footer_y + p.foot_h <= c[1]
+		check(name, ok, fmt.tprint("phone layout at", c, p))
 	}
-	check(name, play.launcher_scale(1008, 2244, 360) == 4 && play.launcher_scale(1008, 2244, 0) == 2, "phone scale")
-	// A narrow footer drops whole hints, never half of one, buttons counted:
-	// keyboard play 11 cells (Enter keycap 6), settings 13, export 9, page
-	// 15; a pad's 7, 11, 9, 11.
+	// The foot: every button on the picture and none over another, on every
+	// device, at every size; and what each does.
 	{
-		hb, sb: [8]play.Hint
-		all := play.list_hints({}, 1, hb[:])
-		kb := play.hints_for(all, .Keyboard, sb[:])
-		n1, c1 := play.hints_fit(kb, .Keyboard, 26)
-		n2, _ := play.hints_fit(kb, .Keyboard, 25)
-		n3, c3 := play.hints_fit(kb, .Keyboard, 5)
-		n4, c4 := play.hints_fit(kb, .Keyboard, 100)
-		check(name, len(kb) == 4 && n1 == 2 && c1 == 26 && n2 == 1 && n3 == 1 && c3 == 11 && n4 == 4 && c4 == 54, fmt.tprint("footer hints fit", len(kb), n1, c1, n2, n3, c3, n4, c4))
-		pb := play.hints_for(all, .PlayStation, sb[:])
-		np, cp := play.hints_fit(pb, .PlayStation, 100)
-		check(name, np == 4 && cp == 44, fmt.tprint("footer pad hints fit", np, cp))
-		// A missing disc: remove alone (Del, and Y on a pad), and page.
-		gone := play.list_hints({missing = true}, 2, hb[:])
-		check(name, len(gone) == 3 && gone[0].label == "disc" && gone[1].label == "remove" && gone[1].pad[0] == .Pad_Y, fmt.tprint("missing disc hints", gone))
-		// A present document disc: Delete removes it, Y exports, so the pad
-		// shows no remove.
-		doc: play.Library_Disc
-		doc.info[.Path] = play.DOCUMENT_SCHEME + "x"
-		dh := play.list_hints(doc, 1, hb[:])
-		check(name, len(play.hints_for(dh, .Keyboard, sb[:])) == 5 && len(play.hints_for(dh, .Xbox, sb[:])) == 4, "document disc hints")
+		play.launcher_reload(&l, "")
+		for c in ([?][3]int{{480, 360, 0}, {960, 720, 0}, {1920, 1080, 0}, {1080, 2340, 420}, {2340, 1080, 420}}) {
+			play.launcher_resize(&l, c[0], c[1], f32(c[2]))
+			for dev in core.Input_Device {
+				for screen in play.Screen {
+					l.screen = screen
+					fb: [8]play.Foot_Button
+					buttons, _ := play.foot_buttons(&l, dev, fb[:])
+					x := 0
+					for b in buttons {
+						check(name, b.r.x >= x && b.r.x + b.r.w <= c[0], fmt.tprint("a foot button off its place:", c, dev, b))
+						x = b.r.x + b.r.w
+					}
+					least := 3 if screen == .List || c[1] > c[0] else 4
+					check(name, len(buttons) >= least && (screen == .List || buttons[len(buttons) - 1].hint.action == .Back), fmt.tprint("foot:", c, dev, screen, len(buttons)))
+				}
+			}
+		}
+		l.screen = .List
+		hb: [8]play.Hint
+		gone := play.list_hints(false, true, 2, true, hb[:])
+		check(name, len(gone) == 4 && gone[0].label == "Options" && gone[2].label == "Disc" && gone[3].label == "Page", fmt.tprint("missing disc hints", gone))
+		blank := play.list_hints(true, false, 0, false, hb[:])
+		check(name, len(blank) == 1 && blank[0].action == .Ok, "the blank disc's hint")
 	}
 	play.launcher_resize(&l, W, H)
 
@@ -2714,45 +2717,44 @@ test_launcher :: proc() {
 	// The selected item glows: above it, lighter than above the one left of
 	// it, though the background darkens to the right; no box round it.
 	above, beside := px[(lo.list_y - 2) * W + b1 + lo.block / 2], px[(lo.list_y - 2) * W + lo.grid_x + lo.block / 2]
-	check(name, above & 0xff > beside & 0xff + 10 && !has_color(px, W, 0, lo.list_y, W, H - lo.list_y, 0x2c4c70), fmt.tprintf("selected item: %6x over %6x", above, beside))
-	check(name, px[(lo.list_y + lo.block / 2) * W + b1 + lo.block / 2] == 0xff0000, "the item's cover")
-	check(name, has_color(px, W, lo.grid_x, lo.list_y, lo.block, lo.block, 0xffffff), "a game never played: its title")
+	check(name, above & 0xff > beside & 0xff + 10, fmt.tprintf("selected item: %6x over %6x", above, beside))
+	is_red :: proc(c: u32) -> bool {return c >> 16 & 255 > 200 && c >> 8 & 255 < 30 && c & 255 < 30}
+	check(name, is_red(px[(lo.list_y + lo.block / 2) * W + b1 + lo.block / 2]), "the item's cover")
+	light := 0
+	for y in lo.list_y ..< lo.list_y + lo.block {
+		for c in px[y * W + lo.grid_x:][:lo.block] {
+			light += 1 if c & 255 > 130 else 0
+		}
+	}
+	check(name, light > 10, fmt.tprint("a game never played: its title,", light, "light pixels"))
 	// The cover shows only in its item, nowhere larger.
 	reds := 0
 	for c in px {
-		reds += 1 if c == 0xff0000 else 0
+		reds += 1 if is_red(c) else 0
 	}
 	check(name, reds > 0 && reds <= lo.block * lo.block, fmt.tprintf("the cover's %d pixels, a %d item", reds, lo.block))
-	check(name, play.launcher_block_at(&l, b1, lo.list_y) == 1 && play.launcher_block_at(&l, lo.grid_x + lo.block, lo.list_y) == -1 && play.launcher_block_at(&l, b1 + lo.pitch, lo.list_y) == -1 && play.launcher_block_at(&l, 0, lo.list_y) == -1 && play.launcher_row_at(&l, lo.margin, lo.list_y) == -1, "block at a point")
+	check(name, play.launcher_block_at(&l, b1, lo.list_y) == 1 && play.launcher_block_at(&l, lo.grid_x, lo.list_y + lo.block) == -1 && play.launcher_block_at(&l, b1 + lo.pitch, lo.list_y) == -1 && play.launcher_insert_at(&l, b1 + lo.pitch, lo.list_y) && play.launcher_block_at(&l, 0, lo.list_y) == -1 && play.launcher_row_at(&l, lo.margin, lo.list_y) == -1, "block at a point")
 
-	// A title with runes outside ASCII: each such rune one blank cell, the
-	// ASCII after it at its rune's cell, in the header's title line at the
-	// top right, and the cell past the last rune blank.
-	TITLE :: "é中Z-x"
-	l.games[l.game].title = TITLE
-	play.launcher_draw(&l, px)
-	runes := utf8.rune_count_in_string(TITLE)
-	cell := core.FONT_GLYPH * lo.scale
-	bad := glyph_cells(px, W, W - lo.margin - runes * cell, lo.margin, lo.scale, TITLE)
-	check(name, bad == "", fmt.tprint("header title:", bad))
 	// A long title: 2 lines cut at a space, a word too long for its line cut
-	// where the line ends, a space just past the line ending a full one.
-	for c in ([?]struct {
-			title, first, rest: string,
-			cols:               int,
-		}{{"Baldur's Gate Dark Alliance 2", "Baldur's Gate", "Dark Alliance 2", 14}, {"ABCDEFGH", "ABCD", "EFGH", 4}, {"abcd efg", "abcd", "efg", 4}, {" Short ", "Short", "", 9}}) {
-		first, rest := play.title_lines(c.title, c.cols)
-		check(name, first == c.first && rest == c.rest, fmt.tprintf("title lines of %q: %q %q", c.title, first, rest))
+	// inside it, and nothing lost between them.
+	for c in ([?]string{"Baldur's Gate Dark Alliance 2", "ABCDEFGHIJKLMNOPQ", " Short ", "\u98a8\u306e\u3068\u3082\u3057\u3073\u98a8\u306e\u3068\u3082\u3057\u3073", "\u00c9clair \u00e0 No\u00ebl"}) {
+		SIZE, WIDTH :: 20, 130
+		first, rest := play.title_line(c, SIZE, WIDTH)
+		joined := strings.concatenate({first, rest}, context.temp_allocator)
+		spaced := strings.concatenate({first, " ", rest}, context.temp_allocator)
+		whole := strings.trim_space(c)
+		check(name, first != "" && (joined == whole || spaced == whole) && core.letters_width(first, SIZE) <= WIDTH, fmt.tprintf("title line of %q: %q %q", c, first, rest))
 	}
 
-	// Export: Y exports on the list and clears on the settings screen; the
+	// Export: on the list Y is the action list and X the saves, on the
+	// settings screen Y clears and X is the other scope; the
 	// disc goes to <root>/<title as a file name>, then to "<name> 2".
-	check(name, play.launcher_y(&l) == .Export && step(&l, .Export) == .Export, "export a disc")
+	check(name, play.launcher_y(&l) == .Actions && play.launcher_x(&l) == .Saves && step(&l, .Export) == .Export, "export a disc")
 
 	// The action list a long press opens does what the keys do: all discs
 	// settings from the list; there, the other scope, then the list again.
 	_ = step(&l, .Actions)
-	check(name, l.popup == .Actions && len(play.launcher_popup_items(&l)) == len(play.POPUP_LIST), "list action list")
+	check(name, l.popup == .Actions && slice.equal(play.launcher_popup_items(&l), []play.Popup_Item{.Settings, .All_Settings, .Export, .Close}), fmt.tprint("list action list", play.launcher_popup_items(&l)))
 	_ = step(&l, .Down)
 	_ = step(&l, .Ok)
 	check(name, l.popup == .None && l.screen == .Settings && l.scope == .Global, fmt.tprint("action list: all discs:", l.popup, l.screen, l.scope))
@@ -2773,7 +2775,7 @@ test_launcher :: proc() {
 	_ = step(&l, .Back)
 	check(name, l.popup == .None && l.screen == .List, "Back closes the action list")
 	_ = step(&l, .Menu)
-	check(name, play.launcher_y(&l) == .Remove, "Y clears in the settings")
+	check(name, play.launcher_y(&l) == .Remove && play.launcher_x(&l) == .Menu, "Y clears in the settings")
 	_ = step(&l, .Back)
 	ports, _ := filepath.join({tmp, "launcher_ports"}, context.temp_allocator)
 	l.discs[l.sel].info[.Title] = " x/y: z. "
@@ -2788,13 +2790,11 @@ test_launcher :: proc() {
 	_ = os.rename(a, fmt.tprint(a, ".gone"))
 	check(name, play.launcher_reload(&l, a) && l.sel == 0 && l.discs[0].missing, "a missing")
 	check(name, step(&l, .Launch) == .None && l.toast != "" && step(&l, .Menu) == .None && l.screen == .List, "a missing runs")
-	check(name, play.launcher_y(&l) == .Remove && step(&l, .Export) == .None && l.toast != "", "a missing exports")
+	check(name, step(&l, .Export) == .None && l.toast != "", "a missing exports")
 	// The action list's Remove asks first; Back, or Keep, keeps it.
 	for answer in ([]play.Action{.Back, .Ok}) {
 		_ = step(&l, .Actions)
-		for _ in 0 ..< 3 {
-			_ = step(&l, .Down)
-		}
+		check(name, play.launcher_popup_items(&l)[0] == .Remove, "a missing disc's action list")
 		_ = step(&l, .Ok)
 		check(name, l.popup == .Confirm && l.popup_row == 0, fmt.tprint("remove asks:", l.popup, l.popup_row))
 		_ = step(&l, answer)
@@ -2856,10 +2856,7 @@ test_launcher :: proc() {
 	check(name, l.toast == "Already in the library.", fmt.tprintf("a drop after the end: %q", l.toast))
 
 	// At the smallest window each value a choice can take, from wherever it
-	// comes, fits the settings' value column whole, across the window's
-	// width; a value from the environment that is no choice ends in "..."
-	// where it is cut.
-	vc := play.launcher_value_chars(&l)
+	// comes, fits beside its label whole.
 	worst := ""
 	setting_names := core.SETTING_NAMES
 	for row in 0 ..< 2 {
@@ -2867,55 +2864,38 @@ test_launcher :: proc() {
 		for scope in play.Scope {
 			l.scope = scope
 			for c in play.launcher_choices(&l) {
+				room := f32(lo.set.w) - 36 * lo.u - 14 * lo.u - core.letters_width(c.label, lo.body)
 				for v in c.values {
-					for from in 0 ..< 3 {
-						l.settings, l.global = {}, {}
-						switch from {
-						case 0:
-							l.settings.set, l.settings.value[c.setting] = {c.setting}, v
-						case 1:
-							l.global.set, l.global.value[c.setting] = {c.setting}, v
-						case 2:
-							when ODIN_OS == .Windows {
-								if v == "" {continue}
-							}
-							os.set_env(core.env_name(setting_names[c.setting]), v)
-						}
-						t, _ := play.launcher_setting_text(&l, c)
-						if len(t) > vc {
-							worst = t
-						}
-						os.unset_env(core.env_name(setting_names[c.setting]))
+					l.settings, l.global = {}, {}
+					l.settings.set, l.settings.value[c.setting] = {c.setting}, v
+					t, _, _ := play.launcher_setting_value(&l, c)
+					if core.letters_width(t, lo.body) > room {
+						worst = t
 					}
+				}
+				from := fmt.tprintf("set by %s", core.env_name(setting_names[c.setting]))
+				if core.letters_width(from, lo.small) > room {
+					worst = from
 				}
 			}
 		}
 	}
-	check(name, vc > 0 && worst == "", fmt.tprintf("a value cut at %d: %q", vc, worst))
-	l.scope = .Global
-	os.set_env(core.env_name("SCALE"), "a value no choice has, set by hand")
-	text, _ = play.launcher_setting_text(&l, play.GLOBAL_CHOICES[2])
-	cut := play.launcher_fit(text, vc)
-	check(name, len(text) > vc && len(cut) == vc && strings.has_suffix(cut, "...") && strings.has_prefix(text, cut[:vc - 3]), fmt.tprintf("a long value cut: %q", cut))
-	// A value of 3-byte runes: its cut falls inside a rune's bytes unless it
-	// is made on a rune boundary, and still ends in "...".
-	os.set_env(core.env_name("SCALE"), strings.repeat("€", vc, context.temp_allocator))
-	text, _ = play.launcher_setting_text(&l, play.GLOBAL_CHOICES[2])
-	cut = play.launcher_fit(text, vc)
-	check(name, utf8.rune_count_in_string(text) > vc && utf8.valid_string(cut) && utf8.rune_count_in_string(cut) == vc && strings.has_suffix(cut, "...") && strings.has_prefix(text, cut[:len(cut) - 3]), fmt.tprintf("a long value of 3-byte runes cut: %q", cut))
-	os.unset_env(core.env_name("SCALE"))
+	check(name, worst == "", fmt.tprintf("a value too wide: %q", worst))
 	check(name, play.launcher_reload(&l, "") && step(&l, .Menu) == .None, "back to the disc's settings")
 	play.launcher_draw(&l, px)
-	lo = l.layout
-	check(name, px[lo.list_y * W + lo.margin] == 0x2c4c70 && px[lo.list_y * W + lo.margin + lo.wide_w - 1] == 0x2c4c70 && px[0] == 0x14181e, "the settings rows take the window's width, on the dark background")
 	_ = step(&l, .Back)
 
 	// A window too short for every row: the grid scrolls by its rows and the
 	// settings by theirs to keep the selected one in view, and a point maps
 	// through the scroll.
-	play.launcher_resize(&l, W, lo.list_y + 4 * lo.line + lo.margin)
+	for h := H; h > 150; h -= 10 {
+		play.launcher_resize(&l, 600, h)
+		if l.layout.grid_rows == 1 {
+			break
+		}
+	}
 	lo = l.layout
-	check(name, lo.rows == 2 && lo.grid_rows == 1 && len(l.games) == 6, fmt.tprintf("a short window: %d rows, %d grid rows, %d games", lo.rows, lo.grid_rows, len(l.games)))
+	check(name, lo.rows >= 2 && lo.rows < 5 && lo.grid_rows == 1 && len(l.games) == 6, fmt.tprintf("a short window: %d rows, %d grid rows, %d games", lo.rows, lo.grid_rows, len(l.games)))
 	play.launcher_select_row(&l, 0)
 	_ = step(&l, .Down)
 	check(name, l.game == 5 && l.top == 1 && play.launcher_block_at(&l, lo.grid_x, lo.list_y) == 5 && play.launcher_block_at(&l, lo.grid_x + lo.pitch, lo.list_y) == -1, fmt.tprintf("grid scrolled: game %d top %d", l.game, l.top))
@@ -2923,16 +2903,17 @@ test_launcher :: proc() {
 	check(name, l.game == 0 && l.top == 0, fmt.tprintf("grid page up: game %d top %d", l.game, l.top))
 	_ = step(&l, .Menu)
 	_ = step(&l, .Menu)
-	_ = step(&l, .Down)
-	_ = step(&l, .Down)
-	_ = step(&l, .Down)
-	check(name, l.scope == .Global && l.row == 3 && l.row_top == 2 && play.launcher_row_at(&l, lo.margin, lo.list_y + lo.line) == 3, fmt.tprintf("settings scrolled: row %d top %d", l.row, l.row_top))
+	lo = l.layout
 	for _ in 0 ..< 4 {
+		_ = step(&l, .Down)
+	}
+	check(name, l.scope == .Global && l.row == 4 && l.row_top == 5 - lo.rows && play.launcher_row_at(&l, lo.set.x + 1, lo.set_y + (lo.rows - 1) * lo.row_h + 1) == 4, fmt.tprintf("settings scrolled: row %d top %d", l.row, l.row_top))
+	for _ in 0 ..< 5 {
 		_ = step(&l, .Up)
 	}
-	check(name, l.row == 5 && l.row_top == 4, fmt.tprintf("settings up past the top: row %d top %d", l.row, l.row_top))
+	check(name, l.row == 5 && l.row_top == 6 - lo.rows, fmt.tprintf("settings up past the top: row %d top %d", l.row, l.row_top))
 	_ = step(&l, .Page_Up)
-	check(name, l.row == 3 && l.row_top == 3, fmt.tprintf("settings page up: row %d top %d", l.row, l.row_top))
+	check(name, l.row == 5 - lo.rows && l.row_top == l.row, fmt.tprintf("settings page up: row %d top %d", l.row, l.row_top))
 	_ = step(&l, .Back)
 	play.launcher_resize(&l, W, H)
 
@@ -2945,69 +2926,6 @@ test_launcher :: proc() {
 	_ = os.write_entire_file(not_disc, transmute([]u8)string("not a disc"))
 	ok, last = play.run_disc(self, not_disc, l.discs[0].id, l.discs[0].id)
 	check(name, !ok && strings.contains(last, "is not a disc image"), fmt.tprintf("failed run: %v %q", ok, last))
-}
-
-LAUNCHER_TEXT :: 0xf0d048 // the launcher's selected title color
-GLYPH_CELL :: core.FONT_GLYPH * core.FONT_GLYPH
-
-// Check the launcher text str drawn at (x, y) of a picture stride pixels
-// wide, cell by cell against the font: a rune outside ASCII and the cell
-// past the last rune blank. A pixel is lit when it is the launcher's
-// selected title color. Returns "" or the first cell that differs.
-glyph_cells :: proc(px: []u32, stride, x, y, scale: int, str: string) -> string {
-	k := 0
-	for r in str {
-		want: [GLYPH_CELL]u32
-		if r < 0x80 {
-			core.font_glyph(want[:], core.FONT_GLYPH, u8(r), 0, 0, LAUNCHER_TEXT)
-		}
-		if !glyph_cell_is(px, stride, x + k * core.FONT_GLYPH * scale, y, scale, want) {
-			return fmt.tprintf("cell %d (%q)", k, r)
-		}
-		k += 1
-	}
-	if !glyph_cell_is(px, stride, x + k * core.FONT_GLYPH * scale, y, scale, {}) {
-		return fmt.tprintf("cell %d past the end", k)
-	}
-	return ""
-}
-
-// One cell of glyph_cells: lit where want is, unlit elsewhere.
-glyph_cell_is :: proc(px: []u32, stride, x, y, scale: int, want: [GLYPH_CELL]u32) -> bool {
-	for row in 0 ..< core.FONT_GLYPH * scale {
-		for col in 0 ..< core.FONT_GLYPH * scale {
-			lit := px[(y + row) * stride + x + col] == LAUNCHER_TEXT
-			if lit != (want[(row / scale) * core.FONT_GLYPH + col / scale] != 0) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// launcher_fit at every width from 0 to past the whole string, of strings of
-// 1-, 2-, 3- and 4-byte runes and a mix: valid UTF-8, at most the width in
-// runes, the string itself when it fits, else its first runes and "..." (or
-// only its first runes under 3).
-test_launcher_fit :: proc() {
-	name :: "launcher_fit"
-	strs := [?]string{"abcdefgh", "éèêëàâîï", "€₤₹₩₽₴₦₱", "😀😁😂🤣😃😄😅😆", "a€é😀b€é😀c", ""}
-	for str in strs {
-		count := utf8.rune_count_in_string(str)
-		for n in 0 ..= count + 2 {
-			cut := play.launcher_fit(str, n)
-			runes := utf8.rune_count_in_string(cut)
-			ok := utf8.valid_string(cut) && runes <= n
-			if count <= n {
-				ok &&= cut == str
-			} else if n < 3 {
-				ok &&= runes == n && strings.has_prefix(str, cut)
-			} else {
-				ok &&= runes == n && strings.has_suffix(cut, "...") && strings.has_prefix(str, cut[:len(cut) - 3])
-			}
-			check(name, ok, fmt.tprintf("%q cut to %d: %q", str, n, cut))
-		}
-	}
 }
 
 // The launcher's list from a fixed library (library_games): the player's
