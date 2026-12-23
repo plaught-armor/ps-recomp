@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Device speed check</title>
-<meta name="claude:search" content="A speed test for phones, tablets and computers. Press one button and in about a minute it says how fast the device runs converted PlayStation 2 style code, draws a test picture with WebGPU, and handles memory and storage. Two optional tests: a one-minute comparison of ways to run, and a 20-minute heat test that charts slowdown. Teal page, orange button. Also: phone benchmark, performance test.">
+<meta name="claude:search" content="A graphics speed test for phones, tablets and computers. Press one button and in under two minutes it draws recorded PlayStation 2 style scenes with WebGPU, checks every picture is right, and says how long a frame takes. The result can be copied as text. An optional ten-minute test shows whether the device slows down when warm. Teal page, orange button. Also: phone benchmark, WebGPU test.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="speed.css">
 </head>
@@ -11,78 +11,43 @@
 <main>
 <header class="band" id="hero">
 	<div>
-		<h1>Could this device play PS2 games from a web page?</h1>
-		<p id="lead">Press the button and keep this page open for about a minute. It runs PS2-style code, draws the picture you see here, and checks memory and storage. No game is included.</p>
+		<h1>How fast does this device draw PS2 graphics?</h1>
+		<p id="lead">This draws six recorded scenes with our PS2 graphics chip, checks each picture, and times it. It takes under two minutes. Keep the page open.</p>
 		<button id="start" class="go">Start the test</button>
-		<p id="note" class="soft">Works on phones, tablets and computers. Nothing leaves this device unless you choose to send it.</p>
+		<p id="note" class="soft" role="status">About 8 MB to load. Nothing is sent anywhere.</p>
+		<div class="bar" id="bar" role="progressbar" aria-label="Test progress" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
 	</div>
-	<canvas id="picture" width="640" height="448" role="img" aria-label="The test picture: overlapping rounded tiles in teal, rust and sand"></canvas>
+	<canvas id="picture" width="640" height="480" role="img" aria-label="The scene being drawn"></canvas>
 </header>
-
-<section class="band deep" id="running" hidden>
-	<h2 id="now">Getting ready</h2>
-	<div class="bar" role="progressbar" aria-label="Test progress" aria-valuemin="0" aria-valuemax="100" id="bar"><i></i></div>
-	<ol id="steps"></ol>
-</section>
 
 <section class="band bone" id="result" hidden>
 	<p id="kept" hidden></p>
 	<h2 id="verdict"></h2>
 	<p id="why"></p>
-	<div id="budget"></div>
-	<dl id="big"></dl>
-	<p id="honest"></p>
+	<ul id="scenes"></ul>
+	<p id="how"></p>
 </section>
 
-<section class="band deep" id="ways" hidden>
+<section class="band deep" id="send" hidden>
 	<div>
-		<h2>Find the best way to run</h2>
-		<p>Phones can slow a program down for resting between frames. This runs the same work in up to eight ways, six seconds each, in a shuffled order. It takes about a minute. Keep the page open.</p>
-		<p><button id="ways-go" class="go">Find the best way</button></p>
-		<p id="ways-said" role="status"></p>
+		<h2>Send the result</h2>
+		<p>It holds the names of the browser and the graphics chip, and the times. Nothing else about you or the device.</p>
+		<p><button id="copy" class="go">Copy result</button></p>
+		<p id="said" role="status"></p>
 	</div>
-	<ul id="ways-list"></ul>
+	<pre id="text" tabindex="0"></pre>
 </section>
 
 <section class="band" id="heat" hidden>
-	<div>
-		<h2>Does it slow down when it gets warm?</h2>
-		<p id="heat-text">This repeats one made-up game frame 60 times a second for up to 20 minutes and counts the frames that keep up, in the best way found above. Take the device off its charger, and set the screen to stay on if you can. If it locks, the test waits and carries on.</p>
-		<p><button id="heat-go" class="go">Start the heat test</button></p>
-	</div>
-	<div id="heat-live" hidden>
-		<p class="huge"><b id="heat-now">0%</b> <span id="heat-note">on time in the last 30 seconds</span></p>
-		<svg id="chart" role="img" aria-label="Frames on time in each 30 seconds"></svg>
-		<p id="heat-ms" class="soft"></p>
-	</div>
-</section>
-
-<section class="band deep" id="save" hidden>
-	<div>
-		<h2>Save or send the result</h2>
-		<p>This is everything the result holds. It has no name, no account, no location and no address.</p>
-		<p id="model-row"><label for="model">Which device is it?</label><select id="model"></select><span id="model-said" class="soft"></span></p>
-		<div class="row"><button id="keep" class="go" hidden>Save this result</button><button id="copy" class="go">Copy the result</button></div>
-		<p id="unsaved" class="soft"></p>
-		<p id="said" role="status"></p>
-		<p class="soft" id="pass">Know someone with a different phone? Send them this page. They press Start, then Copy the result, and paste it back to you.</p>
-	</div>
-	<pre id="exact" tabindex="0"></pre>
-</section>
-
-<section class="band" id="others" hidden>
-	<h2>Saved results</h2>
-	<div class="scroll"><table><thead><tr><th>Device</th><th>Code</th><th>Drawing</th><th>Memory</th></tr></thead><tbody id="rows"></tbody></table></div>
-</section>
-
-<section class="band deep" id="more" hidden>
-	<h2>Find the memory limit</h2>
-	<p>The quick test stops early to be safe. This goes on until the browser refuses. On a phone the browser may close and reload the page: that is an answer too, and the result is kept.</p>
-	<p><button id="memory-go" class="line">Look for the limit</button> <span id="memory-said" role="status"></span></p>
+	<h2>Does it slow down when it gets warm?</h2>
+	<p>This draws the hardest scene for up to 10 minutes. Take the device off its charger first.</p>
+	<p><button id="heat-go" class="line">Start the warm test</button></p>
+	<p id="heat-said" role="status"></p>
+	<ol id="heat-bars" aria-label="Frames ready in time in each 30 seconds"></ol>
 </section>
 
 <footer class="band soft">
-	<p>The code test is ps-recomp's own converter and runtime, running small programs written for this page. The picture is drawn by a stand-in for the PS2's graphics chip. Real games mix these differently, so this is a guide and not a promise.</p>
+	<p>Five scenes were recorded from free test discs made for this project, and one is made up to be heavy. No game is included. Real games draw other things, so this is a guide and not a promise.</p>
 </footer>
 </main>
 <script type="module" src="speed.js"></script>

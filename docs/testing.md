@@ -114,8 +114,6 @@ odin build tests/ps2_mod -collection:ps=. -target:wasi_wasm32 -target-features:a
 node tests/ps2_mod/run.mjs ps2_mod.wasm
 odin build tests/ee_flat_learn -collection:ps=. -target:wasi_wasm32 -target-features:atomics,bulk-memory -extra-linker-flags:"--export-table --growable-table --shared-memory --import-memory --export-memory --max-memory=4294967296" -out:ee_flat_learn.wasm
 node tests/ee_flat_learn/run.mjs ee_flat_learn.wasm
-odin build tests/speed -collection:ps=. -target:wasi_wasm32 -target-features:simd128,bulk-memory -extra-linker-flags:"--export-table --growable-table --export-memory --max-memory=1073741824 --export=speed_ee --export=speed_vu --export=speed_check" -out:speed.wasm
-node tests/speed/run.mjs speed.wasm
 odin run tests/ps2_mod_elf -collection:ps=.
 odin run tests/ps2_mod_elf -collection:ps=. -- interp
 odin run tests/ps2_mod_elf -collection:ps=. -- native
@@ -205,7 +203,7 @@ from the jobs beside it.
 | `capture` | Not a test: a child process's output through temp files, for the tests that run themselves or a tool; `os.process_exec` can drop a child's last output under load |
 | `vu_rz` | x86-64 only: SSE addps, mulps and the MADD/MSUB guard under MXCSR round toward zero, as recomp/vu's round_zero spans emit them, against ps2_add and ps2_mul |
 | `vu_text` | `.vutext`'s programs as the conversion finds them: a bundle of MPGs that cannot be placed from micro address 0 is left out and the scan goes on; a conversion whose VU half fails (a bad capture, a bad `.vutext`) still writes the EE blob, and the VU programs alone fail |
-| `speed` | The converted code the speed page (`web/speed`, below) times, on a memory that is not shared: two EE programs in C and a VU1 vertex program, converted in the module itself, leave the checksums, instruction counts and GIF packet the interpreter does, before and after timed runs (`run.mjs`, Node 22 or newer) |
+| `speed` | The speed page (`web/speed`, below) in Chromium with Playwright on SwiftShader, served without headers in a sandboxed frame; not in the block above, since it needs a browser and minutes. `node tests/speed/page.mjs <page dir> <shots dir> [--frames n] [--scenes a,b]`: each scene's picture is the software GS's, the copied text is the text shown, a fault put into a shader is said first with its wrong pixels, and without WebGPU the page says so. `webkit.py` looks at the last in WebKitGTK |
 | `spu` | SPU2 voices through the port API, sound RAM in snapshots |
 | `ps2_kernel` | EE kernel threads, ExecPS2, SetVSyncFlag, EnableCache and DisableCache, FlushCache's text check |
 | `ee_flush` | The call table as RAM has it (wasm32's FlushCache check), on a synthetic table: a changed first word of any of a function's entries clears all of that function's entries and no other's, the word back brings them back, the result depends on RAM alone, and the held table is written while dispatch is off |
@@ -649,29 +647,38 @@ mismatched load is fatal.
 
 ## The speed page
 
-`web/speed` is a page that tells how fast a phone or computer is at this
-project's kind of work, with no game: one button, about a minute, then an
-optional 20-minute heat test. It times code the converter makes in the page
-(`tests/speed`), a WebGPU stand-in for a tile rasterizer
-(`web/speed/raster.js`, checked pixel by pixel against plain JavaScript),
-how much memory a `WebAssembly.Memory` holds, and storage. It needs no
+`web/speed` is a page that answers one question: how long does this device's
+graphics chip take to draw a PS2 frame? One button, under two minutes on a
+device that keeps up, no game in it. It plays packed GS streams
+(docs/gs-stream.md, `web/speed/streams.js`) on the play page's WebGPU GS,
+compares the last picture and local memory with the software GS's by hash,
+and times each scene with the generic shaders and with its own, back to back
+and paced at 60 Hz, with `feedback` "exact" and, where that changes the work,
+"fast". A wrong picture is said before any time, with the first wrong frame
+and its pixels as `tests/gs_stream/gs.mjs` draws them. It needs no
 cross-origin isolation, no service worker and nothing from other hosts:
 
 ```sh
-web/speed/build.sh <out dir>    # OPT=-o:minimal for a quick try
+web/speed/build.sh <out dir>
 python3 -m http.server -d <out dir>
 ```
 
-The result stays in the browser until its reader presses Copy, or Save where
-the page is a claude.ai artifact with a database (a document of `results`
-each). The page's frame is made up: 2.49 million EE instructions, 15,040 VU1
-vertices and 8 full screens of drawing. It says nothing yet about a real
-game's frame, which nobody has measured in these units.
+Nothing leaves the browser but by Copy result, which holds the browser's and
+the graphics chip's names and the times.
 
-`tests/speed/guest/build.sh` rebuilds the EE programs from `game.c` with
-clang and lld; `game.words` and `game.txt`, its output, are checked in. A
-change there changes the checksums in `tests/speed/main.odin`: the logic one
-is what a host build of the same C gives.
+The streams are 16 frames each of free test discs of our own, and
+`web/gs-gpu-bench.js`'s made-up frame ("heavy"). To record one, run a disc
+with the GS stream's reference consumer, which also has to draw the software
+GS's pictures, and pack it. PS_SHOT with every frame in it keeps a headless
+run from skipping draws:
+
+```sh
+PS_GSGPU=1 PS_SHOT=17,18,...,46 GSS_RECORD=ct16.gss.gz GSS_FROM=20 GSS_FRAMES=24 \
+	node tests/wasi/play.mjs play.wasm out ct16.iso 47
+node tests/speed/pack.mjs ct16.gss.gz web/speed/streams/ct16.gsp 16
+node tests/speed/pack.mjs rtt.gss.gz web/speed/streams/rtt.gsp 16 web/speed/streams/ct16.gsp
+node tests/speed/pack.mjs heavy web/speed/streams/heavy.gsp
+```
 
 ## The wasm player under Node
 
