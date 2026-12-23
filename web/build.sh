@@ -88,9 +88,8 @@ for p in $programs; do
 		echo "build.sh: no wasm-opt, $p.wasm left unoptimized" >&2
 	fi
 done
-files="play.html page.css readers.js wasi.js play.js play-worker.js band.js band-worker.js
-	learn.js native.js sdl.js net.js keys.js layout.js present.js audio.js"
-[ -n "$port" ] || files="index.html page.js worker.js $files"
+files="index.html page.css page.js worker.js readers.js wasi.js
+	play.html play.js play-worker.js band.js band-worker.js learn.js native.js sdl.js net.js keys.js layout.js present.js audio.js"
 for f in $files; do
 	cp "$root/web/$f" "$out/$f"
 done
@@ -102,7 +101,8 @@ done
 files="$files port.js"
 if [ -n "$port" ]; then
 	cp "$out/play.html" "$out/index.html"
-	files="index.html $files"
+	rm "$out/page.js" "$out/worker.js" # the converter page's
+	files=$(printf '%s\n' $files | grep -vx -e page.js -e worker.js)
 fi
 wasms=
 for p in $programs; do wasms="$wasms $p.wasm"; done

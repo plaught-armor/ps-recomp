@@ -161,7 +161,7 @@ async function drive(name, b) {
 	await clean("no wrong result, converted");
 	await b.shot(join(out, `${name}-converted.png`));
 	// /data is stored by the run's end at the latest.
-	await until("the run ends", () => b.js("const p = document.querySelector('#stored button'); return p && !p.disabled"));
+	await until("the run ends", has("Exited with code 0"));
 	await clean("no wrong result to the end");
 	writeFileSync(join(out, `${name}-converted.log`), await log());
 
@@ -171,7 +171,9 @@ async function drive(name, b) {
 	await b.js("document.querySelector('#stored button').click()");
 	await until("the port's own file is kept", has("webport: run 2, extra 2000"));
 
-	await until("the second run ends", () => b.js("return !document.querySelector('#stored button').disabled"));
+	await until("the second run ends", has("Exited with code 0"));
+	await b.go();
+	await until("the disc is still kept", () => b.js("return document.querySelectorAll('#stored button').length > 0"));
 	await b.js("[...document.querySelectorAll('#stored button')].find((x) => x.textContent === 'Forget').click()");
 	await until("Forget takes the disc away", () => b.js("return document.getElementById('stored').hidden || document.getElementById('stored').children.length === 0"));
 }
