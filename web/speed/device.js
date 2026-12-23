@@ -39,7 +39,7 @@ export async function device() {
 	else if (/CriOS|FxiOS/.test(ua)) d.browser = /CriOS/.test(ua) ? `Chrome ${m(/CriOS\/(\d+)/)} on Safari's engine` : `Firefox ${m(/FxiOS\/(\d+)/)} on Safari's engine`;
 	else if (/Firefox\//.test(ua)) d.browser = `Firefox ${m(/Firefox\/(\d+)/)}`;
 	else if (/Chrome\//.test(ua)) d.browser = `Chrome ${m(/Chrome\/(\d+)/)}`;
-	else if (version) d.browser = `Safari ${version}`;
+	else if (version) d.browser = `${/Linux/.test(ua) ? "WebKit" : "Safari"} ${version}`;
 	else if (ios) d.browser = "an app on Safari's engine";
 
 	const lo = Math.min(screen.width, screen.height), hi = Math.max(screen.width, screen.height);

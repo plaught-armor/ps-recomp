@@ -44,7 +44,8 @@ const remember = () => store.set(KEY, result);
 
 const round = (v, digits = 3) => (Number.isFinite(v) ? Number(v.toPrecision(digits)) : null);
 const say = (v, digits = 3) => (Number.isFinite(v) ? Number(v.toPrecision(digits)).toLocaleString("en-US") : "?");
-const ms = (v) => `${v < 10 ? v.toFixed(1) : Math.round(v)} ms`;
+const ms = (v) => `${v < 10 ? v.toFixed(1) : Math.round(v)}\u00a0ms`;
+const sentence = (t) => t[0].toUpperCase() + t.slice(1);
 const size = (mb) => (mb >= 1024 ? `${say(mb / 1024, 3)} GB` : `${mb} MB`);
 
 // ---- workers ----
@@ -144,34 +145,35 @@ const STEPS = [
 	{
 		id: "logic", name: "Game logic", secs: 6,
 		async run() {
-			const t = await timed("logic", 5500);
-			result.code.logic = { perSecond: round(t.rate), slowest: round(t.worst), firstMs: round(t.firstMs) };
+			const t = await timed("logic", 4500);
+			result.code.logic = { perSecond: round(t.rate), slowest: round(t.worst), firstMs: round(t.firstMs), settledAfterS: round(t.seconds) };
 			return `${say(t.rate / 1e6)} million steps a second`;
 		},
 	},
 	{
 		id: "maths", name: "Game maths", secs: 6,
 		async run() {
-			const t = await timed("maths", 5500);
-			result.code.maths = { perSecond: round(t.rate), slowest: round(t.worst), firstMs: round(t.firstMs) };
+			const t = await timed("maths", 4500);
+			result.code.maths = { perSecond: round(t.rate), slowest: round(t.worst), firstMs: round(t.firstMs), settledAfterS: round(t.seconds) };
 			return `${say(t.rate / 1e6)} million steps a second`;
 		},
 	},
 	{
 		id: "vertex", name: "3D points moved and lit", secs: 6,
 		async run() {
-			const t = await timed("vertex", 5500);
-			result.code.vertices = { perSecond: round(t.rate), slowest: round(t.worst), perFrameAt60: round(t.rate / 60), firstMs: round(t.firstMs) };
+			const t = await timed("vertex", 4500);
+			result.code.vertices = { perSecond: round(t.rate), slowest: round(t.worst), perFrameAt60: round(t.rate / 60), firstMs: round(t.firstMs), settledAfterS: round(t.seconds) };
 			return `${say(t.rate / 60)} in each 60th of a second`;
 		},
 	},
 	{
 		id: "frame", name: "One made-up game frame", secs: 5,
 		async run() {
-			const t = await timed("frame", 4000);
+			const t = await timed("frame", 3500);
 			const { wrong } = await ask(codeWorker, { do: "check" }, did("check"));
 			result.code.exact = wrong === 0;
 			result.code.frameMs = round(1000 / t.rate);
+			result.code.frameMsSlowest = round(1000 / t.worst);
 			if (wrong !== 0) throw new Error("some answers came out wrong");
 			return ms(1000 / t.rate);
 		},
@@ -409,15 +411,15 @@ function finish() {
 		why = "The speeds below do not count until that is understood. Please save or copy this result: it is a useful one.";
 	} else if (gpu === null) {
 		verdict = cpu <= FRAME_MS ? "The code side is fast enough. Drawing could not be tested." : "The code side is too slow for 60 frames a second, and drawing could not be tested.";
-		why = `Our made-up game frame took ${ms(cpu)} of the 16.7 ms that 60 frames a second allows. ${navigator.gpu ? "Drawing failed here; the reason is in the result below." : "Drawing needs WebGPU, which this browser does not offer."}`;
+		why = `Our made-up game frame took ${ms(cpu)} of the 16.7\u00a0ms that 60 frames a second allows. ${navigator.gpu ? "Drawing failed here; the reason is in the result below." : "Drawing needs WebGPU, which this browser does not offer."}`;
 	} else {
 		verdict = times >= 2 ? "Fast, with room to spare on our made-up frame."
 			: times >= 1.25 ? "Fast enough for our made-up frame, with some room."
 			: times >= 1 ? "Only just fast enough for our made-up frame."
 			: "Too slow for our made-up frame at 60 a second.";
-		why = `Code and drawing run side by side, so the slower one counts: ${ms(slow)} of the 16.7 ms that 60 frames a second allows.`;
+		why = `Code and drawing run side by side, so the slower one counts: ${ms(slow)} of the 16.7\u00a0ms that 60 frames a second allows.${d.software ? " This browser drew with the processor, not a graphics chip, so the drawing number is far below what the device can do." : ""}`;
 	}
-	$("verdict").textContent = verdict;
+	$("verdict").textContent = verdict.replaceAll("made-up", "made\u2011up");
 	$("why").textContent = why;
 
 	const scale = Math.max(FRAME_MS, slow);
@@ -432,20 +434,20 @@ function finish() {
 	};
 	const axis = document.createElement("div");
 	axis.className = "axis";
-	axis.append(...["0", scale > FRAME_MS ? `${ms(scale)}. The line marks 16.7 ms` : "16.7 ms, the limit"].map((x) => Object.assign(document.createElement("span"), { textContent: x })));
+	axis.append(...["0", scale > FRAME_MS ? `${ms(scale)}. The line marks 16.7\u00a0ms` : "16.7\u00a0ms, the limit"].map((x) => Object.assign(document.createElement("span"), { textContent: x })));
 	$("budget").replaceChildren(...bar("Code", cpu), ...bar("Drawing", gpu), axis);
 
 	const big = [
-		["PS2 code", code?.logic && `${say(code.logic.perSecond / 1e6)} million`, `steps a second in game logic, ${code?.maths ? say(code.maths.perSecond / 1e6) : "?"} million in game maths`],
-		["3D points", code?.vertices && say(code.vertices.perFrameAt60), "moved, lit and packed in each 60th of a second, with nothing else running"],
-		["Drawing", d?.megapixelsPerSecond && (d.megapixelsPerSecond >= 1000 ? `${say(d.megapixelsPerSecond / 1000)} billion` : `${say(d.megapixelsPerSecond)} million`), `textured pixels a second at the PS2's own picture size${d?.software ? ", drawn by the processor and not a graphics chip" : ""}`],
-		["Memory", m && (m.heldMB ? size(m.heldMB) : null), m?.closedAtMB ? `held safely. The browser closed the page at ${size(m.closedAtMB)}` : m?.refusedMB ? `held safely. ${size(m.refusedMB)} was refused` : "held safely. The test stopped there by choice"],
-		["Storage", s?.writeMBs && `${say(s.writeMBs)} MB/s`, `writing, ${s ? say(s.readMBs) : "?"} MB/s reading back${s?.allowedGB ? `. This page may use ${say(s.allowedGB)} GB` : ""}`],
+		["PS2 code", "logic", code?.logic && `${say(code.logic.perSecond / 1e6)} million`, `steps a second in game logic, ${code?.maths ? say(code.maths.perSecond / 1e6) : "?"} million in game maths`],
+		["3D points", "vertex", code?.vertices && say(code.vertices.perFrameAt60), "moved, lit and packed in each 60th of a second, with nothing else running"],
+		["Drawing", "gpu", d?.megapixelsPerSecond && (d.megapixelsPerSecond >= 1000 ? `${say(d.megapixelsPerSecond / 1000)} billion` : `${say(d.megapixelsPerSecond)} million`), `textured pixels a second at the PS2's own picture size${d?.software ? ", drawn by the processor and not a graphics chip" : ""}`],
+		["Memory", "memory", m && (m.heldMB ? size(m.heldMB) : null), m?.closedAtMB ? `held safely. The browser closed the page at ${size(m.closedAtMB)}` : m?.refusedMB ? `held safely. ${size(m.refusedMB)} was refused` : "held safely. The test stopped there by choice"],
+		["Storage", "storage", s?.writeMBs && `${say(s.writeMBs)} MB/s`, `writing, ${s ? say(s.readMBs) : "?"} MB/s reading back${s?.allowedGB ? `. This page may use ${say(s.allowedGB)} GB` : ""}`],
 	];
-	if (result.heat) big.push(["When warm", `${result.heat.lastOnTime}%`, `of frames on time at the end, ${result.heat.firstOnTime}% at the start, after ${say(result.heat.minutes)} minutes`]);
-	$("big").replaceChildren(...big.map(([name, value, text]) => {
+	if (result.heat) big.push(["When warm", "heat", `${result.heat.lastOnTime}%`, `of frames on time at the end, ${result.heat.firstOnTime}% at the start, after ${say(result.heat.minutes)} minutes`]);
+	$("big").replaceChildren(...big.map(([name, step, value, text]) => {
 		const box = document.createElement("div"), dd = document.createElement("dd");
-		dd.append(Object.assign(document.createElement("b"), { textContent: value || "No reading" }), Object.assign(document.createElement("span"), { textContent: value ? text : "The reason is in the result below" }));
+		dd.append(Object.assign(document.createElement("b"), { textContent: value || "No reading" }), Object.assign(document.createElement("span"), { textContent: value ? text : sentence(result.problems?.[step] ?? "not measured") }));
 		box.append(Object.assign(document.createElement("dt"), { textContent: name }), dd);
 		return box;
 	}));
@@ -606,7 +608,7 @@ async function warm() {
 		if (part.asked < 60) return;
 		$("heat-now").textContent = `${Math.round((100 * part.onTime) / part.asked)}%`;
 		$("heat-note").textContent = `of frames on time. ${say((parts.reduce((n, p) => n + p.secs, 0) + part.secs) / 60, 2)} of 20 minutes`;
-		$("heat-ms").textContent = `Code ${ms(part.cpu / Math.max(1, part.cpuN))}${part.gpuN ? `, drawing ${ms(part.gpu / part.gpuN)}` : ""}, of 16.7 ms.`;
+		$("heat-ms").textContent = `Code ${ms(part.cpu / Math.max(1, part.cpuN))}${part.gpuN ? `, drawing ${ms(part.gpu / part.gpuN)}` : ""}, of 16.7\u00a0ms.`;
 	};
 	const settle = (k, onTime) => {
 		// A frame counts once both halves are in: late when either was.
@@ -743,5 +745,6 @@ show(raster.reference(raster.makeScene(LAYERS)));
 		$("kept").textContent = trying ? `The browser closed this page while it was trying ${size(trying)} of memory. That is a real answer, and the other readings were kept.` : `Your last result, from ${result.day}.`;
 		$("start").textContent = "Test again";
 		finish();
+		if (trying) $("result").scrollIntoView({ block: "start" });
 	}
 }

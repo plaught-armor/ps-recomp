@@ -88,34 +88,36 @@ export function runFrame(c, laps) {
 	c.vu(laps.vertex);
 }
 
-// Times run for about ms in slices of about 60 ms, long against a clock
-// that may tick only every millisecond. rate is the median of the second
-// half of the slices, units a second, once the browser has compiled the
-// code in full; first is the first slice's, worst the slowest settled one.
+// Times run in slices of about 60 ms, long against a clock that may tick
+// only every millisecond, for ms and then, up to three times as long, while
+// it still gets faster: a browser compiles hot code again in the background,
+// and Safari's engine takes seconds over it. rate is the middle one of the
+// last ten slices, units a second; worst and best are of those; slices and
+// firstMs (the first run, not yet compiled) say how it got there.
 export function time(c, run, ms, onSlice) {
 	const now = () => performance.now();
+	const middle = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
 	let n = 1, t0 = now(), units = run(c, 1), took = now() - t0;
-	const first = { units, took };
+	const firstMs = took;
 	while (took < 25) {
 		n *= 2;
 		t0 = now();
 		units = run(c, n);
 		took = now() - t0;
 	}
-	const rates = [];
-	const end = now() + ms;
-	while (now() < end || rates.length < 6) {
-		const want = Math.max(1, Math.round((n * 60) / Math.max(took, 1)));
-		n = Math.min(want, n * 4);
+	const rates = [], N = 10;
+	const began = now();
+	for (;;) {
+		const spent = now() - began, k = rates.length;
+		if (k >= N && spent > 3 * ms) break;
+		if (k >= 2 * N && spent > ms && middle(rates.slice(-N)) < 1.04 * middle(rates.slice(-2 * N, -N))) break;
+		n = Math.min(Math.max(1, Math.round((n * 60) / Math.max(took, 1))), n * 4);
 		t0 = now();
 		units = run(c, n);
 		took = now() - t0;
 		rates.push((units / took) * 1000);
 		onSlice?.(rates.at(-1), rates.length);
 	}
-	const settled = rates.slice(rates.length >> 1).sort((a, b) => a - b);
-	return {
-		rate: settled[settled.length >> 1], worst: settled[0], best: settled.at(-1), slices: rates.length,
-		firstMs: first.took, firstUnits: first.units,
-	};
+	const last = rates.slice(-N);
+	return { rate: middle(last), worst: Math.min(...last), best: Math.max(...last), slices: rates.length, seconds: (now() - began) / 1000, firstMs };
 }
