@@ -523,6 +523,9 @@ mods_store :: proc(ee: bool, mods, dir, set: string, deadline: time.Duration) ->
 // output too: a hung one never closes the pipe the relay reads.
 @(private = "file")
 child_blob :: proc(args: []string, tmp, what, step: string, deadline: time.Duration) -> ([]u8, bool) {
+	if loading_stopped() {
+		return nil, false
+	}
 	self, err := core.child_exe(context.temp_allocator)
 	if err != nil {
 		fmt.eprintln("play: cannot find this executable:", err)
@@ -562,12 +565,16 @@ child_blob :: proc(args: []string, tmp, what, step: string, deadline: time.Durat
 			_ = os.process_kill(p)
 		}
 	}
-	last := relay(r)
+	last := loading_relay(r, p, step)
 	if t != nil {
 		thread.join(t)
 		thread.destroy(t)
 	} else {
 		child_watch(&cw)
+	}
+	if loading_stopped() {
+		fmt.eprintfln("play: the player stopped the %s", step)
+		return nil, false
 	}
 	if cw.expired {
 		fmt.eprintfln("play: no %s (the %s took over %.0f s, stopped)", what, step, time.duration_seconds(deadline))
@@ -613,7 +620,7 @@ child_watch :: proc(w: ^Child_Wait) {
 // (or with TTY=1, which the launcher sets when its stderr is one and it
 // copies a run's stderr there) each line overwrites the one before. The
 // last non-empty line, temp allocated.
-@(private = "file")
+@(private)
 relay :: proc(r: ^os.File) -> string {
 	tty := os.is_tty(os.stderr) || core.env("TTY") == "1"
 	line, last: [dynamic]u8

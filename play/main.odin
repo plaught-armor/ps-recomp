@@ -484,6 +484,7 @@ play :: proc(image: string) -> int {
 	// PS1 blob it records LEARN as a default build does (below).
 	native_off := core.FLAT || core.env("NATIVE") == "0"
 	native := core.disc_path(dir, .Native)
+	loading_begin()
 	when core.NATIVE_ARCH == core.NATIVE_ARCH_WASM32 {
 		if core.env("NATIVE") == "0" || !native_cached(dir, cnf.ps2) {native = ""}
 	} else {
@@ -539,6 +540,11 @@ play :: proc(image: string) -> int {
 		mods_native = mods_blob(dir, cnf.ps2, !compat_child(), 0)
 	}
 	mods_native_key = core.disc_path(dir, .Mods_Native_Key)
+	// The player gave up on the loading screen: back to the library.
+	if loading_end() {
+		core.back_relaunch = true
+		core.exit(0)
+	}
 	// LEARN=1 records every processor's runs; unset, the code the
 	// recompiler never saw: a PS1 game's (overlays, loaded at run time), a
 	// PS2 game's IOP, whose modules no recompiled code covers, and its EE

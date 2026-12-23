@@ -31,9 +31,7 @@ REPEAT_NEXT :: 80
 STICK_DEADZONE :: 16000
 
 // The window's first size.
-@(private = "file")
 WINDOW_W :: 960
-@(private = "file")
 WINDOW_H :: 720
 
 Window :: struct {
@@ -94,20 +92,7 @@ launcher :: proc(exe: string) -> int {
 		}
 		ui.clock(&l, u64(sdl.GetTicks()))
 		launcher_draw(&l, w.px)
-		if l.view.everything || !w.clean {
-			sdl.UpdateTexture(w.tex, nil, raw_data(w.px), i32(w.w * 4))
-			w.clean = true
-		} else {
-			for r in l.view.damage[:l.view.damages] {
-				if r.w > 0 && r.h > 0 {
-					to := sdl.Rect{i32(r.x), i32(r.y), i32(r.w), i32(r.h)}
-					sdl.UpdateTexture(w.tex, &to, raw_data(w.px[r.y * w.w + r.x:]), i32(w.w * 4))
-				}
-			}
-		}
-		sdl.RenderClear(w.renderer)
-		sdl.RenderCopy(w.renderer, w.tex, nil, nil)
-		sdl.RenderPresent(w.renderer)
+		window_show(&w, &l)
 		cmd := launcher_step(&l, window_wait(&w, &l))
 		// Back closes a popup or the settings screen; on the bare list it
 		// closes the app.
@@ -136,8 +121,14 @@ launcher :: proc(exe: string) -> int {
 			when ODIN_PLATFORM_SUBTARGET == .Android {
 				_ = os.set_env(core.env_name("SET"), set)
 				android_disc = strings.clone(path)
+				loading_ask({}, l.games[l.game].title)
 				return 0
 			}
+			// The room opens where this window is (loading.odin).
+			at: sdl.Rect
+			sdl.GetWindowPosition(w.win, &at.x, &at.y)
+			sdl.GetWindowSize(w.win, &at.w, &at.h)
+			loading_ask(at, l.games[l.game].title)
 			sdl.HideWindow(w.win)
 			ok, last := run_disc(self, path, id, set)
 			sdl.FlushEvents(.FIRSTEVENT, .LASTEVENT)
@@ -170,9 +161,26 @@ launcher :: proc(exe: string) -> int {
 	}
 }
 
+// Put what the last drawing changed of the picture on the window.
+window_show :: proc(w: ^Window, l: ^Launcher) {
+	if l.view.everything || !w.clean {
+		sdl.UpdateTexture(w.tex, nil, raw_data(w.px), i32(w.w * 4))
+		w.clean = true
+	} else {
+		for r in l.view.damage[:l.view.damages] {
+			if r.w > 0 && r.h > 0 {
+				to := sdl.Rect{i32(r.x), i32(r.y), i32(r.w), i32(r.h)}
+				sdl.UpdateTexture(w.tex, &to, raw_data(w.px[r.y * w.w + r.x:]), i32(w.w * 4))
+			}
+		}
+	}
+	sdl.RenderClear(w.renderer)
+	sdl.RenderCopy(w.renderer, w.tex, nil, nil)
+	sdl.RenderPresent(w.renderer)
+}
+
 // Size the picture and its texture to the window's drawable size. False,
 // after a message, when the texture cannot be made.
-@(private = "file")
 window_fit :: proc(w: ^Window, l: ^Launcher) -> bool {
 	ow, oh: i32
 	if sdl.GetRendererOutputSize(w.renderer, &ow, &oh) != 0 || ow <= 0 || oh <= 0 {
