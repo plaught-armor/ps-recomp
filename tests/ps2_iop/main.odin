@@ -5836,6 +5836,32 @@ test_fileio_getstat :: proc() {
 	check(cmd == iop.FILEIO_REPLY && iop.sif.held[0].due == now + iop.CD_READ_EE, "disc read: the reply is held the drive's time for 3 sectors")
 	check(len(iop.sif.replies) == 0 && hold == iop.CD_ST_READ_EE, "disc read: none sent at once, the RPC_END held its round trip after")
 	drop_replies()
+	check(call(fio, 3, 1, EE_BUF, 0, 0) == 0 && call(fio, 3, 9, EE_BUF, 1, 0) == -9, "fileio: a write to the text output, and to no fd")
+
+	// The ROM's protocol, of a program that sent no init: the arguments alone
+	// in, the result alone out.
+	iop.fileio_reset()
+	rom :: proc(fio: iop.Rpc_Server, fno: u32, words: ..u32, name := "", at := 4) -> i32 {
+		buf: [0x120]u8
+		w := ([^]u32)(raw_data(buf[:]))
+		for x, i in words {w[i] = x}
+		copy(buf[at:], name)
+		check(fio(fno, buf[:], 0x120), fmt.tprintf("rom fileio: fno %d answers", fno))
+		return i32(w[0])
+	}
+	DATA :: 0x00102000
+	fd = rom(fio, 0, 1, name = "cdrom0:\\DATA\\SUB.TXT;1")
+	check(fd >= 2, "rom fileio: a file opens past the text output's fds")
+	mem.wr32(DATA, 7)
+	mem.wr32(DATA + 4, 7)
+	check(rom(fio, 4, u32(fd), 4, 0) == 4 && rom(fio, 2, u32(fd), EE_BUF, 0x100, DATA) == i32(len(discimg.SUB) - 4), "rom fileio: a seek and read")
+	check(string(mem.ram_slice(EE_BUF, 6)) == discimg.SUB[4:] && mem.rd32(DATA) == 0 && mem.rd32(DATA + 4) == 0, "rom fileio: the bytes, none left for the EE to copy")
+	check(iop.sif.call_hold == iop.CD_READ_EE, "rom fileio: a disc read's reply waits the drive's time")
+	iop.sif.call_hold = 0
+	check(rom(fio, 12, STAT, name = "cdrom0:\\BIG.BIN;1") == 0 && mem.rd32(STAT + 8) == discimg.BIG, "rom fileio: getstat")
+	check(rom(fio, 3, 1, EE_BUF, 0, 0) == 0 && rom(fio, 3, u32(fd), EE_BUF, 1, 0) == -9 && rom(fio, 1, u32(fd)) == 0 && rom(fio, 1, u32(fd)) == -9, "rom fileio: writes and closes")
+	check(rom(fio, 0, 2, name = "cdrom0:\\DATA\\SUB.TXT;1") == -2, "rom fileio: no write open")
+	iop.fileio_reset()
 }
 
 test_cdvd_search_server :: proc() {

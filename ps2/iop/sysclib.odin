@@ -29,16 +29,25 @@ cstr :: proc(a: u32) -> string {
 	return strings.truncate_to_byte(string(ram(a, IOP_RAM_SIZE)), 0)
 }
 
+// Gets what modules print, for a test (tests/ps2autotests); nil none.
+stdio_hook: proc(s: string)
+
 // Function fno of stdio, reading a0..a3; v0, or false when the HLE lacks it.
-// What a module prints shows under PS_DEBUG.
+// What a module prints shows under PS_DEBUG, and goes to stdio_hook.
 stdio_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 	switch fno {
 	case 4: // printf(format, ...)
 		s, n := iop_format(cstr(r3000.state.r[4]))
 		if cpu.debug >= 1 {fmt.eprint("iop printf: ", s, sep = "")}
+		if stdio_hook != nil {stdio_hook(s)}
 		return n, true
 	case 7: // puts(s)
-		if cpu.debug >= 1 {fmt.eprintln("iop puts:", cstr(r3000.state.r[4]))}
+		s := cstr(r3000.state.r[4])
+		if cpu.debug >= 1 {fmt.eprintln("iop puts:", s)}
+		if stdio_hook != nil {
+			stdio_hook(s)
+			stdio_hook("\n")
+		}
 		return 0, true
 	}
 	return 0, false

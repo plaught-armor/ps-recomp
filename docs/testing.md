@@ -639,6 +639,18 @@ Save states made by the wasm build (FLAT) do not load on a desktop build,
 nor the other way round: a snapshot records which model saved it, and a
 mismatched load is fatal.
 
+## ps2autotests
+
+`python3 tests/ps2autotests/run.py` runs the 78 programs of
+[ps2autotests](https://github.com/unknownbrackets/ps2autotests), whose output
+was recorded on a real PS2, and compares each line. It fetches them once, at a
+fixed commit, into `~/.cache/ps-recomp` (or `$PS2AUTOTESTS`); none is in this
+repository. The 55 EE programs run in the player on the interpreter, on native
+code with `--native`, and under Node with `--wasm play.wasm`; the 23 IOP
+programs run on the IOP's interpreter (`tests/ps2autotests/main.odin`). A
+program known to differ is listed in the script (`KNOWN`) with the reason.
+`--diff` prints the lines that differ.
+
 ## The wasm player under Node
 
 `tests/wasi/play.mjs` runs play.wasm headless under Node 24 or newer, on

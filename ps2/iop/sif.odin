@@ -741,6 +741,7 @@ fileio_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 		w[1] = 0 // one reply buffer
 		return true
 	}
+	if fileio.reply_buf == 0 {return fileio_legacy(fno, buf, send_size)}
 	result: i32
 	extra: [3]u32 // READ: unaligned head/tail sizes (zero: data goes straight to RAM)
 	stat: [FIO_STAT]u8 // GETSTAT: the reply carries it after the EE address
@@ -762,8 +763,8 @@ fileio_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 		gd_file_load(.Ee, f.file, pos, w[4], tmp[:got])
 		result = i32(got)
 		if f.rom == nil {hold = CD_READ_EE}
-	case 3: // WRITE {hdr, fd, buffer, size, unaligned size, data...}: read-only disc
-		result = -EBADF
+	case 3: // WRITE {hdr, fd, buffer, size, unaligned size, data...}
+		result = fileio_write(w[3], w[4], w[5], w[6], buf, 0x1c)
 	case 4: // SEEK {hdr, fd, offset, whence, slot}
 		result = fileio_seek(w[3], i32(w[4]), w[5])
 	case 23: // DEVCTL {hdr, name[0x400], cmd, ...}: only the disc drive is
@@ -799,6 +800,66 @@ fileio_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 	if hold != 0 {sif.call_hold = CD_ST_READ_EE}
 	w[0] = 1 // accepted; zero makes the EE library return EAGAIN
 	return true
+}
+
+// The FILEIO of the console's ROM and of the first SDKs' modules, which a
+// program uses that sends no init (fno 255): each call's arguments with no
+// header, its result in the RPC's reply itself. ps2sdk's fileio (fio*) and
+// launch titles call it.
+@(private = "file")
+fileio_legacy :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
+	w := ([^]u32)(raw_data(buf))
+	result: i32
+	switch fno {
+	case 0: // OPEN {flags, name}
+		result = fileio_open(string(cstring(&buf[4])), w[0], first = 2)
+	case 1: // CLOSE {fd}
+		result = fileio_close(w[0])
+	case 2: // READ {fd, buffer, size, EE read data}
+		f := fileio_file(w[0])
+		// The bytes of the buffer's cache lines it only shares, which its EE
+		// library copies when the reply comes: none, all of them are in RAM.
+		if d := w[3]; d != 0 {
+			mem.wr32(d, 0)
+			mem.wr32(d + 4, 0)
+		}
+		if f == nil {result = -EBADF; break}
+		tmp := make([]u8, fileio_left(f, w[2]), context.temp_allocator)
+		pos := f.pos
+		got := fileio_read(f, tmp)
+		copy(mem.ram_slice(w[1], u32(got)), tmp[:got])
+		gd_file_load(.Ee, f.file, pos, w[1], tmp[:got])
+		result = i32(got)
+		if f.rom == nil {sif.call_hold = CD_READ_EE}
+	case 3: // WRITE {fd, buffer, size, unaligned size, data}
+		result = fileio_write(w[0], w[1], w[2], w[3], buf, 0x10)
+	case 4: // LSEEK {fd, offset, whence}
+		result = fileio_seek(w[0], i32(w[1]), w[2])
+	case 12: // GETSTAT {EE stat buffer, name}
+		stat: [FIO_STAT]u8
+		result = fileio_getstat(string(cstring(&buf[4])), stat[:])
+		if result >= 0 {copy(mem.ram_slice(w[0], FIO_STAT), stat[:])}
+	case:
+		return false
+	}
+	if cpu.debug == 2 {fmt.eprintfln("fileio: ROM fno %d -> %d", fno, result)}
+	w[0] = u32(result)
+	return true
+}
+
+// Writes `size` bytes at EE address `src` to fd, the first `head` of them,
+// which share a cache line, sent in buf from `at`. Only the console's text
+// output, fds 0 to 2 when no file has them, takes a write: it goes to the
+// host's stdout. The disc is read-only.
+@(private = "file")
+fileio_write :: proc(fd, src, size, head: u32, buf: []u8, at: int) -> i32 {
+	if fd > 2 || fileio_file(fd) != nil {return -EBADF}
+	n := min(head, 16, size)
+	if a := src + n; a & 0x0fffffff < mem.RAM_SIZE && size - n <= mem.RAM_SIZE - a & 0x0fffffff {
+		fmt.print(string(buf[at:][:n]))
+		fmt.print(string(mem.ram_slice(a, size - n)))
+	}
+	return i32(size)
 }
 
 // Close every IOP file and forget the reply buffer, which was in the old
@@ -986,7 +1047,7 @@ disc_lookup :: proc(name: string, layer: u8) -> (e: disc.Entry, ok: bool) {
 }
 
 @(private)
-fileio_open :: proc(name: string, flags: u32) -> i32 {
+fileio_open :: proc(name: string, flags: u32, first := 0) -> i32 {
 	file: Disc_File
 	path: string
 	ok: bool
@@ -1002,8 +1063,9 @@ fileio_open :: proc(name: string, flags: u32) -> i32 {
 	}
 	if cpu.debug >= 1 {fmt.eprintfln("fileio: open \"%s\" -> %s lba %d (%d bytes)", name, path, file.lba, file.size)}
 	gd_note(file, file.lba, name)
+	for len(fileio.files) < first {append(&fileio.files, Iop_File{})} // the text output's fds
 	for &e, i in fileio.files {
-		if !file_in_use(e) {
+		if i >= first && !file_in_use(e) {
 			e = {file, 0}
 			return i32(i)
 		}
