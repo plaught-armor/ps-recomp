@@ -78,6 +78,9 @@ export const FACE = [
 	{ button: B.WEST, x: -1, y: 0, name: "Square", cls: "squ", d: "M5 5h14v14H5z" },
 ];
 
+// The well round them as it is drawn, a little wider than the control.
+const WELL = 1.07 / PAD_ROOM;
+
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // The controls' places on a screen of w by h px with safe area `safe`
@@ -331,10 +334,10 @@ export class TouchPad {
 			all.push({ kind, x, y, w, h, e, held: button >= 0 });
 		};
 		if (c.kind === "face") {
-			add(16, 0, 0, 1 / PAD_ROOM, 1 / PAD_ROOM);
+			add(16, 0, 0, WELL, WELL);
 			for (const f of FACE) add({ cro: 0, cir: 1, squ: 2, tri: 3 }[f.cls], f.x * FACE_AT / 2, f.y * FACE_AT / 2, FACE_R, FACE_R, f.button, f.name);
 		} else if (c.kind === "dpad") {
-			add(16, 0, 0, 1 / PAD_ROOM, 1 / PAD_ROOM);
+			add(16, 0, 0, WELL, WELL);
 			// Each key from the rim nearly to the middle, on a pad 144 across.
 			const at = 38.5 / 144, long = 65 / 144, wide = 40 / 144;
 			add(4, 0, -at, wide, long, B.UP, "Up");
