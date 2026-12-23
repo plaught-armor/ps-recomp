@@ -8,6 +8,7 @@
 package ps2_gs
 
 import "core:fmt"
+import "core:hash/xxhash"
 import "core:mem"
 import "core:sync"
 import "core:thread"
@@ -45,8 +46,7 @@ Slot :: struct {
 	arena, unis: Buf,
 	set:         vk.DescriptorSet,
 	busy:        bool,
-	pic:         i32, // the picture it fills, or -1
-	seq:         u32,
+	frame:       u64, // the frame it ends or is part of
 }
 
 @(private = "file")
@@ -67,7 +67,8 @@ Gsc_Opts :: struct {
 	specialize: Gsc_Specialize,
 	soft:       bool, // the integer f32 arithmetic whatever the probe says
 	fast:       bool,
-	debug:      bool, // the validation layer, when it is installed
+	cache:      string, // the file of gsc_file_read, "" none
+	sure:       bool, // no check of the device's drawing (gsc_check)
 }
 
 @(private = "file")
@@ -94,7 +95,10 @@ gv: struct {
 	jobs_lock:  sync.Mutex,
 	jobs_sema:  sync.Sema,
 	quit:       bool,
-	pages:      [^]u32, // a readback's bitmap, during gsc_submit
+	own:        int, // pipelines of their own to wait for (gsc_own), -1 as opts say
+	print:      u64, // what the cache file is good for
+	verdict:    Gsc_Verdict,
+	saved:      int, // the cache's size when it was last written
 	runs_back:  [dynamic][3]u32, // page, pages, where in `back`
 }
 
@@ -173,16 +177,72 @@ gsc_open :: proc(opts: Gsc_Opts) -> ^Gsc {
 	// raster's workgroup is 256 pixels; 16 KiB is what WebGPU promises it.
 	if !core.vk_compute_device(256, 16 << 10) {return nil}
 	gv.opts = opts
+	gv.own = -1
 	g := gsc_make()
 	g.submit, g.readback = submit, readback
 	g.soft, g.fast = opts.soft, opts.fast
-	if !make_all() || !probe(g) || !generics(g) {
+	gv.print = fingerprint()
+	f := gsc_file_read(opts.cache, gv.print)
+	gv.verdict = f.verdict
+	if !opts.sure && (f.verdict == .Wrong || f.tries >= TRIES) {
+		fmt.eprintln("gsc: this device failed the check before")
+		gsc_close(g)
+		return nil
+	}
+	check := !opts.sure && f.verdict != .Right
+	if check {gsc_file_write(opts.cache, gv.print, {.Unknown, f.tries + 1, f.data})}
+	ok := make_all(f.data) && probe(g) && generics(g)
+	if ok && check {
+		ok = gsc_check(g)
+		gv.verdict = ok ? .Right : .Wrong
+	}
+	if ok || (check && !g.lost) {save()}
+	if !ok {
+		gv.saved = max(int)
 		gsc_close(g)
 		return nil
 	}
 	if opts.specialize == .Async {gv.compiler = thread.create_and_start(compile, context)}
 	return g
 }
+
+// Starts of a check that never ended before the device is given up.
+@(private = "file")
+TRIES :: 3
+
+// The device, its driver and the shaders: what a check's result and the
+// driver's pipelines hold for.
+@(private = "file")
+fingerprint :: proc() -> u64 {
+	p: vk.PhysicalDeviceProperties
+	vk.GetPhysicalDeviceProperties(core.vkc.phys, &p)
+	k := struct #packed {
+		vendor, device, driver, api, version: u32,
+		uuid:                                 [16]u8,
+		draw, mem, probe:                     u64,
+	}{p.vendorID, p.deviceID, p.driverVersion, p.apiVersion, GSC_CHECK_VERSION, p.pipelineCacheUUID,
+		xxhash.XXH3_64_default(DRAW_SPV), xxhash.XXH3_64_default(MEM_SPV), xxhash.XXH3_64_default(PROBE_SPV)}
+	return xxhash.XXH3_64_default(mem.ptr_to_bytes(&k))
+}
+
+// Keeps the check's result and the driver's pipelines, when there are more
+// than the file has.
+@(private = "file")
+save :: proc() {
+	if gv.opts.cache == "" || gv.cache == 0 {return}
+	n: int
+	if vk.GetPipelineCacheData(core.vkc.device, gv.cache, &n, nil) != .SUCCESS || n <= gv.saved {return}
+	b := make([]u8, n)
+	defer delete(b)
+	if vk.GetPipelineCacheData(core.vkc.device, gv.cache, &n, raw_data(b)) != .SUCCESS {return}
+	gv.saved = n
+	gsc_file_write(gv.opts.cache, gv.print, {gv.verdict, 0, b[:n]})
+}
+
+// The next n pipelines a batch wants are its own, waited for, whatever the
+// options say, and none after them; -1: as they say.
+@(private)
+gsc_own :: proc(n: int) {gv.own = n}
 
 // Frees all gsc_open made.
 gsc_close :: proc(g: ^Gsc) {
@@ -194,6 +254,7 @@ gsc_close :: proc(g: ^Gsc) {
 	}
 	d := core.vkc.device
 	vk.DeviceWaitIdle(d)
+	save()
 	for _, p in gv.pipes {
 		if p.pipe != 0 {vk.DestroyPipeline(d, p.pipe, nil)}
 		free(p)
@@ -221,7 +282,7 @@ gsc_close :: proc(g: ^Gsc) {
 }
 
 @(private = "file")
-make_all :: proc() -> bool {
+make_all :: proc(cache: []u8) -> bool {
 	d := core.vkc.device
 	HOST :: vk.MemoryPropertyFlags{.HOST_VISIBLE, .HOST_COHERENT}
 	gv.vram = buffer(VRAM_WORDS * 4, {.STORAGE_BUFFER, .TRANSFER_SRC, .TRANSFER_DST}, {.DEVICE_LOCAL}) or_return
@@ -254,12 +315,13 @@ make_all :: proc() -> bool {
 	}
 	core.vk_ok(vk.CreateDescriptorPool(d, &dinfo, nil, &gv.pool), "vkCreateDescriptorPool") or_return
 	cinfo := vk.PipelineCacheCreateInfo {
-		sType = .PIPELINE_CACHE_CREATE_INFO,
+		sType           = .PIPELINE_CACHE_CREATE_INFO,
+		initialDataSize = len(cache),
+		pInitialData    = raw_data(cache),
 	}
 	core.vk_ok(vk.CreatePipelineCache(d, &cinfo, nil, &gv.cache), "vkCreatePipelineCache") or_return
 
 	for &s in gv.slots {
-		s.pic = -1
 		s.arena = buffer(GSC_ARENA * 4, {.STORAGE_BUFFER}, HOST) or_return
 		s.unis = buffer(GSC_UNIFORMS * GSC_UNIFORM_WORDS * 4, {.UNIFORM_BUFFER}, HOST) or_return
 		alloc := vk.CommandBufferAllocateInfo {
@@ -529,6 +591,7 @@ submit :: proc(g: ^Gsc) {
 			vk.CmdCopyBuffer(s.cmd, gv.vram.buf, gv.back.buf, 1, &at)
 		}
 	}
+	s.frame = g.frames + 1
 	if end(g, s) {gv.at = (gv.at + 1) % SLOTS}
 }
 
@@ -554,6 +617,16 @@ readback :: proc(g: ^Gsc, pages: [^]u32, shadow: []u32) {
 	clear(&gv.runs_back)
 }
 
+// Waits until the picture `behind` frames before the last is drawn; false
+// when the device is lost.
+gsc_drawn :: proc(g: ^Gsc, behind: u64) -> bool {
+	for i in 0 ..< SLOTS {
+		s := &gv.slots[(gv.at + i) % SLOTS]
+		if s.frame + behind <= g.frames {done(g, s, WAIT) or_return}
+	}
+	return !g.lost
+}
+
 // Waits for everything submitted; false when the device is lost.
 gsc_finish :: proc(g: ^Gsc) -> bool {
 	gsc_submit(g)
@@ -571,7 +644,7 @@ gsc_picture :: proc(i: u32) -> []u32 {
 @(private = "file")
 pick :: proc(g: ^Gsc, k: ^Gsc_Key) -> vk.Pipeline {
 	general := gv.generic[k.flags >> u32(Gsc_Flag.SNAP) & 1]
-	if gv.opts.specialize == .Off {return general}
+	if gv.opts.specialize == .Off || gv.own == 0 {return general}
 	e, ok := gv.pipes[k^]
 	if !ok {
 		if len(gv.pipes) >= MAX_PIPES && gv.opts.specialize != .Sync {return general}
@@ -584,7 +657,8 @@ pick :: proc(g: ^Gsc, k: ^Gsc_Key) -> vk.Pipeline {
 		gsc_special += 1
 		return p
 	}
-	if gv.opts.specialize == .Sync {
+	if gv.opts.specialize == .Sync || gv.own > 0 {
+		if gv.own > 0 {gv.own -= 1}
 		p, made := pipeline(gv.draw, "raster", &e.key)
 		if !made {return general}
 		e.pipe = p
@@ -614,5 +688,9 @@ compile :: proc() {
 			sync.atomic_store(&e.pipe, p)
 			gsc_compiled += 1
 		}
+		sync.lock(&gv.jobs_lock)
+		rest := len(gv.jobs)
+		sync.unlock(&gv.jobs_lock)
+		if rest == 0 {save()}
 	}
 }

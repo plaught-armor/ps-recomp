@@ -123,8 +123,11 @@ gss: ^struct {
 	ring:         []u32,
 	next:         u32, // the word after the last record
 	noted:        u32, // head at the last notify
-	// Runs every record of out, with no ring (gss_live_local).
+	// Runs every record of out, with no ring (gss_live_local, gsc_start):
+	// at each READBACK and FRAME, and once `chunk` words are there, 0 never.
 	consume:      proc(),
+	chunk:        int,
+	gone:         bool, // it says its device is lost
 	bands:        int, // workers the software GS starts with if the consumer goes
 	quiesce:      bool,
 }
@@ -158,8 +161,9 @@ gss_rec :: proc(op: Gss_Op, total: u32) -> [^]u32 {
 	gss_stats.words += u64(total)
 	p: [^]u32
 	if gss.ctl == nil {
+		if gss.chunk != 0 && gss_live && len(gss.out) >= gss.chunk {gss.consume()}
 		n := len(gss.out)
-		resize(&gss.out, n + int(total))
+		non_zero_resize(&gss.out, n + int(total))
 		p = raw_data(gss.out[n:])
 	} else {
 		gss_push(false)
@@ -723,6 +727,7 @@ gss_frame :: proc(on: bool, r: Scan_Rect) {
 	p[1] = gss.frame_seq
 	if gss.ctl == nil {
 		if gss_live {gss.consume()}
+		if gss.gone {gss_lost()}
 		return
 	}
 	intrinsics.atomic_store(&gss.ctl.frame_seq, gss.frame_seq)
@@ -793,7 +798,7 @@ gss_go :: proc() {
 gss_lost :: proc() {
 	fmt.eprintln("gs: the stream's consumer is gone: the software GS draws")
 	gss_on, gss_live = false, false
-	intrinsics.atomic_store(&gss.ctl.producer, 0)
+	if gss.ctl != nil {intrinsics.atomic_store(&gss.ctl.producer, 0)}
 	ctx_gen += 1
 	tc_flush()
 	scan_ok = false

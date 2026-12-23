@@ -6,6 +6,7 @@ package ps2_host
 import "core:fmt"
 import "core:hash/xxhash"
 import "core:os"
+import "core:path/filepath"
 import "ps:core/coldsort"
 import "core:strconv"
 import "core:strings"
@@ -209,6 +210,25 @@ platform_init :: proc(title: cstring) -> bool {
 	// resolution (default 1 headless, 3 in a window). With no device the
 	// Vulkan GS can use, the software GS too.
 	hw = gs.HW && core.env("SW") != "1"
+	// GSGPU=1: the GS in compute shaders, on any Vulkan 1.1 device, at the
+	// native resolution (gs/gsc.odin); GSGPU=exact the same, slower where a
+	// game samples what it is drawing over. On Android it is the default on a
+	// device that passes its check. Not with the texture hooks, which want
+	// the GS here to draw.
+	streams := false
+	when ODIN_ARCH != .wasm32 {
+		gpu, gpu_set := core.env_lookup("GSGPU")
+		ANDROID :: ODIN_PLATFORM_SUBTARGET == .Android
+		if hw && (gpu == "1" || gpu == "exact" || (ANDROID && !gpu_set)) && core.env("TEXTURE_DUMP") == "" && core.env("TEXTURE_PACK") == "" {
+			path: string
+			if data, ok := core.data_dir(context.temp_allocator); ok {path, _ = filepath.join({data, "gsc-cache"}, context.allocator)}
+			n := strconv.parse_int(core.env("BANDS")) or_else 1
+			when ANDROID {if core.env("BANDS") == "" {n = core.android_band_workers()}}
+			streams = gs.gsc_start(gpu_set, gpu == "exact", path, n)
+			hw = !streams
+			if !streams && ANDROID {fmt.eprintln("ps2: this device cannot draw the GS in compute shaders")}
+		}
+	}
 	if v := core.env("VBLOG"); v != "" {
 		lo, _, hi := strings.partition(v, "-")
 		vblog = {strconv.parse_int(lo) or_else 0, strconv.parse_int(hi) or_else 0}
@@ -239,7 +259,6 @@ platform_init :: proc(title: cstring) -> bool {
 	}
 	// GSGPU=1 on the web: the host's GPU consumer draws from the stream of
 	// gs/gsstream.odin. With none, or once it is lost, the software GS does.
-	streams := false
 	when ODIN_ARCH == .wasm32 {
 		if core.env("GSGPU") == "1" {
 			streams = gs.gss_live_start(bands_set ? bands : 1)
@@ -355,6 +374,10 @@ quit :: proc(code: int, reason := "") -> ! {
 	}
 	if quit_hook != nil {quit_hook()}
 	if code == 0 {thumb_save()}
+	when ODIN_ARCH != .wasm32 {
+		if stats {gs.gsc_print()}
+		gs.gsc_stop()
+	}
 	when cpu.FALLBACK_COUNT {cpu.fallback_print()}
 	vu.vu_stats_print()
 	cpu.unmapped_print()
@@ -441,11 +464,24 @@ vblank_work :: proc() {
 	w, h := gs.scanout()
 	shown = {w, h}
 	if w > 0 && h > 0 && !core.headless && !hw && !rerun {
+		src := sdl.Rect{0, 0, i32(w), i32(h)}
+		drawn := false
+		when ODIN_ARCH != .wasm32 {
+			// The compute GS's picture, the last frame's.
+			if gs.gsc_on() {
+				drawn = true
+				if px, pw, ph, ok := gs.gsc_shown(); ok {
+					sdl.UpdateTexture(tex, nil, raw_data(px), gs.DISP_W * 4)
+					src.w, src.h = i32(pw), i32(ph)
+				} else {
+					sdl.UpdateTexture(tex, nil, &gs.screen, gs.DISP_W * 4) // black
+				}
+			}
+		}
 		// A screen scanout kept as it was is in the texture already, unless
 		// a frame since (a rerun) filled it without an upload.
-		if gs.scan_fresh || tex_stale {sdl.UpdateTexture(tex, nil, &gs.screen, gs.DISP_W * 4)}
-		tex_stale = false
-		src := sdl.Rect{0, 0, i32(w), i32(h)}
+		if !drawn && (gs.scan_fresh || tex_stale) {sdl.UpdateTexture(tex, nil, &gs.screen, gs.DISP_W * 4)}
+		tex_stale = drawn
 		sdl.RenderClear(ren)
 		dst := picture_rect(ren)
 		sdl.RenderCopy(ren, tex, &src, &dst)

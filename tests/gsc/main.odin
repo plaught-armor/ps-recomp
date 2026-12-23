@@ -9,6 +9,8 @@
 //     --soft     the integer f32 arithmetic
 //     --fast     the mode that is not exact: counts words, fails nothing
 //     --whole    the pictures' submissions as the game's: no wait at each
+//     --check <file>  the check a game's device must pass first, its result
+//                and the driver's pipelines kept in the file
 //     --cpu      times the recording alone, nothing drawn
 package main
 
@@ -51,7 +53,7 @@ cpu :: proc(name: string, w: []u32) {
 }
 
 main :: proc() {
-	opts := gs.Gsc_Opts{specialize = .Sync}
+	opts := gs.Gsc_Opts{specialize = .Sync, sure = true}
 	files: [dynamic]string
 	time_only, whole: bool
 	for i := 1; i < len(os.args); i += 1 {
@@ -60,6 +62,9 @@ main :: proc() {
 		case "--soft": opts.soft = true
 		case "--fast": opts.fast = true
 		case "--cpu": time_only = true
+		case "--check":
+			i += 1
+			opts.sure, opts.cache = false, os.args[i]
 		case "--whole": whole = true
 		case "--specialize":
 			i += 1
@@ -74,7 +79,7 @@ main :: proc() {
 			for f in l {if strings.contains(f.name, ".gss") {append(&files, strings.clone(f.fullpath))}}
 		}
 	}
-	if len(files) == 0 {
+	if len(files) == 0 && opts.sure {
 		fmt.eprintln("gsc [options] <.gss or folder>...")
 		os.exit(2)
 	}

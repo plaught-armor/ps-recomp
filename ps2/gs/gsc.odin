@@ -218,6 +218,7 @@ Gsc :: struct {
 
 	pic:         u32, // which picture the last SCANOUT filled
 	pic_size:    [GSC_PICS][2]u32, // {0, 0}: the display was off
+	frames:      u64, // FRAME records submitted
 	stats:       Gsc_Stats,
 	unknown:     bool,
 	lost:        bool, // the device is: nothing more is drawn
@@ -226,7 +227,6 @@ Gsc :: struct {
 	// gsc_submit; readback brings the pages of a bitmap into shadow.
 	submit:      proc(g: ^Gsc),
 	readback:    proc(g: ^Gsc, pages: [^]u32, shadow: []u32),
-	frame:       proc(g: ^Gsc, seq: u32),
 	shadow:      []u32, // the producer's copy of local memory
 }
 
@@ -711,7 +711,7 @@ gsc_exec :: proc(g: ^Gsc, w: []u32) #no_bounds_check {
 		case .Readback: g.readback(g, &r[1], g.shadow)
 		case .Frame:
 			gsc_submit(g)
-			if g.frame != nil {g.frame(g, r[1])}
+			g.frames += 1
 		case:
 			if !g.unknown {fmt.eprintln("gsc: unknown record", h & 255)}
 			g.unknown = true
