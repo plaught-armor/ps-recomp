@@ -7,6 +7,7 @@
 package psx_host
 
 import "core:slice"
+import "ps:core"
 
 TOUCH_CONTROLS :: 20
 
@@ -95,7 +96,7 @@ touch_custom: struct {
 // it until lifted, whatever shows by then.
 touch_layout_set :: proc(l: Maybe(Touch_Layout)) {
 	next, on := l.?
-	touch_custom.on = on
+	touch_custom.on, core.touch_own = on, on
 	touch_custom.layout = next
 }
 

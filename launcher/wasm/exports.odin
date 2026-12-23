@@ -795,6 +795,28 @@ press :: proc "c" (id: i32) -> i32 {
 	return i32(cmd)
 }
 
+// Where the touch controls are (pad_place), for the page's screen: four f32 a
+// part, by its kind, then the unit and the slack.
+@(private = "file")
+places: [len(ui.Pad_Part) + 1][4]f32
+
+@(export = WASM)
+place :: proc "c" (w, h, top, right, bottom, left, density, size: f32, sticks: i32) -> rawptr {
+	context = setup()
+	p := ui.pad_place(w, h, {top, right, bottom, left}, density, size, sticks != 0)
+	for at, part in p.at {
+		places[part] = {at.x, at.y, at.hw, at.hh}
+	}
+	four :: proc(p: ui.Pad_Place) -> [4]f32 {
+		return {p.x, p.y, p.hw, p.hh}
+	}
+	places[ui.Pad_Part.Hollow] = four(p.dpad)
+	places[ui.Pad_Part.Ring], places[ui.Pad_Part.Knob] = four(p.sticks[0]), four(p.sticks[1])
+	places[ui.Pad_Part.Body] = four(p.picture)
+	places[len(ui.Pad_Part)] = {p.u, p.slack, 0, 0}
+	return &places
+}
+
 @(export = WASM)
 pad :: proc "c" (kind, w, h, skin, held: i32) -> rawptr {
 	context = setup()

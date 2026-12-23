@@ -136,6 +136,13 @@ native_back :: proc "c" (env, class: rawptr, code: i32) {
 	core.back_push(core.Back(code))
 }
 
+// PlayActivity.nativeCutout: the screen's pixels under a cutout, which the touch
+// pad and an upright picture keep clear of. Java's thread.
+@(export, link_name = "Java_org_psrecomp_play_PlayActivity_nativeCutout")
+native_cutout :: proc "c" (env, class: rawptr, top, right, bottom, left: i32) {
+	core.touch_inset_set({top, right, bottom, left})
+}
+
 // PlayActivity.nativeRelaunchStarted: the activity that starts the app again
 // is on its way (relaunch). Java's thread.
 @(export, link_name = "Java_org_psrecomp_play_PlayActivity_nativeRelaunchStarted")

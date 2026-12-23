@@ -68,6 +68,8 @@ public class PlayActivity extends SDLActivity {
 
     // Push Back's code to the console (play/main_android.odin native_back).
     static native void nativeBack(int code);
+    // The screen's pixels under a cutout, for the touch pad (native_cutout).
+    static native void nativeCutout(int top, int right, int bottom, int left);
     // The relaunch is on its way (native_relaunch_started).
     static native void nativeRelaunchStarted();
 
@@ -109,13 +111,15 @@ public class PlayActivity extends SDLActivity {
         // launcher's picture is kept clear of the status and navigation bars
         // and a cutout, or its header is drawn under the status bar. A game's
         // fullscreen window hides the bars and takes the whole screen, the
-        // cutout's strip too: its picture is centred on the screen, not on
-        // what the cutout leaves.
+        // cutout's strip too: sideways its picture is centred on the screen,
+        // not on what the cutout leaves, and the pad keeps clear of it.
         if (mLayout != null) {
             mLayout.setOnApplyWindowInsetsListener((v, insets) -> {
                 int l, t, r, b;
                 if (Build.VERSION.SDK_INT >= 30 && !insets.isVisible(WindowInsets.Type.statusBars())) {
                     l = t = r = b = 0;
+                    Insets c = insets.getInsets(WindowInsets.Type.displayCutout());
+                    nativeCutout(c.top, c.right, c.bottom, c.left);
                 } else if (Build.VERSION.SDK_INT >= 30) {
                     Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                     l = i.left;
