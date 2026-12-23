@@ -1,7 +1,7 @@
 // The CPU's half of the WebGPU GS alone: web/gs-gpu.js runs each .gss
 // file's stream on a device that does nothing. Prints what a stream comes to
 // (batches, dispatches, tiles entered, pixels drawn serially) and how long
-// recording it takes, the best of several runs. No browser, nothing drawn.
+// recording it takes, the best of RUNS (9). No browser, nothing drawn.
 //
 //     node tests/gsgpu/cpu.mjs [--bench load] <.gss or .gss.gz>...
 import fs from "node:fs";
@@ -19,7 +19,7 @@ const device = {
 		copyBufferToBuffer() {}, finish() {},
 	}),
 };
-const RUNS = 9;
+const RUNS = +(process.env.RUNS ?? 9);
 
 function measure(name, stream, setup) {
 	const g = new GsGpu(device, {}, { specialize: "off" });
