@@ -1,17 +1,18 @@
 #+build !wasi
-// The footer's button prompts: each hint names an action with the button
-// that does it on the device in use (core.input_device), drawn in code at
-// the launcher's glyph scale. The keyboard and mouse get keycaps; a
-// PlayStation pad its four face shapes and L1/R1/L2/R2; an Xbox pad lettered
-// circles and LB/RB/LT/RT; a Nintendo pad grey letters and L/R/ZL/ZR. A pad
-// prompt names SDL's button (launcher_window.odin window_wait), which on a
-// Nintendo pad is the button labelled so (core Pad_Control), so the letter
-// drawn is the letter on the button pressed. Generic shapes and letters
-// only, no maker's artwork. The picture is drawn again on every event, so a
-// connect, an unplug or the first press on another device redraws the
-// footer at once.
+// The foot: the round buttons and what each does (docs/look.md). Each hint
+// names an action with the button that does it on the device in use
+// (core.input_device), drawn in code: a keyboard gets keycaps; a PlayStation
+// pad, and a finger, the four face shapes and L1/R1; an Xbox pad letters in its
+// colours and LB/RB; a Nintendo pad grey letters and L/R. A pad prompt names
+// SDL's button (launcher_window.odin window_wait), which on a Nintendo pad is
+// the button labelled so (core Pad_Control), so the letter drawn is the letter
+// on the button pressed. Generic shapes and letters only, no maker's artwork.
+// The picture is drawn again on every event, so a connect, an unplug or the
+// first press on another device changes the foot at once. Each hint is a button
+// too, for a finger or the mouse (launcher_foot_at).
 package play
 
+import "core:math"
 import "ps:core"
 
 // A button a hint shows: a keyboard key, or a controller control by SDL's
@@ -19,16 +20,16 @@ import "ps:core"
 Prompt :: enum u8 {
 	None,
 	Enter,
+	Key_S,
+	Key_A,
+	Key_X,
+	Page_Up,
+	Page_Down,
 	Tab,
 	Del,
 	Esc,
-	Key_X,
-	Key_Left,
-	Key_Right,
 	Key_Bracket_L,
 	Key_Bracket_R,
-	Key_Page_Up,
-	Key_Page_Down,
 	Pad_A,
 	Pad_B,
 	Pad_X,
@@ -37,44 +38,42 @@ Prompt :: enum u8 {
 	Pad_R1,
 	Pad_L2,
 	Pad_R2,
-	Pad_Left_Right, // the d-pad's left and right
 }
 
-// One footer hint: up to two buttons each for the keyboard and a pad, and
-// the action. A hint with no button for the device in use is not shown on
-// it; one with no button at all is text alone (the touch hints).
+// One hint of the foot: up to two buttons each for the keyboard and a pad, what
+// is written after them, and what a press of it does.
 Hint :: struct {
 	key, pad: [2]Prompt,
 	label:    string,
+	action:   Action,
 }
 
-// A keycap's label; arrows are drawn as shapes.
+// A keycap's label.
 @(private = "file")
 KEY_TEXT := [Prompt]string {
-	.None           = "",
-	.Enter          = "Enter",
-	.Tab            = "Tab",
-	.Del            = "Del",
-	.Esc            = "Esc",
-	.Key_X          = "X",
-	.Key_Left       = " ",
-	.Key_Right      = " ",
-	.Key_Bracket_L  = "[",
-	.Key_Bracket_R  = "]",
-	.Key_Page_Up    = "PgUp",
-	.Key_Page_Down  = "PgDn",
-	.Pad_A          = "",
-	.Pad_B          = "",
-	.Pad_X          = "",
-	.Pad_Y          = "",
-	.Pad_L1         = "",
-	.Pad_R1         = "",
-	.Pad_L2         = "",
-	.Pad_R2         = "",
-	.Pad_Left_Right = "",
+	.None          = "",
+	.Enter         = "Enter",
+	.Key_S         = "S",
+	.Key_A         = "A",
+	.Key_X         = "X",
+	.Page_Up       = "PgUp",
+	.Page_Down     = "PgDn",
+	.Tab           = "Tab",
+	.Del           = "Del",
+	.Esc           = "Esc",
+	.Key_Bracket_L = "[",
+	.Key_Bracket_R = "]",
+	.Pad_A         = "",
+	.Pad_B         = "",
+	.Pad_X         = "",
+	.Pad_Y         = "",
+	.Pad_L1        = "",
+	.Pad_R1        = "",
+	.Pad_L2        = "",
+	.Pad_R2        = "",
 }
 
-// The shoulder and trigger labels of each pad family, L1 R1 L2 R2.
+// The shoulder labels of each pad family, L1 R1 L2 R2.
 @(private = "file")
 SHOULDER_TEXT := [core.Input_Device][4]string {
 	.Keyboard    = {"L1", "R1", "L2", "R2"},
@@ -83,224 +82,210 @@ SHOULDER_TEXT := [core.Input_Device][4]string {
 	.Nintendo    = {"L", "R", "ZL", "ZR"},
 }
 
-// The list's hints for disc d of a game with `discs` discs, from what each
-// press does there (launcher_step, launcher_y): a missing disc only goes;
-// Delete removes only a removable disc; the pad's Y exports a present disc
-// and removes a missing one.
-list_hints :: proc(d: Library_Disc, discs: int, buf: []Hint) -> []Hint {
-	n := 0
-	add :: proc(buf: []Hint, n: ^int, h: Hint) {
-		if n^ < len(buf) {
-			buf[n^] = h
-			n^ += 1
+// The device the foot is drawn for: a phone with no pad in use is played by
+// touch, which has the PlayStation pad's shapes.
+foot_device :: proc() -> core.Input_Device {
+	dev := core.input_device()
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		if dev == .Keyboard {
+			return .PlayStation
 		}
 	}
-	if !d.missing {
-		add(buf, &n, {{.Enter, .None}, {.Pad_A, .None}, "play"})
+	return dev
+}
+
+// The list's hints for a game with `discs` discs, or for the blank disc, and
+// with more rows than show, `paged`, what moves a page.
+list_hints :: proc(inserting: bool, discs: int, paged: bool, buf: []Hint) -> []Hint {
+	page := Hint{{.Page_Up, .Page_Down}, {.Pad_L2, .Pad_R2}, "Page", .Page_Down}
+	if inserting {
+		buf[0] = {{.Enter, .None}, {.Pad_A, .None}, "Insert a disc", .Ok}
+		buf[1] = page
+		return buf[:2 if paged else 1]
 	}
+	buf[0] = {{.Enter, .None}, {.Pad_A, .None}, "Play", .Ok}
+	buf[1] = {{.Key_S, .None}, {.Pad_Y, .None}, "Options", .Actions}
+	buf[2] = {{.Key_A, .None}, {.Pad_X, .None}, "Saves", .Saves}
+	n := 3
 	if discs > 1 {
-		add(buf, &n, {{.Key_Bracket_L, .Key_Bracket_R}, {.Pad_L1, .Pad_R1}, "disc"})
+		buf[n], n = {{.Key_Bracket_L, .Key_Bracket_R}, {.Pad_L1, .Pad_R1}, "Disc", .Next_Disc}, n + 1
 	}
-	if !d.missing {
-		add(buf, &n, {{.Tab, .None}, {.Pad_X, .None}, "settings"})
-		add(buf, &n, {{.Key_X, .None}, {.Pad_Y, .None}, "export"})
+	if paged {
+		buf[n], n = page, n + 1
 	}
-	if launcher_removable(d) {
-		add(buf, &n, {{.Del, .None}, {Prompt.Pad_Y if d.missing else Prompt.None, .None}, "remove"})
-	}
-	add(buf, &n, {{.Key_Page_Up, .Key_Page_Down}, {.Pad_L2, .Pad_R2}, "page"})
 	return buf[:n]
 }
 
 // The settings screen's hints; `other` names the scope Tab and X switch to.
 settings_hints :: proc(other: string, buf: []Hint) -> []Hint {
-	all := [?]Hint {
-		{{.Key_Left, .Key_Right}, {.Pad_Left_Right, .None}, "set"},
-		{{.Del, .None}, {.Pad_Y, .None}, "clear"},
-		{{.Tab, .None}, {.Pad_X, .None}, other},
-		{{.Esc, .None}, {.Pad_B, .None}, "back"},
-	}
-	n := min(len(all), len(buf))
-	copy(buf, all[:n])
-	return buf[:n]
+	buf[0] = {{.Enter, .None}, {.Pad_A, .None}, "Change", .Ok}
+	buf[1] = {{.Del, .None}, {.Pad_Y, .None}, "Clear", .Remove}
+	buf[2] = {{.Tab, .None}, {.Pad_X, .None}, other, .Menu}
+	buf[3] = {{.Esc, .None}, {.Pad_B, .None}, "Back", .Back}
+	return buf[:4]
 }
 
-// The hints of `all` that device dev shows, in order, in out.
-hints_for :: proc(all: []Hint, dev: core.Input_Device, out: []Hint) -> []Hint {
-	n := 0
-	for h in all {
-		b := h.key if dev == .Keyboard else h.pad
-		if (b[0] != .None || (h.key[0] == .None && h.pad[0] == .None)) && n < len(out) {
-			out[n] = h
-			n += 1
-		}
-	}
-	return out[:n]
-}
-
-// The width of button p in glyph cells.
-prompt_cells :: proc(p: Prompt) -> int {
+// The width of button p on device dev, u pixels a point, letters `size` high.
+prompt_width :: proc(p: Prompt, dev: core.Input_Device, u, size: f32) -> f32 {
 	#partial switch p {
 	case .None:
 		return 0
-	case .Pad_A, .Pad_B, .Pad_X, .Pad_Y, .Pad_Left_Right, .Key_Left, .Key_Right:
-		return 2
+	case .Pad_A, .Pad_B, .Pad_X, .Pad_Y:
+		return 30 * u
 	case .Pad_L1, .Pad_R1, .Pad_L2, .Pad_R2:
-		return 3
+		return 40 * u
 	}
-	return len(KEY_TEXT[p]) + 1
+	return max(core.letters_width(KEY_TEXT[p], size) + 16 * u, 30 * u)
 }
 
-// The width of hint h in glyph cells on device dev: its buttons, a space,
-// its action.
-hint_cells :: proc(h: Hint, dev: core.Input_Device) -> int {
-	b := h.key if dev == .Keyboard else h.pad
-	icons := prompt_cells(b[0]) + prompt_cells(b[1])
-	return icons + (1 if icons > 0 else 0) + len(h.label)
+// A hint as it is laid out: where it answers, and the size of its words.
+Foot_Button :: struct {
+	r:    Rect,
+	hint: Hint,
 }
 
-// How many leading hints fit in `most` glyph cells, two cells apart, and
-// their width: a narrow window drops whole hints rather than cutting one,
-// and keeps the first even when it does not fit.
-hints_fit :: proc(hints: []Hint, dev: core.Input_Device, most: int) -> (n, cells: int) {
-	for h, i in hints {
-		w := hint_cells(h, dev) + (2 if i > 0 else 0)
-		if i > 0 && cells + w > most {
+// Where the foot's buttons are, in buf, and their words' size. The words shrink
+// until all fit; what still does not is left out from the end, whole.
+foot_buttons :: proc(l: ^Launcher, dev: core.Input_Device, buf: []Foot_Button) -> (out: []Foot_Button, size: f32) {
+	lo := l.layout
+	hb: [8]Hint
+	hints: []Hint
+	if l.screen == .Settings {
+		hints = settings_hints("This disc" if l.scope == .Global else "All discs", hb[:])
+	} else {
+		// A finger drags the grid, and needs no button to page.
+		paged := grid_lines(l) > lo.grid_rows && !(ODIN_PLATFORM_SUBTARGET == .Android && core.input_device() == .Keyboard)
+		hints = list_hints(launcher_inserting(l), len(l.games[l.game].discs) if len(l.games) > 0 else 0, paged, hb[:])
+	}
+	pad := 6 * lo.u // round each, for a finger
+	gap := 42 * lo.u - 2 * pad if lo.large else 10 * lo.u
+	if lo.w > 0 && !lo.narrow && !lo.large {
+		gap = 24 * lo.u - 2 * pad
+	}
+	size = lo.foot
+	n := len(hints)
+	widths: [8]f32
+	total: f32
+	for {
+		total = -gap
+		for h, i in hints[:n] {
+			b := h.key if dev == .Keyboard else h.pad
+			// The caps' letters are the small size's, whatever the words are.
+			widths[i] = 2 * pad + prompt_width(b[0], dev, lo.u, lo.small) + prompt_width(b[1], dev, lo.u, lo.small) + 9 * lo.u + core.letters_width(h.label, size)
+			total += widths[i] + gap
+		}
+		if total <= f32(lo.w) - 2 * 8 * lo.u || n <= 1 {
 			break
 		}
-		n, cells = i + 1, cells + w
-	}
-	return
-}
-
-// Shapes a prompt is drawn from, in units of the glyph scale from the
-// button's centre (u right, v down).
-@(private = "file")
-Shape :: enum u8 {
-	Disc, // a face button
-	Cross,
-	Ring,
-	Square,
-	Triangle,
-	Arrow_Left,
-	Arrow_Right,
-	Dpad_Up_Down, // the d-pad's arms not meant
-	Dpad_Left_Right, // the ones meant
-}
-
-// Whether (u, v) is inside shape sh of a box half hw units wide.
-@(private = "file")
-inside :: proc(sh: Shape, u, v: f32) -> bool {
-	au, av := abs(u), abs(v)
-	switch sh {
-	case .Disc:
-		return u * u + v * v <= 4.75 * 4.75
-	case .Cross:
-		return au <= 2.6 && av <= 2.6 && (abs(u - v) <= 0.95 || abs(u + v) <= 0.95)
-	case .Ring:
-		r := u * u + v * v
-		return r >= 1.8 * 1.8 && r <= 2.9 * 2.9
-	case .Square:
-		m := max(au, av)
-		return m >= 1.55 && m <= 2.6
-	case .Triangle:
-		// Upward, apex at v = -2.9, base at v = 2.1; the hole's edges sit
-		// about a unit in.
-		out := v <= 2.1 && au <= (v + 2.9) * 0.62
-		hole := v <= 1.1 && au <= (v + 1.25) * 0.62
-		return out && !hole
-	case .Arrow_Left:
-		return u >= -2 && u <= 1.5 && av <= (u + 2) * 0.72
-	case .Arrow_Right:
-		return u <= 2 && u >= -1.5 && av <= (2 - u) * 0.72
-	case .Dpad_Up_Down:
-		return au <= 1.4 && av <= 4.6
-	case .Dpad_Left_Right:
-		return av <= 1.4 && au <= 4.6 && au > 1.4
-	}
-	return false
-}
-
-// Paint shape sh in colour c over the w x h box at (x, y), centred on it.
-@(private = "file")
-paint :: proc(px: []u32, lo: Layout, sh: Shape, c: Color, x, y, w, h: int) {
-	s := f32(lo.scale)
-	cx, cy := f32(x) + f32(w) / 2, f32(y) + f32(h) / 2
-	rows := len(px) / lo.w
-	for py in max(y, 0) ..< min(y + h, rows) {
-		for qx in max(x, 0) ..< min(x + w, lo.w) {
-			if inside(sh, (f32(qx) + 0.5 - cx) / s, (f32(py) + 0.5 - cy) / s) {
-				px[py * lo.w + qx] = u32(c)
-			}
+		// The page is what a small picture does without first.
+		if hints[n - 1].action == .Page_Down {
+			n -= 1
+		} else if size > lo.foot * 0.72 {
+			size *= 0.94
+		} else {
+			n -= 1
 		}
 	}
-}
-
-// A rounded box filling (x, y, w, h) less a unit's margin, edged in `edge`
-// a unit wide (none when edge == fill), corners of radius 2 units.
-@(private = "file")
-cap_box :: proc(px: []u32, lo: Layout, x, y, w, h: int, fill_c, edge: Color) {
-	s := lo.scale
-	rows := len(px) / lo.w
-	r := 2 * s
-	x0, y0, x1, y1 := x + s, y, x + w - s, y + h // [x0, x1) x [y0, y1)
-	for py in max(y0, 0) ..< min(y1, rows) {
-		for qx in max(x0, 0) ..< min(x1, lo.w) {
-			// Distance past the corner circle's centre, in pixels.
-			dx := max(x0 + r - qx - 1, qx - (x1 - r), 0)
-			dy := max(y0 + r - py - 1, py - (y1 - r), 0)
-			if dx * dx + dy * dy > r * r {
-				continue
-			}
-			ex := min(qx - x0, x1 - 1 - qx)
-			ey := min(py - y0, y1 - 1 - py)
-			near := min(ex, ey) < s || (dx * dx + dy * dy > (r - s) * (r - s) && dx > 0 && dy > 0)
-			px[py * lo.w + qx] = u32(edge if near else fill_c)
+	x := f32(lo.margin) - pad
+	if lo.narrow {
+		// Across the width.
+		room := f32(lo.wide_w) + 2 * pad
+		if n > 1 {
+			gap += max(room - total, 0) / f32(n - 1)
+			x = min(x, (f32(lo.w) - total) / 2) if total > room else x
+		} else {
+			x = (f32(lo.w) - total) / 2
 		}
 	}
+	for h, i in hints[:n] {
+		buf[i] = {{int(x), lo.footer_y, int(widths[i]), lo.foot_h}, h}
+		x += widths[i] + gap
+	}
+	return buf[:n], size
 }
 
-// Draw str centred in the box (x, y, w, h) in colour c.
-@(private = "file")
-centred :: proc(px: []u32, lo: Layout, str: string, c: Color, x, y, w, h: int) {
-	step := core.FONT_GLYPH * lo.scale
-	tx := x + (w - len(str) * step) / 2
-	ty := y + (h - step) / 2
-	for ch, i in transmute([]u8)str {
-		core.font_glyph(px, lo.w, ch, tx + i * step, ty, u32(c), lo.scale)
+// What a press at picture point (x, y) of the foot does, None off its buttons.
+launcher_foot_at :: proc(l: ^Launcher, x, y: int) -> Action {
+	buf: [8]Foot_Button
+	buttons, _ := foot_buttons(l, foot_device(), buf[:])
+	for b in buttons {
+		if rect_has(b.r, x, y) {
+			return b.hint.action
+		}
+	}
+	return .None
+}
+
+draw_foot :: proc(l: ^Launcher, cv: Canvas) {
+	lo := l.layout
+	dev := foot_device()
+	buf: [8]Foot_Button
+	buttons, size := foot_buttons(l, dev, buf[:])
+	for b in buttons {
+		x := f32(b.r.x) + 6 * lo.u
+		cy := f32(b.r.y) + f32(b.r.h) / 2
+		for p in (b.hint.key if dev == .Keyboard else b.hint.pad) {
+			if p != .None {
+				w := prompt_width(p, dev, lo.u, lo.small)
+				draw_prompt(cv, lo, p, dev, x + w / 2, cy, w)
+				x += w
+			}
+		}
+		paint_text(cv, b.hint.label, x + 9 * lo.u, int(cy + size * 0.36), size, .Text, .Drop)
 	}
 }
 
-// Draw button p for device dev in the box (x, y, w, line).
-draw_prompt :: proc(px: []u32, lo: Layout, p: Prompt, dev: core.Input_Device, x, y, w: int) {
-	h := lo.line
+// str in the middle of (cx, cy).
+@(private = "file")
+centred :: proc(cv: Canvas, str: string, cx, cy, size: f32, c: Color) {
+	paint_text(cv, str, cx - core.letters_width(str, size) / 2 + core.LETTER_SPACE * size / 2, int(math.round(cy + size * core.LETTER_CAP / 2)), size, c)
+}
+
+// Draw button p for device dev, its middle at (cx, cy), w wide.
+draw_prompt :: proc(cv: Canvas, lo: Layout, p: Prompt, dev: core.Input_Device, cx, cy, w: f32) {
+	u := lo.u
+	r := 15 * u
 	#partial switch p {
 	case .Pad_A, .Pad_B, .Pad_X, .Pad_Y:
 		k := int(p) - int(Prompt.Pad_A)
+		paint_knob(cv, cx, cy, r, .Knob, .Knob_Low)
 		if dev == .PlayStation {
 			// Cross south, circle east, square west, triangle north.
-			SHAPES := [4]Shape{.Cross, .Ring, .Square, .Triangle}
-			COLOURS := [4]Color{.PS_Cross, .PS_Circle, .PS_Square, .PS_Triangle}
-			paint(px, lo, .Disc, .Pad_Face, x, y, w, h)
-			paint(px, lo, SHAPES[k], COLOURS[k], x, y, w, h)
+			SHAPES := [4]core.Pad_Button{.Cross, .Circle, .Square, .Triangle}
+			draw_symbol(cv, SHAPES[k], cx, cy, 8.5 * u, 1.9 * u)
 			return
 		}
 		LETTERS := [4]string{"A", "B", "X", "Y"}
 		XBOX := [4]Color{.Xbox_A, .Xbox_B, .Xbox_X, .Xbox_Y}
-		paint(px, lo, .Disc, XBOX[k] if dev == .Xbox else .Nintendo_Face, x, y, w, h)
-		centred(px, lo, LETTERS[k], .Shadow, x + lo.scale / 2, y + lo.scale / 2, w, h)
-	case .Pad_L1, .Pad_R1, .Pad_L2, .Pad_R2:
-		cap_box(px, lo, x, y, w, h, .Pad_Face, .Pad_Face)
-		centred(px, lo, SHOULDER_TEXT[dev][int(p) - int(Prompt.Pad_L1)], .White, x, y, w, h)
-	case .Pad_Left_Right:
-		paint(px, lo, .Dpad_Up_Down, .Dim, x, y, w, h)
-		paint(px, lo, .Dpad_Left_Right, .White, x, y, w, h)
+		centred(cv, LETTERS[k], cx, cy, 17 * u, XBOX[k] if dev == .Xbox else .Text)
 	case:
-		cap_box(px, lo, x, y, w, h, .Key_Face, .Dim)
-		if p == .Key_Left || p == .Key_Right {
-			paint(px, lo, .Arrow_Left if p == .Key_Left else .Arrow_Right, .White, x, y, w, h)
-		} else {
-			centred(px, lo, KEY_TEXT[p], .White, x, y, w, h)
+		h := 28 * u
+		box := Rect{int(cx - w / 2 + u), int(cy - h / 2), int(w - 2 * u), int(h)}
+		paint_box_shadow(cv, box, 6 * u, 3 * u, 0.6, int(2 * u))
+		paint_box(cv, box, 6 * u, .Knob, .Knob_Low, 1, 0.2, max(u, 1))
+		text := KEY_TEXT[p]
+		if p >= .Pad_L1 {
+			text = SHOULDER_TEXT[dev][int(p) - int(Prompt.Pad_L1)]
 		}
+		centred(cv, text, cx, cy, 14 * u, .Text)
+	}
+}
+
+// A face button's shape in its colour, `half` from its middle to its edge.
+draw_symbol :: proc(cv: Canvas, b: core.Pad_Button, cx, cy, half, thick: f32) {
+	#partial switch b {
+	case .Cross:
+		d := 0.82 * half
+		paint_lines(cv, {{{cx - d, cy - d}, {cx + d, cy + d}}, {{cx - d, cy + d}, {cx + d, cy - d}}}, thick, .Cross)
+	case .Circle:
+		paint_ring(cv, cx, cy, 0.95 * half, thick, .Circle)
+	case .Square:
+		d := 0.8 * half
+		a, b, c, e := [2]f32{cx - d, cy - d}, [2]f32{cx + d, cy - d}, [2]f32{cx + d, cy + d}, [2]f32{cx - d, cy + d}
+		paint_lines(cv, {{a, b}, {b, c}, {c, e}, {e, a}}, thick, .Square)
+	case .Triangle:
+		// Its middle a little low, or it looks high.
+		a, b, c := [2]f32{cx, cy - 0.98 * half}, [2]f32{cx + half, cy + 0.72 * half}, [2]f32{cx - half, cy + 0.72 * half}
+		paint_lines(cv, {{a, b}, {b, c}, {c, a}}, thick, .Triangle)
 	}
 }

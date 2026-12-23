@@ -56,7 +56,7 @@ Text is at least 4.5 to 1 against what is behind it, its shadow not counted.
 | Text | `#e8e8e8` | words on the grey and on panels |
 | Soft | `#dcdcd6` | second lines, details |
 | Title | `#f0d048` | the selected title, panel headings, the chosen row's edge |
-| Bad | `#ffb4b4` | a missing disc, Remove, an error |
+| Bad | `#ffc4c4` | a missing disc, Remove, an error |
 | Cross | `#86a8f2` | |
 | Circle | `#f0626a` | |
 | Square | `#e58fc4` | |
@@ -64,20 +64,18 @@ Text is at least 4.5 to 1 against what is behind it, its shadow not counted.
 
 ## The library
 
-**Background.** A gradient at 170 degrees: `#a8a8a0` at 0, `#7d7d79` at 34 %,
-`#4c4c4c` at 72 %, `#303030` at the end. Over it a soft light (white at 12 %,
-50 % by 26 % of the picture, at 22 %, 26 %) and a soft dark (black at 18 %,
-60 % by 24 %, at 84 %, 62 %).
+**Background.** One smooth gradient at 170 degrees, with no bands: `#5a5a55` at
+0, `#4d4d4a` at 34 %, `#3a3a3a` at 72 %, `#282828` at the end. Over it a soft
+light: white at 6 %, 75 % by 36 % of the picture, at 34 %, 52 %. Dithered. It is
+dark enough for every word on it (4.5 to 1), so nothing is laid behind the
+header or the foot.
 
-**Top band.** Black at 49 % from the top edge to under the last line of the
-header, then fading out over 40 points. It is there for the contrast.
-
-**Foot band.** Nothing to black at 60 % over 20 points, then flat.
-
-**Header.** Left: `Your games`, then the count: `1 disc`, `12 discs`. A set of
-discs is one. Right: the selected game's title in yellow, up to 2 lines, then
-`PS2 disc` or `PS1 disc`, and what is known: serial, `disc 1 of 2`, how it ran
-(`compat: ...`), `missing`. Two spaces and no comma between them.
+**Header.** Left: `Your games`, then the count: `4 PS2, 3 PS1`, or with one
+kind `7 PS2 discs`, and `0 discs`. A set of discs is one. Right: the selected
+game's title in yellow, up to 2 lines (one that needs more is written at 78 %
+first), then `PS2 disc` or `PS1 disc`, the serial, `disc 1 of 2`, the check's
+result (`compat: not run`, `compat: ...`; not on the web, which has no check),
+`missing`. Two spaces and no comma between them; on a narrow picture 2 lines.
 
 **Grid.** Cells share the width inside the margin (10 on a phone, 192 a cell at
 most in a window, centred on the picture). A cell is 138 high on a phone with
@@ -93,6 +91,8 @@ in large text. Depth 12.
   side `#cfd2da`.
 - An inner shadow 14 wide, black at 30 %, and a line of white at 14 % round the
   front.
+- A PS2 cover is shown whole and brings its own top strip, so the launcher draws
+  the band only on a front without a cover. (The web page may keep it.)
 - No cover: a dark front, `#34363e` to `#1c1d22`, the title in Bold in the
   middle.
 
@@ -106,6 +106,15 @@ the way, none at the edge; 24 higher and lower than the cell, 14 wider.
 
 **Shadow.** Under each item, an ellipse 86 by 14 (times the case's), black at
 53 % fading to none.
+
+**A missing disc** is dark, with `Missing` on a pill under it. **A set** has
+`2 discs` on one.
+
+**More games than fit.** A thin bar at the right edge says where the rows shown
+are. A finger drags the rows.
+
+**At rest.** After a minute with nothing pressed the case stops when it next
+faces front, and nothing is drawn until something is pressed.
 
 **Insert a disc.** Always the last item: a blank disc 100 across (times 1.5),
 light blue sectors, a grey hub, a hole. Its caption `Insert a disc` is under
@@ -124,7 +133,8 @@ right in a wide window.
 
 ## The foot
 
-In this order, always: Play, Options, Saves. A set of discs adds Disc.
+In this order, always: Play, Options, Saves. A set of discs adds Disc, and more
+rows than fit add Page where there is room and no finger to drag with.
 
 | Word | Touch or PlayStation pad | Xbox | Nintendo | Keyboard |
 |---|---|---|---|---|
@@ -132,6 +142,7 @@ In this order, always: Play, Options, Saves. A set of discs adds Disc.
 | `Options` | triangle | Y | its letter | S |
 | `Saves` | square | X | its letter | A |
 | `Disc` | L1 R1 | LB RB | L R | [ ] |
+| `Page` | L2 R2 | LT RT | ZL ZR | PgUp PgDn |
 | `Back` | circle | B | its letter | Esc |
 
 A button is a dark disc 30 across, `#4a4b50` at the upper left to `#17181b`,
@@ -162,7 +173,8 @@ platform has it, in this order:
 6. `Insert a disc` (Android)
 7. `Back`
 
-A long press on a game opens the same panel.
+A long press on a game opens the same panel. With a keyboard in use a row shows
+the key that does the same without the panel.
 
 **Remove.** Heading `Remove this disc?`, the game's title, then:
 `The disc image and the saves are kept.` where that is so, or what is lost.
@@ -173,8 +185,9 @@ there is one, then each memory card: `Memory card 1` and `3 saves`, `1 save` or
 `No saves yet`. Then `Back`.
 
 **Settings** (heading `Settings`, then the game's title or `All discs`). A row
-is the name at the left, the value at the right, and under the value, small,
-where it comes from.
+is the name at the left, the value at the right, and beside the value, small,
+where it comes from (under it on a narrow picture). Its foot: `Change` (cross),
+`Clear` (triangle), `This disc` or `All discs` (square), `Back` (circle).
 
 **Leaving a game.** Heading `Back to the library?`, `Play since your last save
 is lost.`, then `Keep playing` and `Library`. On the web, where the place is
@@ -242,11 +255,34 @@ Where the first drawing and the launcher disagreed:
   keyboard key the launcher had still works.
 - **Buttons follow the device.** The drawing had coloured shapes always. A
   player with an Xbox pad or a keyboard has no cross to press.
-- **A dark band behind the header.** White on the drawing's light grey is 2.4
-  to 1. The grey keeps its light, lower down.
+- **A darker grey.** White on the drawing's light grey is 2.4 to 1. A dark band
+  behind the header was tried and showed as a stripe; the whole gradient is
+  darker instead.
 - **Swing 30 degrees**, as the launcher had, not the drawing's 38, which hides a
   PS1 cover.
 - **Cases smaller when there are many games**, so a large library is not two
   rows at a time.
 - **Inter**, which the drawing was set in, not the visitor's own font, so that
   the web page and the launcher have the same letters.
+
+## Where the old footer and header went
+
+The launcher's footer had `Tab settings`, `X export` and `PgUp PgDn page`, and
+its header the counts and the check's result. Nothing is gone, and every old key
+does what it did:
+
+| Before | Now | Its old key |
+|---|---|---|
+| settings | `Settings` in Options | Tab |
+| export | `Export` in Options | X |
+| remove (a missing disc) | `Remove this disc` in Options | Delete |
+| page | `Page` in the foot when there is more than fits | Page Up, Page Down, L2, R2 |
+| disc | `Disc` in the foot of a set | [ ], L1, R1 |
+| `Library: 7 games`, `4 PS2, 3 PS1` | `Your games`, `4 PS2, 3 PS1` | |
+| `compat: not run` | the same, under the title | |
+
+`S` (Options) and `A` (Saves) had no use before. An Xbox pad's `A` is a round
+button and the key a square cap, and only one device's are shown at a time. On a
+controller two buttons changed: X had settings and Y export (Y also removed a
+missing disc); X is Saves now and Y Options, whose first row is `Settings`. On
+the settings screen both do what they did.

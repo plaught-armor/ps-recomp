@@ -31,6 +31,11 @@ REPEAT_NEXT :: 80
 @(private = "file")
 LONG_PRESS :: 500
 
+// Nothing pressed for this long, in ms, and the selected item stops turning,
+// the next time it faces front: an open launcher then draws nothing.
+@(private = "file")
+REST_AFTER :: 60_000
+
 // A stick past this (of 32767) is a direction.
 @(private = "file")
 STICK_DEADZONE :: 16000
@@ -56,6 +61,10 @@ Window :: struct {
 	press_at: u32, // its start, SDL ticks
 	press_x:  int, // its point in the picture
 	press_y:  int,
+	drag_y:   int, // where the last row a finger dragged the grid by began
+	dragging: bool, // the press moves the grid now
+	input_at: u32, // the last press or move, SDL ticks
+	clean:    bool, // the texture holds the last picture
 	back:     bool, // Android's Back closes what is open (core.back_launcher)
 }
 
@@ -102,8 +111,25 @@ launcher :: proc(exe: string) -> int {
 			return 1
 		}
 		l.vblank = u64(sdl.GetTicks()) / PAL_VBLANK_MS
+		if sdl.GetTicks() - w.input_at > REST_AFTER {
+			if !l.rest && icon_spin(l.vblank - min(l.turn_from, l.vblank)) % (SPIN_STEPS / 2) == 0 {
+				l.rest = true
+			}
+		} else if l.rest {
+			l.rest, l.turn_from = false, l.vblank
+		}
 		launcher_draw(&l, w.px)
-		sdl.UpdateTexture(w.tex, nil, raw_data(w.px), i32(w.w * 4))
+		if l.view.everything || !w.clean {
+			sdl.UpdateTexture(w.tex, nil, raw_data(w.px), i32(w.w * 4))
+			w.clean = true
+		} else {
+			for r in l.view.damage[:l.view.damages] {
+				if r.w > 0 && r.h > 0 {
+					to := sdl.Rect{i32(r.x), i32(r.y), i32(r.w), i32(r.h)}
+					sdl.UpdateTexture(w.tex, &to, raw_data(w.px[r.y * w.w + r.x:]), i32(w.w * 4))
+				}
+			}
+		}
 		sdl.RenderClear(w.renderer)
 		sdl.RenderCopy(w.renderer, w.tex, nil, nil)
 		sdl.RenderPresent(w.renderer)
@@ -148,7 +174,7 @@ launcher :: proc(exe: string) -> int {
 				return 1
 			}
 			if !ok {
-				launcher_toast(&l, fmt.tprintf("The run failed: %s", last if last != "" else "(it printed nothing)"))
+				launcher_toast(&l, fmt.tprintf("The game stopped: %s", last if last != "" else "(it printed nothing)"), true)
 			}
 		case .Add:
 			// The activity opens the picker and drops each disc picked
@@ -161,7 +187,7 @@ launcher :: proc(exe: string) -> int {
 		case .Export:
 			if home, err := os.user_home_dir(context.temp_allocator); err != nil {
 				fmt.eprintln("play: no home directory to export to:", err)
-				launcher_toast(&l, "The export failed (see the terminal).")
+				launcher_toast(&l, "The export failed (see the terminal).", true)
 			} else {
 				root, _ := filepath.join({home, "ps-recomp-ports"}, context.temp_allocator)
 				launcher_export(&l, root)
@@ -190,10 +216,10 @@ window_fit :: proc(w: ^Window, l: ^Launcher) -> bool {
 		return false
 	}
 	delete(w.px)
-	w.w, w.h = int(ow), int(oh)
+	w.w, w.h, w.clean = int(ow), int(oh), false
+	l.view.onto = nil // a new picture, even where the old one was
 	w.px = make([]u32, w.w * w.h)
-	// A phone scales by its density: the picture size rule draws letters
-	// a millimetre high there.
+	// A phone's points are its density's.
 	dpi: f32
 	when ODIN_PLATFORM_SUBTARGET == .Android {
 		if sdl.GetDisplayDPI(sdl.GetWindowDisplayIndex(w.win), &dpi, nil, nil) != 0 {
@@ -236,6 +262,10 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		return .None
 	}
 	core.input_event(e) // controller hotplug
+	#partial switch e.type {
+	case .KEYDOWN, .CONTROLLERBUTTONDOWN, .CONTROLLERAXISMOTION, .MOUSEBUTTONDOWN, .MOUSEMOTION, .MOUSEWHEEL, .DROPFILE, .WINDOWEVENT:
+		w.input_at = sdl.GetTicks()
+	}
 	if e.type == core.BACK_EVENT {
 		// Android's Back, while core.back_launcher has it close.
 		return .Back if e.user.code == i32(core.Back.Close) else .None
@@ -263,6 +293,10 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 			return .Next_Disc
 		case .RETURN, .KP_ENTER:
 			return .Ok
+		case .S:
+			return .Actions
+		case .A:
+			return .Saves
 		case .ESCAPE, .BACKSPACE:
 			return .Back
 		case .TAB:
@@ -295,7 +329,7 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		case .B:
 			return .Back
 		case .X:
-			return .Menu
+			return launcher_x(l)
 		case .Y:
 			return launcher_y(l)
 		case .START:
@@ -348,7 +382,7 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 			return .None
 		}
 		mx, my := mouse_x(w, e.button.x), mouse_y(w, e.button.y)
-		w.pressing = false
+		w.pressing, w.dragging = false, false
 		if l.popup != .None {
 			// A tap picks a row; off the rows it closes the popup.
 			i := launcher_popup_at(l, mx, my)
@@ -360,7 +394,14 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 		}
 		r := launcher_row_at(l, mx, my) if l.screen == .Settings else launcher_block_at(l, mx, my)
 		if r < 0 {
-			return .Add if launcher_add_at(l, mx, my) else .None
+			if a := launcher_foot_at(l, mx, my); a != .None {
+				return a
+			}
+			// The blank disc answers when the finger is lifted, and anywhere
+			// else a drag moves the grid all the same.
+			w.pressing, w.press_at, w.press_x, w.press_y = l.screen == .List, sdl.GetTicks(), mx, my
+			w.drag_y = my
+			return .None
 		}
 		again := r == (l.row if l.screen == .Settings else l.game)
 		if l.screen == .Settings {
@@ -372,12 +413,34 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 			return .Ok
 		}
 		w.pressing, w.press_at, w.press_x, w.press_y = true, sdl.GetTicks(), mx, my
+		w.drag_y = my
 		return .None
 	case .MOUSEBUTTONUP:
-		w.pressing = false
+		tapped := w.pressing && !w.dragging
+		w.pressing, w.dragging = false, false
+		if tapped && l.popup == .None && launcher_insert_at(l, w.press_x, w.press_y) {
+			l.insert = true
+			return .Ok
+		}
 	case .MOUSEMOTION:
-		if w.pressing && max(abs(mouse_x(w, e.motion.x) - w.press_x), abs(mouse_y(w, e.motion.y) - w.press_y)) >= l.layout.line {
-			w.pressing = false
+		if e.motion.state & sdl.BUTTON_LMASK == 0 {
+			return .None
+		}
+		mx, my := mouse_x(w, e.motion.x), mouse_y(w, e.motion.y)
+		if w.pressing && max(abs(mx - w.press_x), abs(my - w.press_y)) >= l.layout.line {
+			w.pressing, w.dragging = false, l.screen == .List && l.popup == .None
+		}
+		if w.dragging {
+			// A row for each half a row dragged: the grid follows the finger.
+			step := max(l.layout.row_pitch / 2, 1)
+			if my - w.drag_y >= step {
+				w.drag_y += step
+				return .Scroll_Up
+			}
+			if w.drag_y - my >= step {
+				w.drag_y -= step
+				return .Scroll_Down
+			}
 		}
 	case .DROPBEGIN:
 		// Every file of one drop, to DROPCOMPLETE, gets one toast.
@@ -412,7 +475,7 @@ press :: proc(w: ^Window, a: Action) -> Action {
 @(private = "file")
 long_press :: proc(w: ^Window, l: ^Launcher) -> Action {
 	r := launcher_row_at(l, w.press_x, w.press_y) if l.screen == .Settings else launcher_block_at(l, w.press_x, w.press_y)
-	if l.popup != .None || r < 0 || r != (l.row if l.screen == .Settings else l.game) {
+	if l.popup != .None || w.dragging || r < 0 || r != (l.row if l.screen == .Settings else l.game) {
 		return .None
 	}
 	return .Actions
