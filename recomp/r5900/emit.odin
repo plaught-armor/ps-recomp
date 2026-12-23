@@ -567,11 +567,14 @@ branch_cond :: proc(i: Insn) -> string {
 }
 
 // Labels other than the entry whose address the program takes: function
-// pointers into code the discovery merged into a preceding function.
+// pointers into code the discovery merged into a preceding function. Only
+// those f has code at: discover also labels the word after a labelled delay
+// slot, which after f's last instruction is f.end, the entry of the next
+// function (or, where none starts there, no function's: interpreted).
 interior_entries :: proc(e: ^Emitter, f: ^Func) -> []u32 {
 	out := make([dynamic]u32, context.temp_allocator)
 	for l in f.labels {
-		if l != f.entry && l in e.refs^ {append(&out, l)}
+		if l != f.entry && l in e.refs^ && l in f.insns {append(&out, l)}
 	}
 	sort_u32(out[:])
 	return out[:]
