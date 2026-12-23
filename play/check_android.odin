@@ -31,17 +31,23 @@ Scene :: struct {
 	disc:         string, // in assets/check
 	perf:         string, // PS_PERF, "" for the player's own setting
 	from, frames: int, // recorded from and to these vblanks
+	chip:         bool, // drawn by the graphics chip (PS_GSGPU=auto), else in software
 }
 
-// Most are 5 s after 2 s to settle: about a minute in all.
+// Most are 5 s after 2 s to settle: under two minutes in all. Software and
+// the graphics chip take turns, so heat is shared between them.
 @(private = "file", rodata)
 SCENES := [?]Scene {
-	{"Free game", "windward.iso", "", 240, 660},
-	{"Triangles", "tris.iso", "", 120, 420},
-	{"Triangles, no help", "tris.iso", "off", 120, 420},
-	{"Triangles, stay awake", "tris.iso", "hints,cores,rate,spin", 120, 420},
-	{"Fill", "fill.iso", "", 120, 420},
-	{"Render to texture", "rtt.iso", "", 120, 420},
+	{"Free game", "windward.iso", "", 240, 660, false},
+	{"Free game, graphics chip", "windward.iso", "", 240, 660, true},
+	{"Triangles", "tris.iso", "", 120, 420, false},
+	{"Triangles, graphics chip", "tris.iso", "", 120, 420, true},
+	{"Triangles, no help", "tris.iso", "off", 120, 420, false},
+	{"Triangles, stay awake", "tris.iso", "hints,cores,rate,spin", 120, 420, false},
+	{"Fill", "fill.iso", "", 120, 420, false},
+	{"Fill, graphics chip", "fill.iso", "", 120, 420, true},
+	{"Render to texture", "rtt.iso", "", 120, 420, false},
+	{"Render to texture, graphics chip", "rtt.iso", "", 120, 420, true},
 }
 
 // The scenes that may die before the check ends.
@@ -146,7 +152,10 @@ check_play :: proc(p: Plan) -> bool {
 	set("FRAMES", fmt.tprint(s.frames))
 	set("PERF_FROM", fmt.tprint(s.from))
 	set("PERF_LOG", scene_path(p.next, "tsv"))
-	set("SW", "1") // the software GS on every phone, so results compare
+	// Named renderers on every phone, whatever the player's settings, so
+	// results compare.
+	set("SW", s.chip ? "0" : "1")
+	set("GSGPU", s.chip ? "auto" : "0")
 	if s.perf != "" {set("PERF", s.perf)}
 	core.back_relaunch = true
 	check_playing = true
@@ -235,6 +244,9 @@ check_result :: proc() {
 		fmt.sbprintfln(&b, "  %s%% on time, %s frames a second", row(rows, "ontime"), row(rows, "rate"))
 		fmt.sbprintfln(&b, "  work %s ms a frame, 95%% within %s, worst %s", row(rows, "work"), row(rows, "p95"), row(rows, "max"))
 		fmt.sbprintfln(&b, "  parts, ms: %s", row_all(rows, "part"))
+		if s.chip && !strings.contains(row_all(rows, "part"), "GPU ") {
+			fmt.sbprintln(&b, "  not drawn by the graphics chip: it cannot, or its test scenes came out wrong")
+		}
 		fmt.sbprintfln(&b, "  core, share, MHz: %s; clock seen %s", row_all(rows, "core"), row(rows, "mhz") if row(rows, "mhz") != "" else "not shown")
 		fmt.sbprintfln(&b, "  heat %s, headroom %s, help %s, hint session %s, ready in %s s", row(rows, "heat"), row(rows, "room"), row(rows, "helps"), row(rows, "session"), row(rows, "ready"))
 	}

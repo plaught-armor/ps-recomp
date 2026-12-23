@@ -32,6 +32,10 @@ MAX_PIPES :: 512
 @(private = "file")
 WAIT :: u64(30 * time.Second) // a device this long over one submission is lost
 
+// For tests: the submission from which the device counts as lost, 0 none.
+@(private = "file")
+LOSE :: #config(PS_GSC_LOSE, 0)
+
 @(private = "file")
 Buf :: struct {
 	buf: vk.Buffer,
@@ -104,6 +108,8 @@ gv: struct {
 
 // The nanoseconds the GPU worked on submissions known done, and how many.
 gsc_gpu_ns, gsc_gpu_n: u64
+// The nanoseconds spent waiting for the device.
+gsc_wait_ns: u64
 // Pipelines of their own compiled so far, and batches drawn with them.
 gsc_compiled, gsc_special: int
 
@@ -496,6 +502,8 @@ barrier :: proc(cmd: vk.CommandBuffer, from, to: vk.PipelineStageFlags, wrote, u
 @(private = "file")
 done :: proc(g: ^Gsc, s: ^Slot, patience: u64) -> bool {
 	if !s.busy {return true}
+	t0 := time.tick_now()
+	defer gsc_wait_ns += u64(time.tick_since(t0))
 	r := vk.WaitForFences(core.vkc.device, 1, &s.fence, true, patience)
 	if r == .TIMEOUT && patience == 0 {return false}
 	if !fail(g, r, "vkWaitForFences") {return false}
@@ -558,6 +566,7 @@ submit :: proc(g: ^Gsc) {
 	if !done(g, s, WAIT) {return}
 	mem.copy_non_overlapping(s.arena.ptr, raw_data(g.words), int(g.at) * 4)
 	mem.copy_non_overlapping(s.unis.ptr, raw_data(g.uniforms), int(g.n_uniform) * GSC_UNIFORM_WORDS * 4)
+	when LOSE > 0 {if g.stats.submits >= LOSE && !fail(g, .ERROR_DEVICE_LOST, "PS_GSC_LOSE") {return}}
 	if !begin(g, s) {return}
 	vk.CmdBindPipeline(s.cmd, .COMPUTE, gv.fixed[.Upload])
 	last: vk.Pipeline

@@ -19,6 +19,8 @@ import "ps:core"
 
 @(private = "file")
 live: ^Gsc
+@(private = "file")
+live_ns: u64 // spent running the stream's records, the waits for the device not counted
 
 // Words of the stream that go to the consumer before the frame ends, so it
 // works beside the game.
@@ -43,7 +45,9 @@ gsc_start :: proc(sure, exact: bool, path: string, bands: int) -> bool {
 	gss.consume = proc() {
 		context.allocator = runtime.heap_allocator()
 		if live != nil {
+			t, waited := time.tick_now(), gsc_wait_ns
 			gsc_exec(live, gss.out[:])
+			live_ns += u64(time.tick_since(t)) - (gsc_wait_ns - waited)
 			if live.lost {gss.gone = true}
 		}
 		clear(&gss.out)
@@ -75,9 +79,18 @@ gsc_stop :: proc() {
 	gsc_close(g)
 }
 
-// One line on the device's work so far.
+// What a frame has cost so far, in ms: recording it, on the GS thread, and
+// the device's work on it. ok is false when the compute GS does not draw.
+gsc_costs :: proc() -> (cpu, gpu: f64, ok: bool) {
+	if !gsc_on() || live.frames == 0 {return}
+	n := f64(live.frames) * 1e6
+	return f64(live_ns) / n, f64(gsc_gpu_ns) / n, true
+}
+
+// Two lines on the device's work so far.
 gsc_print :: proc() {
 	if live == nil {return}
+	if c, p, ok := gsc_costs(); ok {fmt.eprintfln("gsc: a frame: %.2f ms to record, %.2f ms on the GPU", c, p)}
 	s := &live.stats
 	n := max(gsc_gpu_n, 1)
 	fmt.eprintfln("gsc: %d submissions, %.2f ms of the GPU's each; %d batches, %d of them on %d pipelines of their own; %d dispatches, %d primitives, %d pixels in %d ordered steps, %d one by one",

@@ -150,8 +150,12 @@ GLOBAL_CHOICES := [?]Setting_Choice {
 @(private = "file", rodata)
 PERF_CHOICE := Setting_Choice{.Perf, "Phone speed", {"", "hints,cores,rate,spin", "hints,cores,rate,sustained", "off"}, {"default", "stay awake", "steady clock", "no help"}}
 
+// Android's PS2 renderer: the compute GS where the phone draws right with it.
+@(private = "file", rodata)
+GSGPU_CHOICE := Setting_Choice{.Gsgpu, "PS2 graphics chip", {"", "1", "exact", "0"}, {"default (if it draws right)", "on", "on, exact", "off"}}
+
 @(private = "file")
-global_choices: [len(GLOBAL_CHOICES) + 1]Setting_Choice
+global_choices: [len(GLOBAL_CHOICES) + 2]Setting_Choice
 
 // Where things go on a w x h picture: every size a multiple of the integer
 // scale chosen from the picture size.
@@ -394,6 +398,7 @@ launcher_choices :: proc(l: ^Launcher) -> []Setting_Choice {
 		when ODIN_PLATFORM_SUBTARGET == .Android {
 			copy(global_choices[:], GLOBAL_CHOICES[:])
 			global_choices[len(GLOBAL_CHOICES)] = PERF_CHOICE
+			global_choices[len(GLOBAL_CHOICES) + 1] = GSGPU_CHOICE
 			return global_choices[:]
 		} else {
 			return GLOBAL_CHOICES[:]

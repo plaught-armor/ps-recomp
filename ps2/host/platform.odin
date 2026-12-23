@@ -211,22 +211,23 @@ platform_init :: proc(title: cstring) -> bool {
 	// Vulkan GS can use, the software GS too.
 	hw = gs.HW && core.env("SW") != "1"
 	// GSGPU=1: the GS in compute shaders, on any Vulkan 1.1 device, at the
-	// native resolution (gs/gsc.odin); GSGPU=exact the same, slower where a
-	// game samples what it is drawing over. On Android it is the default on a
+	// native resolution (gs/gsc.odin); exact the same, slower where a game
+	// samples what it is drawing over; auto, Android's default, only on a
 	// device that passes its check. Not with the texture hooks, which want
 	// the GS here to draw.
 	streams := false
 	when ODIN_ARCH != .wasm32 {
-		gpu, gpu_set := core.env_lookup("GSGPU")
+		gpu := core.env("GSGPU")
 		ANDROID :: ODIN_PLATFORM_SUBTARGET == .Android
-		if hw && (gpu == "1" || gpu == "exact" || (ANDROID && !gpu_set)) && core.env("TEXTURE_DUMP") == "" && core.env("TEXTURE_PACK") == "" {
+		if gpu == "" && ANDROID {gpu = "auto"}
+		if hw && (gpu == "1" || gpu == "exact" || gpu == "auto") && core.env("TEXTURE_DUMP") == "" && core.env("TEXTURE_PACK") == "" {
 			path: string
 			if data, ok := core.data_dir(context.temp_allocator); ok {path, _ = filepath.join({data, "gsc-cache"}, context.allocator)}
 			n := strconv.parse_int(core.env("BANDS")) or_else 1
 			when ANDROID {if core.env("BANDS") == "" {n = core.android_band_workers()}}
-			streams = gs.gsc_start(gpu_set, gpu == "exact", path, n)
+			streams = gs.gsc_start(gpu != "auto", gpu == "exact", path, n)
 			hw = !streams
-			if !streams && ANDROID {fmt.eprintln("ps2: this device cannot draw the GS in compute shaders")}
+			if !streams {fmt.eprintln("ps2: this device cannot draw the GS in compute shaders")}
 		}
 	}
 	if v := core.env("VBLOG"); v != "" {
@@ -376,6 +377,10 @@ quit :: proc(code: int, reason := "") -> ! {
 	if code == 0 {thumb_save()}
 	when ODIN_ARCH != .wasm32 {
 		if stats {gs.gsc_print()}
+		if c, p, ok := gs.gsc_costs(); ok && core.perf_recording() {
+			core.perf_part("GS_RECORD", c)
+			core.perf_part("GPU", p)
+		}
 		gs.gsc_stop()
 	}
 	when cpu.FALLBACK_COUNT {cpu.fallback_print()}
