@@ -1,15 +1,16 @@
 // The speed page: one button plays six recorded scenes on the player's own
-// WebGPU GS and says how long a PS2 frame takes this device to draw, after
-// checking that it drew them right. For tests, the query may hold scenes
-// (names, comma between), frames (of each), secs (a paced run) and warm (seconds to wait for shaders).
+// WebGPU GS, in each of the ways it can draw them (WAYS), and says which is
+// fastest and how long a PS2 frame takes this device to draw, after checking
+// every way's pictures. For tests, the query may hold scenes and ways (names,
+// comma between), frames (of each scene) and secs (a paced run).
 import { cut, makeRig, SLOT } from "./rig.js";
 import { SHADERS } from "./shaders.js";
 import { BASE, fetchStream } from "./streams.js";
 
 const $ = (id) => document.getElementById(id);
 const q = new URLSearchParams(location.search);
-const SECS = +(q.get("secs") ?? 8);
-const WARM = +(q.get("warm") ?? 6) * 1000;
+const SECS = +(q.get("secs") ?? 4);
+const ROUNDS = 3; // how often each way is timed
 const SCENES = [
 	["windward", "A walk along the coast, from a small game"],
 	["field", "The coast, interlaced"],
@@ -18,7 +19,21 @@ const SCENES = [
 	["ct16", "The coast in 16-bit colour"],
 	["heavy", "A crowd in fog, made up to be heavy"],
 ].filter(([id]) => !q.has("scenes") || q.get("scenes").split(",").includes(id));
-const KEY = "speed-check-3";
+// Ways to draw the same picture (web/gs-gpu.js's options): the size of the
+// tiles a frame is cut into, whether a tile is walked in rows or in squares of
+// 4x4 pixels, and "all colours", which colours what later shapes hide too.
+const WAYS = [
+	["16 rows", {}],
+	["16 squares", { quads: true }],
+	["8 rows", { tile: 8 }],
+	["8 squares", { tile: 8, quads: true }],
+	["16 all colours", { late: false }],
+].filter(([id]) => !q.has("ways") || q.get("ways").split(",").includes(id));
+// Shares of the work, to learn what the rest costs, in the scenes that differ
+// most: each needs shaders of its own.
+const APART = ["windward", "fill", "heavy"];
+const SHARES = [["shapes only", 3], ["and tiles", 1], ["and what is seen", 2]];
+const KEY = "speed-check-4";
 
 const n1 = (v) => (v === null || !Number.isFinite(v) ? "?" : v < 100 ? v.toFixed(1) : String(Math.round(v)));
 const ms = (v) => `${n1(v)}\u00a0ms`;
@@ -47,8 +62,8 @@ const rest = (s) => new Promise((r) => setTimeout(r, s * 1000));
 const lock = (on) => ($("start").disabled = $("heat-go").disabled = busy = on);
 const awake = async () => navigator.wakeLock?.request("screen").catch(() => null) ?? null;
 
-async function paced(scene, feedback) {
-	const run = rig.pace(scene, "async", feedback);
+async function paced(scene, way) {
+	const run = rig.pace(scene, way);
 	await rest(1);
 	run.taken(); // the chip finds its pace first
 	await rest(SECS);
@@ -59,33 +74,39 @@ async function paced(scene, feedback) {
 	}
 }
 
+const middle = (list) => [...list].sort((a, b) => a - b)[list.length >> 1];
+
 async function measure(id, step) {
 	const all = await load(id);
 	const scene = cut(all, Math.min(+(q.get("frames") ?? 1000), all.frames.length));
-	const r = { id, prims: Math.round(all.prims), wrong: [] };
-	const wrong = async (how, what, mode) => {
-		const where = await rig.diagnose(scene, mode).catch((e) => ({ error: e.message }));
-		r.wrong.push({ how, what, ...where });
-	};
-	step("checking the picture");
-	r.plain = await rig.once(scene, "off", "exact");
-	if (r.plain.wrong) await wrong("one shader for all", r.plain.wrong, "off");
-	step("making its shaders");
-	r.warm = await rig.warm(scene, "exact", WARM);
-	step("timing");
-	r.own = await rig.once(scene, "async", "exact");
-	if (r.own.wrong) await wrong("shaders of its own", r.own.wrong, "async");
-	step("drawing 60 a second");
-	r.paced = await paced(scene, "exact");
-	// The fast setting changes only frames that read what they just drew.
-	const fast = await rig.once(scene, "async", "fast");
-	r.fastSame = ["batches", "dispatches", "serial", "snaps", "own"].every((k) => fast.work[k] === r.own.work[k]);
-	if (!r.fastSame) {
-		step("drawing 60 a second, fast setting");
-		await rig.warm(scene, "fast", WARM);
-		r.fast = await rig.once(scene, "async", "fast");
-		r.fastPaced = await paced(scene, "fast");
+	const r = { id, prims: Math.round(all.prims), wrong: [], ways: [], parts: [] };
+	step("making its shaders and checking the pictures");
+	for (const [name, way] of WAYS) {
+		const seconds = await rig.warm(scene, way);
+		const once = await rig.once(scene, way);
+		if (once.wrong) r.wrong.push({ how: name, what: once.wrong, ...(await rig.diagnose(scene, way).catch((e) => ({ error: e.message }))) });
+		r.ways.push({ name, seconds, gpu: [once.gpuMs], cpu: [once.cpuMs], method: once.method });
 	}
+	step("timing");
+	// Round by round, so a chip that changes its pace does so for all.
+	for (let k = 1; k < ROUNDS; k++) {
+		for (const [i, [, way]] of WAYS.entries()) {
+			const once = await rig.once(scene, way, false);
+			r.ways[i].gpu.push(once.gpuMs);
+			r.ways[i].cpu.push(once.cpuMs);
+		}
+	}
+	for (const w of r.ways) [w.gpu, w.cpu] = [middle(w.gpu), middle(w.cpu)];
+	const best = r.ways.indexOf([...r.ways].sort((a, b) => a.gpu - b.gpu)[0]);
+	r.own = { name: r.ways[best].name, gpuMs: r.ways[best].gpu, cpuMs: r.ways[best].cpu, method: r.ways[best].method };
+	for (const [name, part] of APART.includes(id) ? SHARES : []) {
+		const way = { ...WAYS[best][1], part };
+		await rig.warm(scene, way);
+		r.parts.push([name, (await rig.once(scene, way, false)).gpuMs]);
+	}
+	step("drawing 60 a second");
+	await rig.once(scene, WAYS[best][1], false); // memory as the scene leaves it
+	r.paced = await paced(scene, WAYS[best][1]);
 	if (id !== BASE) loaded.delete(id); // tens of megabytes
 	return r;
 }
@@ -121,7 +142,7 @@ async function test() {
 		let part = 0;
 		const step = (what) => {
 			note(`${k + 1} of ${SCENES.length}: ${name}: ${what}`);
-			progress((k + part++ / 6) / SCENES.length);
+			progress((k + part++ / 4) / SCENES.length);
 		};
 		step("loading");
 		try {
@@ -169,10 +190,16 @@ function verdict() {
 	};
 }
 
+// Each way's times added up over the scenes, fastest first.
+const overall = () => {
+	const good = done();
+	return good.length === 0 ? [] : good[0].ways.map((w, i) => [w.name, good.reduce((n, s) => n + s.ways[i].gpu, 0)]).sort((a, b) => a[1] - b[1]);
+};
+
 const wrongs = (s) => s.wrong.map((w) => `WRONG ${w.what}, ${w.how}${w.pixels ? `: frame ${w.frame}, ${w.pixels} of ${w.of} pixels, by up to ${w.most} of 255` : w.error ? `: ${w.error}` : ""}`);
 
 function text() {
-	const v = verdict(), lines = ["PS2 drawing check 2", `Browser: ${result.browser}`];
+	const v = verdict(), lines = ["PS2 drawing check 3", `Browser: ${result.browser}`];
 	if (result.chip) lines.push(`Graphics chip: ${result.chip}${result.software ? " (processor, not a chip)" : ""}`);
 	lines.push(v.title, v.why);
 	if (result.scenes.length > 0) {
@@ -187,11 +214,13 @@ function text() {
 		}
 		lines.push(...wrongs(s).map((w) => `  ${w}`));
 		const pace = (p) => `${p.onTime ?? "?"}% of ${p.frames} frames ready in time, chip ${n1(p.gpuMs)} ms (slow ones ${n1(p.slowMs)}), processor ${n1(p.cpuMs)} ms`;
-		lines.push(`  chip ${n1(s.own.gpuMs)} ms, processor ${n1(s.own.cpuMs)} ms; with one shader for all ${n1(s.plain.gpuMs)} ms`);
+		lines.push(`  chip ms: ${s.ways.map((w) => `${w.name} ${n1(w.gpu)}`).join(", ")}`);
+		lines.push(`  processor ${n1(s.own.cpuMs)} ms${s.parts.length > 0 ? `; chip ms of ${s.own.name}: ${s.parts.map(([name, v]) => `${name} ${n1(v)}`).join(", ")}, all ${n1(s.own.gpuMs)}` : ""}`);
 		lines.push(`  at 60 a second: ${pace(s.paced)}`);
-		lines.push(s.fastSame ? "  fast setting: the same work" : `  fast setting${s.fast.wrong ? " (not the exact picture, as expected)" : ""}: chip ${n1(s.fast.gpuMs)} ms; at 60 a second: ${pace(s.fastPaced)}`);
-		lines.push(`  own shaders took ${n1(s.warm.seconds)} s to make, for ${Math.round(s.warm.share * 100)}% of the work`);
+		lines.push(`  shaders took ${n1(Math.max(...s.ways.map((w) => w.seconds)))} s to make at most`);
 	}
+	const sum = overall();
+	if (sum.length > 1) lines.push("", `All scenes together, chip ms: ${sum.map(([name, v]) => `${name} ${n1(v)}`).join(", ")}`);
 	const h = result.heat;
 	if (h) lines.push("", `Warm test, ${h.id}${h.running ? " (STILL RUNNING)" : ""}: ${n1((h.parts.length * h.secs) / 60)} minutes`, `  ready in time: ${h.parts.map((p) => `${p.onTime}%`).join(" ")}`, `  chip ms: ${h.parts.map((p) => n1(p.gpuMs)).join(" ")}`);
 	return lines.join("\n").replaceAll("\u00a0", " ");
@@ -262,7 +291,9 @@ async function warm() {
 	let run = null, stop = false;
 	heat = () => (stop = true);
 	try {
-		run = rig.pace(await load(id), "async", "exact");
+		const way = WAYS.find(([name]) => name === overall()[0][0])[1];
+		await rig.warm(await load(id), way);
+		run = rig.pace(await load(id), way);
 		while (h.parts.length < PARTS && !stop) {
 			for (let s = 0; s < PART && !stop; s++) await rest(1);
 			const p = run.taken();
