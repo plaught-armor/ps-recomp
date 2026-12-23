@@ -206,7 +206,7 @@ export class Phone {
 		this.facing.then((face) => {
 			this.face = face;
 			this.known();
-			this.home();
+			if (this.state === "home") this.home(); // a test's run may have begun
 		});
 	}
 
