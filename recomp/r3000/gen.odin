@@ -98,7 +98,7 @@ Program :: struct {
 	n_funcs:  [dynamic]native.Blob_Func,
 	n_ovls:   [dynamic]native.Blob_Ovl,
 	// Entries left to the interpreter on purpose (thread_switches on
-	// wasm32), into the blob's interp list.
+	// wasm32, and the option native_skip's), into the blob's interp list.
 	interp:   Set,
 }
 
@@ -156,6 +156,17 @@ generate :: proc(o: mips.Options) {
 			if e in ptrs {pointed += 1}
 		}
 		fmt.printfln("native: %d functions that may switch threads left to the interpreter, %d of them pointed at by data", len(p.interp), pointed)
+	}
+	// Entries the host found cannot be compiled (native.left_out).
+	skip, skip_ok := native.left_out(mips.option_or(o, "native_skip", ""))
+	if !skip_ok {mips.fail("%s: bad native_skip", o.path)}
+	if len(skip) > 0 && p.code != nil {
+		left: Set
+		for funcs in mods {
+			for f in funcs {if f.entry in skip {left[f.entry] = {}}}
+		}
+		for e in left {p.interp[e] = {}}
+		native.left_report(mips.sorted_keys(left))
 	}
 	fmt.printfln("native: %d calls to functions that may return elsewhere checked", returns_elsewhere(mods))
 	recomp_exe(&p, mods[0])
@@ -313,7 +324,9 @@ recomp_exe :: proc(p: ^Program, funcs: []^Func) {
 		names[k] = fmt.aprintf("f_%08x", f.entry)
 		emit_func(f, &b, names[k], p.patches, p.cycles)
 		if p.code != nil && f.entry not_in p.interp {
+			native.compile_begin(f.entry)
 			append(&p.n_funcs, native.Blob_Func{f.entry, native_func(p.code, f, p.patches, p.cycles)})
+			native.compile_end()
 		}
 		warn(p, f)
 		n += len(f.insns)
@@ -373,7 +386,9 @@ recomp_overlays :: proc(p: ^Program, mods: [][]^Func, package_insns: int) {
 			// key comes from a function another module leaves.
 			native_ok := p.code != nil && f.entry not_in p.interp
 			if native_ok && !e.native {
+				native.compile_begin(f.entry)
 				e.off, e.native = native_func(p.code, f, p.patches, p.cycles), true
+				native.compile_end()
 			}
 			ref := e.name
 			if e.pkg != cur.name {

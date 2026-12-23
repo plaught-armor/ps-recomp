@@ -17,6 +17,7 @@ odin run tests/ee_spin_flat -collection:ps=. -define:PS_FLAT=true
 odin run tests/fpu -collection:ps=.
 odin run tests/ee_mmi -collection:ps=.
 odin run tests/lower -collection:ps=.
+odin run tests/convert_left -collection:ps=.
 odin run tests/discover -collection:ps=.
 odin run tests/vu -collection:ps=.
 odin run tests/gs -collection:ps=.
@@ -191,6 +192,7 @@ from the jobs beside it.
 | `ee_spin_wasm` | The spin skip under FLAT on `wasi_wasm32`: a wait loop interpreted, as a learned function, and as one calling another (`run.mjs` gives the build command; Node 24 or newer) |
 | `fpu` | EE FPU vectors |
 | `lower` | r5900 and r3000 branch lowering |
+| `convert_left` | Both recompilers on hand-made programs, for every blob arch: two functions of `jr $ra` back to back are entries of one function each, and the option `native_skip` leaves exactly the functions it names to the interpreter. `node tests/wasi/convert_left.mjs` is the page's half, by hand: a function that cannot be compiled is left, and the rest of the game converted |
 | `discover` | Functions with no prologue that tables of methods in a writable code section point at: thunks, leaves and jumps on through a register, stubs in a row included, are entries; code after a `b` or a `j` inside a function, code that calls or uses `$sp`, data after a `jr` with stray fields or a jump in a delay slot, a jump table's cases (tables of functions next to each other in one run included) and a pair of words are not |
 | `names` | `recomp --names`' pieces: the difflib port's ratio, matching blocks and opcodes equal Python difflib's, a body's relocated fields masked and its calls kept, canonical names, SDK versions from PsIIlib strings |
 | `gs_hw` | The Vulkan GS against the software GS, bit for bit, at scales 1 to 3, run twice each: sprites that sample the buffers they draw: the frame as CT32 (decoded, and too big to decode at scale 3), as PSMT8 through a CLUT, in region repeat, on the top pages wrapping to page 0, sampled past its buffer's width, and the depth buffer as a texture; and a decoded texture sampled again after PSMT8 rows uploaded over it at an odd width, and after one page of it uploaded again; and two sprites on one state, the second sampling what the first drew. Without a Vulkan device it prints `gs_hw: skip, no Vulkan device` and exits 0, which is a skip, not a pass |

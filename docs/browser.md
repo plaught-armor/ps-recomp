@@ -17,6 +17,8 @@ the page is uploaded.
 - **Play** on a stored disc first converts the game's code for the browser
   (wasm32) and keeps the result. **Skip** plays without converting; it is
   tried again on the next Play. A new version of the page converts again.
+  A function that cannot be converted is left out, and named in the log:
+  the converter starts again without it, up to 12 times.
 - While a game runs, some of the code it uses is converted in the
   background.
 

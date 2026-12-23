@@ -26,6 +26,8 @@
 //   native_arch      optional: also compile to machine code, for x64_sysv,
 //                    x64_win or arm64 (ps2/native.odin loads it)
 //   native_out       with native_arch: the file the machine code goes to
+//   native_skip      optional: entries to compile no machine code for, hex,
+//                    separated by commas: the interpreter runs them
 //   native_vu        with native_arch: "true" compiles the VU programs to
 //                    machine code too (recomp/vu/native.odin)
 //   vu1_capture      optional: a VU1_CAPTURE file (ps2/vu/capture.odin) of
@@ -368,15 +370,20 @@ generate :: proc(o: mips.Options) {
 		}
 	}
 
+	// Entries the host found cannot be compiled (native.left_out).
+	skip, skip_ok := native.left_out(mips.option_or(o, "native_skip", ""))
+	if !skip_ok {mips.fail("%s: bad native_skip", o.path)}
+	left: [dynamic]u32
+
 	// Per Asm, a label for each function's entry, for direct calls. None
-	// for a hooked function: calls to it (and jumps to it from another
-	// function, which lower makes calls) go through cpu.call, where the
-	// runtime puts the hook.
+	// for a function left out, or a hooked one: calls to it (and jumps to it
+	// from another function, which lower makes calls) go through cpu.call,
+	// where the runtime puts the hook.
 	entry_labels: [3]map[u32]native.Label
 	for a, x in asms {
 		if a == nil {continue}
 		for f in funcs {
-			if f.entry not_in hooked {entry_labels[x][f.entry] = native.new_label(a)}
+			if f.entry not_in hooked && f.entry not_in skip {entry_labels[x][f.entry] = native.new_label(a)}
 		}
 	}
 
@@ -430,6 +437,12 @@ generate :: proc(o: mips.Options) {
 		fmt.sbprintln(sb, "}\n")
 		for f in g {
 			emit_func(&e, f)
+			if f.entry in skip {
+				append(&left, f.entry)
+				free_all(context.temp_allocator)
+				continue
+			}
+			native.compile_begin(f.entry)
 			for a, x in asms {
 				if a == nil {continue}
 				entries := interior_entries(&e, f)
@@ -437,6 +450,7 @@ generate :: proc(o: mips.Options) {
 				fs := native_func(a, f, entries, cycles, &slow_native[x], entry_labels[x])
 				if a == code {append(&n_funcs, ..fs)}
 			}
+			native.compile_end()
 			free_all(context.temp_allocator)
 		}
 		if out != "" {
@@ -446,6 +460,7 @@ generate :: proc(o: mips.Options) {
 		}
 		strings.builder_destroy(sb)
 	}
+	native.left_report(left[:])
 	if n_imports > 0 {
 		fmt.printfln("%d functions with import placeholders left to the interpreter", n_imports)
 	}

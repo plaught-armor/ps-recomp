@@ -19,7 +19,8 @@
 // stored /data instead of an empty one, so it takes the native code a
 // player's run takes. It needs a build with a commit (not -dirty), whose
 // blobs play takes as cached; the report gives the conversion's
-// convertMs, and its failure in errors.
+// convertMs, the functions it left as convertLeft, and its failure in
+// errors.
 // Only test mode has the fake standard gamepad, driven by window.testPad.
 // Once the first frame is drawn the page presses A on it and the Z key for
 // half a second each (not with input=0, which leaves emulation untouched),
@@ -398,6 +399,38 @@ async function showStored() {
 // play keys stored native code by it and stores none for a dev build.
 let commit = null;
 
+// Runs `play --convert-store` in a Worker: message is its message but for
+// the module and env, on(data) gets what it posts, and stop() ends it. A
+// function the compiler cannot compile ends the module with a trap. The next
+// Worker then converts all but that one, which the interpreter runs, so it
+// costs its own native code and not the game's: up to CONVERT_TRIES times,
+// after which the conversion has failed. done has them all as left.
+const CONVERT_TRIES = 12;
+function conversion({ env = {}, ...message }, on) {
+	const left = [];
+	let conv = null;
+	const go = () => {
+		conv = new Worker("play-worker.js", { type: "module" });
+		conv.onmessage = ({ data }) => {
+			if (data.failing && !left.includes(data.failing) && left.length < CONVERT_TRIES) {
+				conv.terminate();
+				left.push(data.failing);
+				on({ log: `${data.failing.toString(16).padStart(8, "0")} cannot be converted; converting the rest\n` });
+				go();
+			} else {
+				on(data.done !== undefined ? { ...data, left } : data);
+			}
+		};
+		conv.onerror = (e) => on({ error: e.message || "worker failed to load" });
+		conv.postMessage({ ...message, wasm: "play.wasm", env: left.length > 0 ? { ...env, PS_CONVERT_SKIP: left.map((pc) => pc.toString(16)).join(",") } : env, failSaves: false, memoryMax, ...shared });
+	};
+	go();
+	return () => conv.terminate();
+}
+
+// What the log says of the functions a conversion left, "" for none.
+const leftNote = (left) => left.length === 0 ? "" : `${left.length} function${left.length > 1 ? "s" : ""} of this game cannot be converted and ${left.length > 1 ? "are" : "is"} interpreted: ${left.map((pc) => pc.toString(16).padStart(8, "0")).join(" ")}.\n`;
+
 // Plays a stored disc. First a Worker runs `play --convert-store`, which
 // converts the disc's code to native code and stores it in /data unless
 // this build's is there already; then the game starts and takes it.
@@ -422,19 +455,19 @@ function playStored(name, resume = null) {
 		phone?.converting({ seconds, last, skip: skip.hidden ? null : skip.onclick });
 	};
 	const timer = setInterval(show, 1000);
-	const conv = new Worker("play-worker.js", { type: "module" });
 	let over = false;
 	const finish = (note) => {
 		if (over) return;
 		over = true;
 		clearInterval(timer);
-		conv.terminate();
+		stop();
 		box.hidden = true;
 		skip.onclick = null;
 		play(); // clears the log, so the note goes after
 		if (note) log(note);
 	};
-	conv.onmessage = ({ data }) => {
+	skip.hidden = false;
+	const stop = conversion({ args: ["--convert-store", `/disc/${name}`], stored: name }, (data) => {
 		if (data.log !== undefined) {
 			const line = data.log.trim().split("\n").pop();
 			if (line) last = line;
@@ -443,17 +476,14 @@ function playStored(name, resume = null) {
 			skip.hidden = true;
 			show();
 		} else if (data.done !== undefined) {
-			finish(data.done.code === 0 ? "" : `The native code was not made (${last || `exit ${data.done.code}`}); this run is interpreted.\n`);
+			finish(data.done.code === 0 ? leftNote(data.left) : `The native code was not made (${last || `exit ${data.done.code}`}); this run is interpreted.\n`);
 		} else if (data.error !== undefined) {
 			finish(`The native code was not made (${data.error.split("\n")[0]}); this run is interpreted.\n`);
 		}
-	};
-	conv.onerror = (e) => finish(`The native code was not made (${e.message || "worker failed to load"}); this run is interpreted.\n`);
-	skip.hidden = false;
+	});
 	skip.onclick = () => finish("Conversion skipped; this run is interpreted.\n");
 	show();
 	box.hidden = false;
-	conv.postMessage({ wasm: "play.wasm", args: ["--convert-store", `/disc/${name}`], stored: name, failSaves: false, memoryMax, ...shared });
 }
 
 // The Worker's word on the disc: stored, or why not.
@@ -1005,6 +1035,7 @@ async function testState() {
 		states: { ...keptInfo },
 		firstPresentMs,
 		convertMs,
+		convertLeft,
 		files: written.map(([name, bytes]) => ({ name, size: bytes.length })),
 		net: netLink && { player: netPlayer, ...netLink.stats },
 		history: [...history],
@@ -1304,22 +1335,21 @@ async function selfTest(limit, input) {
 // Worker, /data stored as playStored's conversion stores it, before the
 // test run. Its time goes in the report as convertMs, a failure in errors.
 let convertMs = null;
+let convertLeft = []; // the functions it could not convert (conversion)
 function testConvert(img, urls, env) {
 	const t0 = performance.now();
 	return new Promise((resolve) => {
-		const conv = new Worker("play-worker.js", { type: "module" });
 		const end = (note) => {
-			conv.terminate();
+			stop();
 			convertMs = Math.round(performance.now() - t0);
 			if (note) errors.push(note);
 			resolve();
 		};
-		conv.onmessage = ({ data }) => {
+		const stop = conversion({ args: ["--convert-store", `/disc/${img.name}`], urls, env }, (data) => {
+			if (data.done !== undefined) convertLeft = data.left;
 			if (data.done !== undefined) end(data.done.code === 0 ? "" : `test: convert exit ${data.done.code}`);
 			else if (data.error !== undefined) end(`test: convert: ${data.error.split("\n")[0]}`);
-		};
-		conv.onerror = (e) => end(`test: convert: ${e.message || "worker failed to load"}`);
-		conv.postMessage({ wasm: "play.wasm", args: ["--convert-store", `/disc/${img.name}`], urls, env, failSaves: false, memoryMax, ...shared });
+		});
 	});
 }
 

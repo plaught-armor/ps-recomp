@@ -44,7 +44,8 @@
 // Workers (web/band.js).
 import { mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { argv, env, exit, stderr, stdout } from "node:process";
+import { spawnSync } from "node:child_process";
+import { argv, env, execPath, exit, stderr, stdout } from "node:process";
 import { Worker } from "node:worker_threads";
 import { LearnImports, NO_VU } from "../../web/learn.js";
 import { AUDIO, CONTROL, NET, PRESENT } from "../../web/layout.js";
@@ -227,7 +228,20 @@ sdl.attach(instance);
 native.attach(instance);
 net?.attach(instance);
 learn.attach(instance);
-const code = wasi.run(instance);
+let code;
+try {
+	code = wasi.run(instance);
+} catch (e) {
+	// A conversion that ended at a function converts again without it, as
+	// the page does (web/play.js conversion).
+	const failing = instance.exports.convert_failing?.() >>> 0;
+	const left = (settings.PS_CONVERT_SKIP ?? "").split(",").filter(Boolean);
+	const pc = failing.toString(16);
+	if (env.PLAY_CONVERT !== "1" || failing === 0 || left.includes(pc)) throw e;
+	stderr.write(`play.mjs: ${pc} cannot be converted; converting the rest\n`);
+	const { status } = spawnSync(execPath, argv.slice(1), { env: { ...env, PS_CONVERT_SKIP: [...left, pc].join(",") }, stdio: "inherit" });
+	exit(status ?? 1);
+}
 const ms = Math.round(performance.now() - start);
 const written = [...wasi.files()];
 if (env.PLAY_CONVERT === "1" || env.PLAY_DATA_OUT === "1") for (const [path, bytes] of wasi.files(wasi.data)) written.push(["data/" + path, bytes]);

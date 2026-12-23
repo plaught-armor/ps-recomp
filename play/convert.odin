@@ -46,6 +46,10 @@ convert :: proc(image, out, vu0, vu1: string, hooks := "", vu_only := false) -> 
 		o.values["vu_status"] = "all"
 	}
 	if hooks != "" {o.values["mod_hooks"] = hooks}
+	// The functions an earlier try in this page ended at (convert_failing).
+	when core.NATIVE_ARCH == core.NATIVE_ARCH_WASM32 {
+		if skip := core.env("CONVERT_SKIP"); skip != "" {o.values["native_skip"] = skip}
+	}
 	b := mips.option(o, "backend")
 	if vu_only {
 		if b != "r5900" {mips.fail("%s: a %s disc has no VU microprograms", image, b)}

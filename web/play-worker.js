@@ -165,9 +165,13 @@ async function storeWorker(init) {
 //
 // useStore: a test run (test mode's convert=1) that loads and stores /data
 // as a normal run does, not one from an empty /data.
+//
+// failing, with error: the guest function a conversion was compiling when it
+// ended so, 0 for none (conversion in web/play.js).
 onmessage = async ({ data }) => {
 	const { wasm, args, env = {}, test = false, useStore = false, failSaves = true, control, audio, present, net: netBuffer, out = false, seed, disc: discName, keepState = false, resume = null, stateMs, page, memoryMax } = data;
 	let wasi = null;
+	let instance = null;
 	let disc = null;
 	const ring = [];
 	const times = { compileMs: null, runMs: null };
@@ -376,7 +380,7 @@ onmessage = async ({ data }) => {
 		const tee = test ? (samples) => ring.push(samples.slice()) : null;
 		const sdl = out ? null : new Sdl({ control, audio, present, post: (m) => postMessage(m), tee });
 		if (sdl) sdl.keeper = state;
-		const instance = await WebAssembly.instantiate(module, {
+		instance = await WebAssembly.instantiate(module, {
 			...wasi.imports,
 			...(memory && { env: { memory } }),
 			"system:SDL2": sdl?.imports ?? NO_SDL,
@@ -414,7 +418,9 @@ onmessage = async ({ data }) => {
 		if (t1 !== null) times.runMs = Math.round(performance.now() - t1);
 		await save(false);
 		const files = written();
-		postMessage({ error: errorText(e), times, files }, buffers(files));
+		// The function a conversion ended at (play/convert_wasm.odin).
+		const failing = instance?.exports.convert_failing?.() >>> 0;
+		postMessage({ error: errorText(e), failing, times, files }, buffers(files));
 	} finally {
 		disc?.close();
 	}
