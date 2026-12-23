@@ -45,7 +45,7 @@ bios: struct {
 pad_game: proc() -> u16
 // Analog stick positions, x right and y down, each in -1..1.
 sticks: proc() -> (left, right: [2]f32)
-pad_rumble: proc(small: bool, large: u8)
+pad_rumble: proc(n: int, small: bool, large: u8)
 gp0_write: proc(w: u32)
 
 // The seed of the BIOS rand() (A0:2F), where the game's random numbers come
@@ -78,15 +78,18 @@ bios_pad_vblank :: proc() {
 	if !bios.pad_read {
 		return
 	}
-	if bios.pad_buf[0] != 0 {
-		b := ~pad_game()
-		cpu.w8(bios.pad_buf[0], 0x00)
-		cpu.w8(bios.pad_buf[0] + 1, 0x41)
-		cpu.w8(bios.pad_buf[0] + 2, u8(b >> 8))
-		cpu.w8(bios.pad_buf[0] + 3, u8(b))
-	}
-	if bios.pad_buf[1] != 0 {
-		cpu.w8(bios.pad_buf[1], 0xff)
+	for buf, port in bios.pad_buf {
+		if buf == 0 {continue}
+		n := pad_at(port, 0)
+		if n < 0 {
+			cpu.w8(buf, 0xff)
+			continue
+		}
+		pad = &pads[n]
+		id, _ := pad_command(0x42)
+		cpu.w8(buf, 0x00)
+		cpu.w8(buf + 1, id)
+		for v, k in pad.data[:pad.size] {cpu.w8(buf + 2 + u32(k), v)}
 	}
 	if bios.pad_word != 0 {
 		cpu.w32(bios.pad_word, pad_dr())
@@ -94,10 +97,16 @@ bios_pad_vblank :: proc() {
 }
 
 // B(16h) button word: port 1's first button byte in bits 8-15 and its second
-// in bits 0-7, active-low; port 2, absent, reads 0xffff.
+// in bits 0-7, active-low; port 2 the same in the high half, 0xffff when no
+// pad is there.
 @(private)
 pad_dr :: proc() -> u32 {
-	return 0xffff0000 | u32(~pad_game())
+	v: u32 = 0xffff0000 | u32(~pad_game())
+	if n := pad_at(1, 0); n >= 0 {
+		held, _, _ := pad_state(n)
+		v = v & 0xffff | u32(~held) << 16
+	}
+	return v
 }
 
 bios_a :: proc(fn: u32) {
@@ -1385,7 +1394,10 @@ int_chain_dequeue :: proc(pri, elem: u32) -> u32 {
 hook_wanted :: proc(pc: u32) {
 	if cpu.plain.on || bios.hook == 0 {return}
 	ra := cpu.r32(bios.hook)
-	if ra & 3 == 0 && cpu.is_ram_addr(ra) && cpu.r32(ra) & 0xffff0000 == 0x10400000 && hook_target(ra) != 0 {return}
+	if ra & 3 == 0 && cpu.is_ram_addr(ra) {
+		first := cpu.r32(ra)
+		if (first & 0xffff0000 == 0x10400000 || first >> 26 == 0x03) && hook_target(ra) != 0 {return}
+	}
 	if io.irq_regs.in_handler || cpu.mod_depth > 0 || io.events_frozen || cpu.plain_never() {return}
 	cpu.plain_takeover(pc, "an interrupt hook of the program's own")
 }

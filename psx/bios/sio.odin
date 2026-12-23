@@ -1,16 +1,20 @@
-// SIO0 (0x1f801040-0x1f80104f): the pad on controller port 1 and the
-// memory cards in both slots. The first byte of a transaction picks the
-// device: 0x01 the pad (port 2 has none), 0x81 the card in the port the
-// control register selects.
+// SIO0 (0x1f801040-0x1f80104f): the pads on both controller ports, the
+// multitap, and the memory cards in both slots. The first byte of a
+// transaction picks the device: 0x01 the pad and 0x81 the card in the port
+// the control register selects; behind a multitap 0x02 to 0x04 are the pads
+// in its other sockets.
 //
-// The pad is a digital pad (ID 0x41), or a DualShock when rumble is enabled
-// (pad_set_rumble). The DualShock follows the SCPH-1200 protocol: it answers
-// the 0x42 poll like a digital pad until the game switches it to analog mode
-// (ID 0x73, sticks after the buttons), and accepts the config-mode commands
-// 0x43..0x4f (ID 0xf3) libpad sends to identify it and to map the motors.
-// Each transaction is: 0x01 address, command (reply = ID), 0x00 (reply 0x5a),
-// then argument bytes, each answered by one data byte. The controller state
-// lives outside `sio` because an SIO reset does not reset the pad.
+// A pad is a DualShock after the SCPH-1200 protocol (a digital pad when
+// pad_set_rumble turned that off): it answers the 0x42 poll as a digital pad
+// (ID 0x41) until the game switches it to analog mode (ID 0x73, sticks after
+// the buttons), and accepts the config-mode commands 0x43..0x4f (ID 0xf3)
+// libpad sends to identify it and to map the motors. Each transaction is:
+// 0x01 address, command (reply = ID), 0x00 (reply 0x5a), then argument bytes,
+// each answered by one data byte. The controllers' state lives outside `sio`
+// because an SIO reset does not reset a pad.
+//
+// Players 1 and 2 are on ports 1 and 2. With more, a multitap in port 1 (or
+// port 2 with player 1 on port 1, PS_MULTITAP=2) holds them.
 package psx_bios
 
 import "ps:core"
@@ -45,6 +49,8 @@ sio: struct {
 	// The device answering the current transaction, picked by its first
 	// byte.
 	dev:    Sio_Device,
+	// The pad is a multitap's socket A.
+	tapped: bool,
 	ack:    bool,
 	irq:    bool,
 }
@@ -53,12 +59,15 @@ sio: struct {
 Sio_Device :: enum u8 {
 	None,
 	Pad,
+	Tap,
 	Card,
 }
 
 @(private)
-pad: struct {
-	dualshock: bool,
+MAX_PADS :: 4
+
+@(private)
+Pad :: struct {
 	analog:    bool,
 	config:    bool,
 	// Command byte of the current transaction and its reply data.
@@ -70,11 +79,85 @@ pad: struct {
 	large:     u8,
 }
 
+@(private)
+pads := [MAX_PADS]Pad{0 ..< MAX_PADS = {motor_map = MOTOR_NONE}}
+// The pad the current transaction talks to.
+@(private)
+pad: ^Pad = &pads[0]
+@(private)
+dualshock := true
+
+// Players 2 to 4 (n 1 to 3): their buttons as pad_game's and sticks; ok false
+// for one not there. Set by package psx; nil: player 1 only.
+pad_player: proc(n: int) -> (held: u16, left, right: [2]f32, ok: bool)
+
+// The multitap.
+@(private)
+tap: struct {
+	// The port it is in: 1 or 2 for one that is there whatever the players,
+	// 0 for port 1 once there are more than two.
+	port:  int,
+	// The last poll of socket A asked for all four pads, and this one gives
+	// them.
+	asked: bool,
+	data:  [32]u8,
+}
+
+// Put a multitap in port 1 or 2 for good, or (0) in port 1 when more than two
+// play.
+multitap_set :: proc(port: int) {tap.port = port}
+
+@(private)
+pad_there :: proc(n: int) -> bool {
+	if n == 0 {return true}
+	if pad_player == nil || n < 0 || n >= MAX_PADS {return false}
+	_, _, _, ok := pad_player(n)
+	return ok
+}
+
+// Whether a multitap is in a port (0 or 1).
+@(private)
+tap_in :: proc(port: int) -> bool {
+	if tap.port != 0 {return tap.port - 1 == port}
+	return port == 0 && (pad_there(2) || pad_there(3))
+}
+
+// The player in a port's socket (0 to 3), -1 for none.
+@(private)
+pad_at :: proc(port, socket: int) -> int {
+	n := -1
+	switch {
+	case tap_in(port): n = port + socket
+	case socket == 0: n = port if !(port == 1 && tap_in(0)) else -1
+	}
+	return n if n < MAX_PADS && pad_there(n) else -1
+}
+
+// Player n's buttons (active-high) and sticks.
+@(private)
+pad_state :: proc(n: int) -> (held: u16, left, right: [2]f32) {
+	if n == 0 {
+		held = pad_game()
+		if sticks != nil {left, right = sticks()}
+		return
+	}
+	held, left, right, _ = pad_player(n)
+	return
+}
+
+@(private)
+pad_index :: proc() -> int {
+	for &p, i in pads {
+		if pad == &p {return i}
+	}
+	return 0
+}
+
 // Enable or disable the DualShock with its motors; strength 0 keeps the plain
 // digital pad. Call before the game starts.
 pad_set_rumble :: proc(strength: f64) {
-	pad.dualshock = strength > 0
-	pad.motor_map = MOTOR_NONE
+	dualshock = strength > 0
+	for &p in pads {p.motor_map = MOTOR_NONE}
 	core.input.rumble_strength = f32(clamp(strength, 0, 1))
 }
 
@@ -93,14 +176,12 @@ pad_id :: proc() -> u8 {
 pad_response :: proc(tx: u8) -> (u8, bool) {
 	switch sio.step {
 	case 0:
-		if tx != 0x01 {
-			sio.step = -1
-			return 0xff, false
-		}
 		return 0xff, true
 	case 1:
 		return pad_command(tx)
 	case 2:
+		// Socket A's poll asks a multitap for all four pads next time.
+		if sio.tapped {tap.asked = tx == 0x01 && pad.cmd == 0x42}
 		return 0x5a, true
 	}
 	k := sio.step - 3
@@ -122,17 +203,17 @@ pad_command :: proc(cmd: u8) -> (u8, bool) {
 	if pad.config {
 		return id, pad_config_reply(cmd)
 	}
-	if cmd != 0x42 && !(cmd == 0x43 && pad.dualshock) {
+	if cmd != 0x42 && !(cmd == 0x43 && dualshock) {
 		return id, false
 	}
-	b := ~pad_game()
+	held, left, right := pad_state(pad_index())
+	b := ~held
 	pad.data[0] = u8(b >> 8)
 	pad.data[1] = u8(b)
 	if !pad.analog {
 		pad.size = PAD_DATA_DIGITAL
 		return id, true
 	}
-	left, right := sticks()
 	pad.data[2] = stick_byte(right.x)
 	pad.data[3] = stick_byte(right.y)
 	pad.data[4] = stick_byte(left.x)
@@ -170,7 +251,7 @@ pad_config_reply :: proc(cmd: u8) -> bool {
 @(private)
 pad_argument :: proc(k: int, tx: u8) {
 	switch {
-	case pad.cmd == 0x42 && !pad.config && pad.dualshock:
+	case pad.cmd == 0x42 && !pad.config && dualshock:
 		pad_motor_byte(k, tx)
 	case pad.cmd == 0x43 && k == 0:
 		pad.config = tx == 0x01
@@ -207,7 +288,36 @@ pad_motor_byte :: proc(k: int, tx: u8) {
 	if .Sio in core.trace.active && (small != pad.small || large != pad.large) {
 		core.tracef(.Sio, "motor small %v large %d", pad.small, pad.large)
 	}
-	pad_rumble(pad.small, pad.large)
+	if pad_rumble != nil {pad_rumble(pad_index(), pad.small, pad.large)}
+}
+
+// The multitap's answer with all four pads: its ID, then eight bytes a
+// socket, its pad's own answer filled up with 0xff.
+@(private)
+tap_response :: proc(tx: u8) -> (u8, bool) {
+	switch sio.step {
+	case 0:
+		tap.data = 0xff
+		port := int(sio.ctrl >> 13 & 1)
+		for socket in 0 ..< 4 {
+			n := pad_at(port, socket)
+			if n < 0 {continue}
+			pad = &pads[n]
+			id, _ := pad_command(0x42)
+			out := tap.data[socket * 8:][:8]
+			out[0], out[1] = id, 0x5a
+			copy(out[2:], pad.data[:pad.size])
+		}
+		return 0xff, true
+	case 1:
+		return 0x80, true
+	case 2:
+		tap.asked = false
+		return 0x5a, true
+	}
+	k := sio.step - 3
+	if k >= len(tap.data) {return 0xff, false}
+	return tap.data[k], k + 1 < len(tap.data)
 }
 
 @(private)
@@ -223,14 +333,17 @@ sio_transfer :: proc(tx: u8) {
 	}
 	if sio.step == 0 {
 		port2 := sio.ctrl & 0x2000 != 0
+		port := int(port2)
+		sio.tapped = false
+		sio.dev = .None
 		switch {
-		case tx == 0x01 && !port2:
-			sio.dev = .Pad
+		case tx >= 0x01 && tx <= 0x04 && pad_at(port, int(tx) - 1) >= 0:
+			sio.tapped = tx == 0x01 && tap_in(port)
+			sio.dev = .Tap if sio.tapped && tap.asked else .Pad
+			pad = &pads[pad_at(port, int(tx) - 1)]
 		case tx == 0x81:
 			sio.dev = .Card
 			mcd.slot = port2 ? CARD_SLOT_2 : CARD_SLOT_1
-		case:
-			sio.dev = .None
 		}
 	}
 	rx: u8 = 0xff
@@ -238,6 +351,8 @@ sio_transfer :: proc(tx: u8) {
 	switch sio.dev {
 	case .Pad:
 		rx, ack = pad_response(tx)
+	case .Tap:
+		rx, ack = tap_response(tx)
 	case .Card:
 		rx, ack = mcd_response(tx)
 	case .None:

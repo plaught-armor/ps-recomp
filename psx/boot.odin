@@ -188,6 +188,10 @@ run :: proc(b: Boot) -> bool {
 	cpu.state.r[29] = sp
 	cpu.state.r[30] = sp
 	cpu.cop0.sr = 0x40000401
+	switch core.env("MULTITAP") {
+	case "1": bios.multitap_set(1)
+	case "2": bios.multitap_set(2)
+	}
 	if core.env("PLAIN") == "1" {cpu.plain_takeover(pc, "PLAIN=1")}
 	when core.FLAT {bios.flat_main(pc)} else {cpu.call(pc)}
 	return true

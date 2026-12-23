@@ -4,13 +4,15 @@
 // d-pad, scripted and replayed input, the autopilot, and the OSD panel and
 // game hooks between the player and the game.
 //
-// Every controller feeds the one pad (core.input_init(shared = true)). The
+// Player 1 has the keyboard, mouse and first controller, players 2 to 4 the
+// controllers after it. The
 // left stick also drives the d-pad, pressing the direction of the 45 degree
 // sector it points into once past the dead zone, so menus work with it;
 // `sticks` gives the analog positions to features that use them directly.
 package psx_host
 
 import "core:math"
+import "core:strconv"
 import "ps:core"
 import io "../io"
 import cpu "../cpu"
@@ -32,6 +34,8 @@ input: struct {
 	// Buttons kept from the game until released: those held while the panel
 	// was up (pad_game).
 	blocked: u16,
+	// PS_PLAYERS: this many are there without controllers too (scripted).
+	players: int,
 }
 
 Input_Device :: core.Input_Device
@@ -92,11 +96,12 @@ PAD_NAMES := [?]struct {
 
 @(private)
 input_init :: proc() {
-	core.input_init(shared = true)
+	// Each controller is a player of its own; PS_PLAYERS=1 has them all drive
+	// player 1.
+	core.input_init(shared = core.env("PLAYERS") == "1")
+	input.players, _ = strconv.parse_int(core.env("PLAYERS"))
 	key_binds_set(key_binds_default())
 	core.input_bind_standard()
-	// The digital pad has no L3/R3.
-	core.bind_buttons({.L3, .R3}, nil)
 }
 
 // The pad bit for a config name such as "cross" or "l1".
@@ -137,9 +142,22 @@ bind_buttons :: proc(bit: u16, names: []string) -> bool {
 	return core.bind_buttons(pad_set(bit), names)
 }
 
-// Drive the controller motors from the emulated pad's.
-pad_rumble :: proc(small: bool, large: u8) {
-	core.input_rumble(0, small, large)
+// Drive player n's controller motors from the emulated pad's.
+pad_rumble :: proc(n: int, small: bool, large: u8) {
+	core.input_rumble(n, small, large)
+}
+
+// Players 2 to 4 (n 1 to 3), for package bios's pad_player: there with a
+// controller, or with PS_PLAYERS that high.
+pad_player :: proc(n: int) -> (held: u16, left, right: [2]f32, ok: bool) {
+	if io.preload_child || n <= 0 || n >= core.MAX_PLAYERS {return}
+	p := core.input_poll(cpu.presents)[n]
+	if !p.connected && n >= input.players {return}
+	if osd_panel_shown {return {}, {}, {}, true}
+	left, right = core.dead_zone(p.left), core.dead_zone(p.right)
+	held = pad_bits(p.buttons)
+	if left != {} {held |= STICK_SECTORS[stick_sector(left)]}
+	return held, left, right, true
 }
 
 // Stop the motors (pause); the next poll that runs one starts them again.

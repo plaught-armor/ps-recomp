@@ -46,6 +46,7 @@ hooks_init :: proc "contextless" () {
 		return s.left, s.right
 	}
 	bios.pad_rumble = host.pad_rumble
+	bios.pad_player = host.pad_player
 	bios.gp0_write = gpu.gp0_write
 	bios.disc_file = proc(path: string, allocator := context.allocator) -> ([]u8, bool) {
 		return disc.read_file(spu.disc_image(), path, allocator)
