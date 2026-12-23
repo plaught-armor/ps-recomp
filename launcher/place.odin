@@ -125,9 +125,10 @@ upright :: proc(p: ^Pad_Places, w, h: f32, inset: [4]f32, pt, size: f32, sticks:
 	p.sticks[0] = {at * u, y * u, r * u, r * u}
 	p.sticks[1] = {w - at * u, y * u, r * u, r * u}
 	row := y + r + 10 + min(free * 0.08, 12) + SMALL.y
-	// Far enough that Menu has its whole target, the others' slack beside it.
+	// Far enough that Menu has its whole target, the others' slack beside it,
 	target := PAD_TARGET / 2 * pt / u
-	across := max(86, target + max(10, 10 * pt / u, target - SMALL.y) + SMALL.x + 1)
+	// and clear of L3 and R3 where the player made them all larger.
+	across := max(min(86, half - 2 * THUMB - 4 - SMALL.x - 6), target + max(10, 10 * pt / u, target - SMALL.y) + SMALL.x + 1)
 	put(p, .Select, w / 2 - across * u, row * u, SMALL * u)
 	put(p, .Menu, w / 2, row * u, {30, SMALL.y} * u)
 	put(p, .Start, w / 2 + across * u, row * u, SMALL * u)

@@ -27,7 +27,7 @@ test_pad_places :: proc() {
 					for sticks in ([?]bool{false, true}) {
 						for size in ([?]f32{0.8, 1, 1.3}) {
 							w, h := s.x * density, s.y * density
-							inset := [4]f32{cut * density, 0, 0, 0}
+							inset := [4]f32{cut * density, 0, cut * density * 34 / 59, 0}
 							if turned {
 								w, h = h, w
 								inset = {0, 0, 0, cut * density}
