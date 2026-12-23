@@ -59,9 +59,20 @@ export async function storedNames() {
 	return names.sort();
 }
 
+// A Worker just ended holds the files it had open a moment longer, and until
+// then they cannot be removed.
 export async function forget(name) {
-	await (await discsDir()).removeEntry(name, { recursive: true });
+	const dir = await discsDir();
+	for (let i = 0; ; i++) {
+		try {
+			return await dir.removeEntry(name, { recursive: true });
+		} catch (e) {
+			if (e.name !== "NoModificationAllowedError" || i === FORGET_TRIES) throw e;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+	}
 }
+const FORGET_TRIES = 30;
 
 // Whether a disc of `total` bytes fits in the store as `name`, in place of
 // the copy there, with STORE_SPARE to spare for the memory cards, native code

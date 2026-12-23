@@ -17,11 +17,13 @@
 // executable, on the overlay's function interpreted, and on the same once
 // its learned code was loaded mid-run; an option reaches the port. Then a
 // page load later, from the stored disc, the option and the port's own file
-// are kept, and Forget takes the disc away. A run with no converted code at
+// are kept, and Forget takes the disc away. In Chromium the browser is also
+// killed in the middle of a run, which must cost nothing the port wrote, and
+// the phone's page shows the port and refuses the other disc. A run with no converted code at
 // all is the FLAT build's of the port (docs/testing.md).
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -85,14 +87,31 @@ async function chromium() {
 	} catch {
 		pw = createRequire(join(dirname(process.execPath), "../lib/node_modules/"))("playwright");
 	}
-	const browser = await pw.chromium.launch();
-	const page = await (await browser.newContext()).newPage();
-	page.on("pageerror", (e) => check(false, `page error: ${e.message}`));
+	const profile = join(out, "chromium-profile");
+	rmSync(profile, { recursive: true, force: true });
+	let browser, page;
+	const open = async () => {
+		browser = await pw.chromium.launchPersistentContext(profile);
+		page = await browser.newPage();
+		page.on("pageerror", (e) => check(false, `page error: ${e.message}`));
+	};
+	await open();
 	return {
-		go: () => page.goto(URL_),
+		go: (query = "") => page.goto(URL_ + query),
 		js: (body) => page.evaluate(`(() => { ${body} })()`),
-		pick: (path) => page.setInputFiles("#disc", path),
+		pick: (path, input = "#disc") => page.setInputFiles(input, path),
 		shot: async (path) => writeFileSync(path, await page.screenshot()),
+		// The browser dies as a phone ends one, and is opened again.
+		kill: async () => {
+			const gone = new Promise((r) => browser.once("close", r));
+			for (const pid of readdirSync("/proc").filter((n) => /^\d+$/.test(n))) {
+				try {
+					if (readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(`--user-data-dir=${profile}`)) process.kill(Number(pid), "SIGKILL");
+				} catch {}
+			}
+			await gone;
+			await open();
+		},
 		close: () => browser.close(),
 	};
 }
@@ -248,6 +267,28 @@ async function drive(name, b) {
 	await until("the port's own file is kept", has("webport: run 2, extra 2000"));
 
 	await until("the second run ends", has("Exited with code 0"));
+	check(await b.js("return document.getElementById('kept').hidden"), `${name}: no state is kept`);
+	if (b.kill) {
+		await b.go();
+		await until("the disc is there for a third run", () => b.js("return document.querySelectorAll('#stored button').length > 0"));
+		await b.js("document.querySelector('#stored button').click()");
+		await until("a third run starts", has("webport: run 3"));
+		await sleep(3000);
+		await b.kill();
+		await b.go("?phone=1");
+		await until("the phone's page has the port's name and options", () => b.js("return document.querySelector('#ph-home h1').textContent === 'Test port' && !!document.querySelector('#ph-home #port-options select')"));
+		await b.shot(join(out, `${name}-phone.png`));
+		check(await b.js("return document.getElementById('ph-continue').hidden"), `${name}: nothing to continue from`);
+		await b.pick(OTHER, "#ph-disc");
+		await until("a picked disc can be played", () => b.js("return !document.getElementById('ph-chosen').hidden"));
+		await b.js("document.getElementById('ph-play').click()");
+		await until("the wrong disc is refused on the phone's page", () => b.js("const n = document.getElementById('ph-problem'); return n.checkVisibility() && n.textContent.includes('TEST-00001') && n.textContent.includes('TEST-00002')"));
+		await b.shot(join(out, `${name}-phone-refused.png`));
+		await b.go();
+		await until("only the port's own disc is kept", () => b.js("const t = [...document.querySelectorAll('#stored button')].map((x) => x.textContent); return t.length === 2 && t[0].includes('port.iso')"));
+		await b.js("document.querySelector('#stored button').click()");
+		await until("what the killed run wrote is kept", has("webport: run 4"));
+	}
 	await b.go();
 	await until("the disc is still kept", () => b.js("return document.querySelectorAll('#stored button').length > 0"));
 	await b.js("[...document.querySelectorAll('#stored button')].find((x) => x.textContent === 'Forget').click()");
