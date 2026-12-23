@@ -1,6 +1,6 @@
 # The test version for phones
 
-Prepared only. Nothing is online. The branches are pushed. Folders named here were on the cloud session.
+On gh-pages since 92769b0, 23 December 2026. The branches are pushed. Folders named here were on the cloud session.
 
 ## What is here
 

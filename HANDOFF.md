@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 23:07 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 23:12 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -58,7 +58,7 @@ its own, after a test app with the faster arm64 VU code. Leave those until their
 | bof4-recomp `claude/browser` | Breath of Fire IV as such a page | Done, but the real game was **not seen running**: no disc there |
 | `claude/phone-speedpage` | A page that times the WebGPU GS on a device and checks its pictures, on scenes recorded from the free discs. Version 1 timed other things | Version 2 done at c1951d7. Result below. It contains `phone-gsgpu` |
 | `claude/launcher-look` | The console look: the launcher as a platform-free package drawn as low-poly 3D (menu, loading room, panels), the same bytes native and as `launcher.wasm`; touch controls in the common emulator layout with a MENU button | Done at 26598e1 with `android-app` 5608fac merged in, see `handoff/launcher.md`. On top of phone-join and card206. Test APK 1388 given to the owner; never run on a phone. 149 hidden scenes exact on software Vulkan. The loading room shows how far a conversion is, and a conversion now ends with the run it is for |
-| `claude/phone-try` | The web player with the launcher itself as its library, panels and loading room, and a test version with a store of its own that can sit beside the normal player | Done at e41bda7, see `handoff/webtry.md`. The picture equals the native launcher's. Contains card206, so not for main or `phone-join` before the owner's playtest. Has `launcher-look` up to 96fcf09 only. **Not online: that waits for the owner's yes.** A normal `deploy.sh` would delete `try/` |
+| `claude/phone-try` | The web player with the launcher itself as its library, panels and loading room, and a test version with a store of its own that can sit beside the normal player | Done at e41bda7, see `handoff/webtry.md`. The picture equals the native launcher's. Contains card206, so not for main or `phone-join` before the owner's playtest. Has `launcher-look` up to 96fcf09 only. With the owner's yes it is on gh-pages at 92769b0, as `try/` and `try/bof4/`, beside the normal player, which is unchanged. **A normal `deploy.sh` run empties gh-pages first and would delete `try/`: ask the owner before running it** |
 | bof4-recomp `claude/browser-join` | Breath of Fire IV on that page | Done at 7430bd9; the real disc was not there, so the game was not seen running |
 
 Inside `claude/phone-join`, each a merge commit of its own: the owner's card217
