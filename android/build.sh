@@ -26,6 +26,7 @@
 #   KEYSTORE      the key the APK is signed with, made when missing (password
 #                 "android"; default OUT/debug.keystore). An update installs
 #                 over a version signed with the same key only: keep it.
+#   OPT           Odin's optimisation (default speed); minimal for a quick check
 #   DISCS         a directory of free games' .iso/.bin/.cue files to put in
 #                 the app (play/bundled_android.odin); none by default.
 #                 Only discs whose authors let anyone pass them on.
@@ -95,7 +96,7 @@ cp "$OUT/sdl/libs/$ABI/libSDL2.so" "$LIB/"
 
 # 2. libmain.so: the whole of play.
 COMMIT=$(git -C "$ROOT" rev-parse HEAD)
-ODIN_ANDROID_NDK=$ANDROID_NDK "$ODIN" build "$ROOT/play" -collection:ps="$ROOT" -o:speed \
+ODIN_ANDROID_NDK=$ANDROID_NDK "$ODIN" build "$ROOT/play" -collection:ps="$ROOT" -o:"${OPT:-speed}" \
 	-build-mode:shared -target:$OTARGET -subtarget:android -minimum-os-version:$API \
 	-define:COMMIT="$COMMIT" -out:"$LIB/libmain.so" \
 	-extra-linker-flags:"-L$LIB $PAGE"
