@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 16:35 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 16:36 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -102,8 +102,9 @@ The machine was overloaded throughout, so treat its times as rough.
 - PS1 timing is a flat 2 cycles an instruction, with no instruction cache, so
   tests of exact timing fail. No disc-change menu, `.m3u` or CHD.
 - `tests/play`, "orphan: Sigterm: the child still runs 2s after its parent
-  ended", failed on `phone-ps1exact` on the overloaded machine. That branch does
-  not touch that code; it is being repeated on main to compare.
+  ended", failed twice on `phone-ps1exact` while the machine was overloaded.
+  Repeated when it was quieter, one run at a time: main 2 of 2 pass,
+  `phone-ps1exact` 2 of 2 pass. The test's 2 s limit is tight on a busy machine.
 - An `-o:minimal` `play.wasm` crashed WebKit's process; `-o:size` ran.
 - GitHub's `ci` workflow is switched off, so no push here was tested by it.
 - A save state from one build does not load in the next.
