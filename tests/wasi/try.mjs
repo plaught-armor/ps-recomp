@@ -274,6 +274,13 @@ try {
 		await q.close();
 	}
 
+	// A browser that cannot play is told why.
+	const cannot = await context.newPage();
+	await cannot.addInitScript(() => Object.defineProperty(window, "crossOriginIsolated", { value: false }));
+	await cannot.goto(`${root}try/`);
+	check(await cannot.waitForSelector("#ph-refused:not([hidden])", { timeout: 20000 }).then(() => cannot.locator("#ph-foot button >> visible=true").count()) === 0, "a browser that cannot play is told why, with nothing to press");
+	await cannot.close();
+
 	// Each is an app of its own to the browser.
 	const ids = [];
 	for (const at of ["play.html?phone=0", "try/", ...(portDir ? ["try/port/"] : [])]) {

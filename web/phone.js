@@ -955,7 +955,7 @@ export class Phone {
 
 	// play.js playStored's conversion says the disc is not the port's
 	// (web/port.js): text is its word on it. A disc just copied goes again.
-	refused(name, text) {
+	notThis(name, text) {
 		if (this.copied) forget(name).catch(() => {}).then(() => this.home());
 		this.home();
 		this.wake(false);

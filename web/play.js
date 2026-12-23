@@ -500,7 +500,7 @@ function playStored(name, resume = null, files = null) {
 				$("start").disabled = false;
 				if (phone) {
 					$("port-note").hidden = true; // the phone's page says it in its own box
-					phone.refused(name, $("port-note").textContent);
+					phone.notThis(name, $("port-note").textContent);
 				}
 				return (files ? forget(name).catch(() => {}) : Promise.resolve()).then(showStored);
 			}
