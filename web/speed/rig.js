@@ -153,6 +153,12 @@ export async function makeRig(canvas, shaders) {
 			id = requestAnimationFrame(beat);
 			return {
 				taken: () => {
+					// Slots gone by with no beat at all.
+					const gone = Math.floor((performance.now() - next) / SLOT);
+					if (gone > 0 && !hid && !document.hidden) {
+						t.dropped += gone;
+						next += gone * SLOT;
+					}
 					const was = t;
 					t = fresh();
 					check();
