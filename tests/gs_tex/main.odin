@@ -124,6 +124,10 @@ idx_b :: proc(x, y: u32) -> u32 {return (x * 5 + y + (y >> 4)) & 15}
 main :: proc() {
 	gs.state.write = gs.write
 	gs.state.transfer = gs.transfer
+	// gs_tex write <dir>: the draws up to textures A and B as a .gss file
+	// (docs/gs-stream.md).
+	writing := len(os.args) == 3 && os.args[1] == "write"
+	if writing {gs.gss_case_begin()}
 
 	// Texel (x, y) of T is x | y << 8 | 0x40 << 16.
 	tx: [64 * 64]u32
@@ -239,6 +243,8 @@ main :: proc() {
 		if resolve("a colour outside the texture's changed", 0x123456) != e2 {fail("a colour outside the texture's changed: another entry")}
 		if !gs.probe_clut_known(e2) {fail("a colour outside the texture's changed: the entry did not keep the compare's verdict")}
 	}
+
+	if writing {os.exit(gs.gss_case_end(os.args[2], "tex cache") && failed == 0 ? 0 : 1)}
 
 	// A and B, every tile sampled once each: 8192 tiles through a 4096-tile
 	// pool. Then tiles A decoded first, long reused.

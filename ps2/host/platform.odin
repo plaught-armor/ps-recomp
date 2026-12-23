@@ -230,7 +230,16 @@ platform_init :: proc(title: cstring) -> bool {
 	when ODIN_PLATFORM_SUBTARGET == .Android {
 		if !bands_set {bands, bands_set = core.android_band_workers(), true}
 	}
-	if bands_set && !hw {
+	// GSGPU=1 on the web: the host's GPU consumer draws from the stream of
+	// gs/gsstream.odin. With none, or once it is lost, the software GS does.
+	streams := false
+	when ODIN_ARCH == .wasm32 {
+		if core.env("GSGPU") == "1" {
+			streams = gs.gss_live_start(bands_set ? bands : 1)
+			fmt.eprintln(streams ? "ps2: the host's GPU draws the GS stream" : "ps2: GSGPU=1, but the host has no consumer: the software GS draws")
+		}
+	}
+	if bands_set && !hw && !streams {
 		gs.band_set(bands)
 		when ODIN_PLATFORM_SUBTARGET == .Android {fmt.eprintfln("ps2: the software GS draws with %d band workers", bands)}
 	}
@@ -803,6 +812,7 @@ screen_picture :: proc(w, h: int) -> (px: []u32, stride, pw, ph: int) {
 @(private)
 thumb_save :: proc() {
 	if shown.x <= 0 || shown.y <= 0 || (core.headless && !readout_due()) {return}
+	gs.gss_screen()
 	px, stride, w, h := screen_picture(shown.x, shown.y)
 	core.thumb_save(px, stride, w, h, .Xbgr)
 }

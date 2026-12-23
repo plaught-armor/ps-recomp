@@ -222,6 +222,15 @@ shown_read_blocks :: proc(lo, hi: u32) {
 
 // Copy the active read circuit into `screen`; returns the visible size.
 scanout :: proc() -> (w, h: int) {
+	if !gss_on {return scanout_sw()}
+	gss.scan_on = false
+	w, h = scanout_sw()
+	gss_frame(gss.scan_on, gss.scan)
+	return
+}
+
+@(private)
+scanout_sw :: proc() -> (w, h: int) {
 	band_join()
 	scan_fresh = true
 	pmode := gs_priv(0x00)
@@ -261,15 +270,29 @@ scanout :: proc() -> (w, h: int) {
 		hw_frame(psm, fbp, fbw, dbx, dby, w, h)
 		return
 	}
+	rect := Scan_Rect{fbp, fbw, psm, dbx, dby, w, h}
+	if gss_on {gss.scan, gss.scan_on = rect, true}
 	if skip_readout { // headless, no picture due: the size is enough
 		scan_ok = false
 		return
 	}
-	rect := Scan_Rect{fbp, fbw, psm, dbx, dby, w, h}
+	if gss_live { // the consumer shows the picture (gss_frame)
+		scan_ok, scan_fresh = false, false
+		if !gss_no_screen() {gss_screen()}
+		return
+	}
 	if scan_same(rect) {
 		scan_fresh = false
 		return
 	}
+	scan_fill(rect)
+	return
+}
+
+// Copies the displayed rectangle s into `screen`.
+@(private)
+scan_fill :: proc(rect: Scan_Rect) {
+	psm, fbp, fbw, dbx, dby, w, h := rect.psm, rect.fbp, rect.fbw, rect.dbx, rect.dby, rect.w, rect.h
 	if r := row_init(psm); r.ok && (r.wide || psm == PSMCT16 || psm == PSMCT16S) {
 		// The band workers each fill a share of the rows (band_job); the
 		// join above left them idle, the one after makes `screen` whole.
@@ -290,7 +313,6 @@ scanout :: proc() -> (w, h: int) {
 			}
 		}
 	}
-	return
 }
 
 // Whether `screen` already holds rect: the last fill was of rect and no page

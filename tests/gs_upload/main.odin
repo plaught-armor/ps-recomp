@@ -87,7 +87,11 @@ main :: proc() {
 	gs.state.write = gs.write
 	for i in 0 ..< len(gs.vram) {gs.vram[i] = u32(rnd())}
 	dbws := [?]u32{1, 2, 4, 10}
-	for psm in ([?]u32{gs.PSMT8, gs.PSMT4, gs.PSMCT24, gs.PSMZ24}) {
+	formats: for psm in ([?]u32{gs.PSMT8, gs.PSMT4, gs.PSMCT24, gs.PSMZ24}) {
+		// gs_upload write <dir>: the first 256 transfers of each format in
+		// one .gss file (docs/gs-stream.md).
+		writing := len(os.args) == 3 && os.args[1] == "write"
+		if writing {gs.gss_case_begin()}
 		// Every alignment, with sizes stepping through 1..40.
 		k: u32 = 0
 		ax_n: u32 = psm == gs.PSMT4 ? 32 : 16
@@ -95,6 +99,10 @@ main :: proc() {
 			for ay in u32(0) ..< 16 {
 				for ax in u32(0) ..< ax_n {
 					w, h := 1 + k % 40, 1 + (k * 7 + 3) % 40
+					if writing && k == 256 {
+						if !gs.gss_case_end(os.args[2], fmt.tprintf("upload %x", psm)) {os.exit(1)}
+						continue formats
+					}
 					trial(psm, 0x100, dbw, 128 + ax, 64 + ay, w, h, k & 1 == 1)
 					k += 1
 				}

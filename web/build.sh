@@ -61,7 +61,9 @@ for p in recomp play; do
 	fi
 done
 files="index.html page.css page.js worker.js readers.js wasi.js
-	play.html play.js play-worker.js band.js band-worker.js learn.js native.js sdl.js net.js keys.js layout.js present.js audio.js"
+	play.html play.js play-worker.js band.js band-worker.js learn.js native.js sdl.js net.js keys.js layout.js present.js audio.js
+	gs-gpu.js gs-gpu-page.js gs-gpu-worker.js gs-gpu-bench.js gs-gpu-core.wgsl gs-gpu-pixel.wgsl gs-gpu-raster.wgsl
+	gs-gpu-serial.wgsl gs-gpu-mem.wgsl gs-gpu-probe.wgsl gs-gpu-show.wgsl"
 for f in $files; do
 	cp "$root/web/$f" "$out/$f"
 done

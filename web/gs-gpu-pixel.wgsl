@@ -1,0 +1,413 @@
+// ---------------------------------------------------------------- texture
+
+// Local memory as it was before the batch, for primitives that sample what
+// they draw over (gs-gpu.js, feedback and wordFits).
+@group(0) @binding(4) var<storage, read> snap: array<u32>;
+
+// The word of a 32-bit frame that is this pixel's, and the bits of it a
+// 24-bit one leaves: no other pixel of the batch writes it, so a texel in it
+// is what the primitives before this one left in fraw.
+var<private> own_w: u32;
+var<private> own_hi: u32;
+
+fn tex_word(w: u32) -> u32 {
+	if (SNAP) {
+		if (w == own_w) {return fraw | own_hi;}
+		return snap[w];
+	}
+	return vram[w];
+}
+
+fn expand16(c: u32) -> u32 {
+	let rgb = ((c & 0x1fu) << 3u) | ((c & 0x3e0u) << 6u) | ((c & 0x7c00u) << 9u);
+	if ((c & 0x8000u) != 0u) {return rgb | (S(37u) << 24u);}
+	if (F_AEM() != 0u && (c & 0x7fffu) == 0u) {return rgb;}
+	return rgb | (S(36u) << 24u);
+}
+
+// Every proc below is called from one place, and what repeats is a loop:
+// shader compilers inline all calls, and the generic pipeline would grow
+// past what they compile in reasonable time.
+
+// Level n's texel (x, y), RGBA8888: fetch.
+fn texel(n: u32, x: u32, y: u32) -> u32 {
+	let bp = S(42u + n);
+	let bw = S(49u + n);
+	let k = F_TPSM();
+	var w: u32; // the texel's word, and its place there
+	var sh = 0u;
+	var m = 0xffffffffu;
+	switch (k) {
+		case 2u, 3u: {
+			let a = addr16(0u, k == 3u, bp, bw, x, y);
+			w = a >> 1u;
+			sh = (a & 1u) * 16u;
+			m = 0xffffu;
+		}
+		case 4u: {
+			let a = addr8(bp, bw, x, y);
+			w = a >> 2u;
+			sh = (a & 3u) * 8u;
+			m = 0xffu;
+		}
+		case 5u: {
+			let a = addr4(bp, bw, x, y);
+			w = a >> 3u;
+			sh = (a & 7u) * 4u;
+			m = 15u;
+		}
+		case 9u: { // a Z format, or none
+			let p = place(S(24u), bp, bw, x, y);
+			w = p.w;
+			sh = p.sh;
+			m = p.m;
+		}
+		default: {
+			w = addr32(0u, bp, bw, x, y);
+			switch (k) {
+				case 0u: {}
+				case 1u: {m = 0xffffffu;}
+				case 6u: {sh = 24u;}
+				case 7u: {
+					sh = 24u;
+					m = 15u;
+				}
+				default: {sh = 28u;}
+			}
+		}
+	}
+	var c = (tex_word(w) >> sh) & m;
+	if (k == 0u) {return c;}
+	if (k == 1u) {
+		if (F_AEM() != 0u && c == 0u) {return c;}
+		return c | (S(36u) << 24u);
+	}
+	if (k >= 4u) {
+		c = arena[gClut + ((S(29u) * 16u + c) & 511u)];
+		if (F_CPSM() == 0u) {return c;}
+	}
+	return expand16(c & 0xffffu);
+}
+
+// One axis's wrap at level n: wrap_axis.
+fn wrap(i: i32, mode: u32, size: u32, lo: u32, hi: u32, n: u32) -> u32 {
+	switch (mode) {
+		case 0u: {return u32(i) & (max(size >> n, 1u) - 1u);}
+		case 1u: {return u32(clamp(i, 0, i32(max(size >> n, 1u)) - 1));}
+		case 2u: {return u32(min(max(i, i32(lo >> n)), i32(hi >> n)));}
+		default: {return (u32(i) & lo) | hi;}
+	}
+}
+
+fn wrap_x(i: i32, n: u32) -> u32 {return wrap(i, F_WMS(), S(25u), S(32u), S(33u), n);}
+fn wrap_y(i: i32, n: u32) -> u32 {return wrap(i, F_WMT(), S(26u), S(34u), S(35u), n);}
+
+const UV_EPS = 0.001953125;
+
+// The texel colour at texel coordinates (u, v), q the pixel's Q (1 for UV):
+// tex_lod, sample, sample_min and sample_level.
+fn sample(tu: f32, tv: f32, q: f32) -> vec4<i32> {
+	var n = 0u;
+	var f = 0; // the next level's share, in 1/256ths
+	var bil = F_BILINEAR() != 0u;
+	if (F_FLAT() == 0u) {
+		var lod = bitcast<i32>(S(41u)) << 19u;
+		if (F_LCM() == 0u) {
+			lod += clamp((127 << 23u) - i32(bitcast<u32>(q) & 0x7fffffffu), -(16 << 23u), 16 << 23u) << S(40u);
+		}
+		let mmin = F_MMIN();
+		let mxl = S(38u);
+		if (lod > 0) {
+			bil = mmin == 1u || mmin >= 4u;
+			if (mmin == 2u || mmin == 4u) {
+				n = min(u32((lod + (1 << 22u)) >> 23u), mxl);
+			} else if (mmin == 3u || mmin == 5u) {
+				n = min(u32(lod >> 23u), mxl);
+				if (n < mxl) {f = (lod >> 15u) & 255;}
+			}
+		}
+	}
+	var out: vec4<i32>;
+	for (var l = 0u; l < 2u; l++) {
+		var u = tu;
+		var v = tv;
+		if (F_FLAT() == 0u) { // by 2^-n: exact
+			let s = bitcast<f32>((127u - n) << 23u);
+			u *= s;
+			v *= s;
+		}
+		if (bil) {
+			u = fa(fa(u, -0.5), UV_EPS);
+			v = fa(fa(v, -0.5), UV_EPS);
+		}
+		let fu = floor(u);
+		let fv = floor(v);
+		let iu = to_i32(fu);
+		let iv = to_i32(fv);
+		var c: vec4<i32>;
+		if (bil) {
+			let au = i32(fa(u, -fu) * 256.0);
+			let av = i32(fa(v, -fv) * 256.0);
+			var left: vec4<i32>;
+			var top: vec4<i32>;
+			for (var k = 0u; k < 4u; k++) {
+				c = unpack8(texel(n, wrap_x(iu + i32(k & 1u), n), wrap_y(iv + i32(k >> 1u), n)));
+				if ((k & 1u) == 0u) {
+					left = c;
+				} else {
+					c = lerp8(left, c, au);
+					if (k == 1u) {
+						top = c;
+					} else {
+						c = lerp8(top, c, av);
+					}
+				}
+			}
+		} else {
+			c = unpack8(texel(n, wrap_x(iu, n), wrap_y(iv, n)));
+		}
+		if (F_FLAT() != 0u) {return c;}
+		if (l == 1u) {return lerp8(out, c, f);}
+		if (f == 0) {return c;}
+		out = c;
+		n += 1u;
+	}
+	return out;
+}
+
+// ------------------------------------------------------------------ pixel
+
+// The pixel drawn: its frame and Z bits, as read_raw gives them, and
+// whether they were written.
+var<private> fraw: u32;
+var<private> zraw: u32;
+var<private> fdirty: bool;
+var<private> zdirty: bool;
+
+// Whether the pixel passes DATE and the depth test, tested ahead of the
+// rest: a pixel failing either stores nothing whatever its alpha test says.
+fn px_test(z: u32) -> bool {
+	if (F_DATE() != 0u) {
+		let on = (fraw & select(0x8000u, 0x80000000u, F_FB32() != 0u)) != 0u;
+		if (on != (F_DATM() != 0u)) {return false;}
+	}
+	switch (F_ZTST()) {
+		case 1u: {return z >= zraw;}
+		case 2u: {return z > zraw;}
+		default: {return true;}
+	}
+}
+
+fn blend_sel(n: u32, s: vec3<i32>, d: vec3<i32>) -> vec3<i32> {
+	switch (n) {
+		case 0u: {return s;}
+		case 1u: {return d;}
+		default: {return vec3<i32>(0);}
+	}
+}
+
+// The rest of `pixel`: s the fragment's colour, t its texel, fog its fog.
+fn px_shade(z: u32, s: vec4<i32>, t: vec4<i32>, fog: i32) {
+	var c = s.rgb;
+	var a = s.a;
+	if (F_TME() != 0u) {
+		let tcc = F_TCC() != 0u;
+		switch (F_TFX()) {
+			case 0u: {
+				c = min((t.rgb * c) >> vec3<u32>(7u), vec3<i32>(255));
+				if (tcc) {a = min((t.a * a) >> 7u, 255);}
+			}
+			case 1u: {
+				c = t.rgb;
+				if (tcc) {a = t.a;}
+			}
+			default: {
+				c = min(((t.rgb * c) >> vec3<u32>(7u)) + a, vec3<i32>(255));
+				if (tcc) {a = select(t.a, min(t.a + a, 255), F_TFX() == 2u);}
+			}
+		}
+	}
+	if (F_FGE() != 0u) {
+		c = (fog * c + (255 - fog) * unpack8(S(22u)).rgb) >> vec3<u32>(8u);
+	}
+
+	var write_fb = true;
+	var write_z = F_ZWR() != 0u;
+	var write_alpha = true;
+	if (F_ATE() != 0u) {
+		let ref_a = i32(S(13u));
+		var ok: bool;
+		switch (F_ATST()) {
+			case 0u: {ok = false;}
+			case 1u: {ok = true;}
+			case 2u: {ok = a < ref_a;}
+			case 3u: {ok = a <= ref_a;}
+			case 4u: {ok = a == ref_a;}
+			case 5u: {ok = a >= ref_a;}
+			case 6u: {ok = a > ref_a;}
+			default: {ok = a != ref_a;}
+		}
+		if (!ok) {
+			switch (F_AFAIL()) {
+				case 0u: {return;}
+				case 1u: {write_z = false;}
+				case 2u: {write_fb = false;}
+				default: {
+					write_z = false;
+					write_alpha = false;
+				}
+			}
+		}
+	}
+	if (write_z) {
+		zraw = z;
+		zdirty = true;
+	}
+	if (!write_fb) {return;}
+
+	let fb32 = F_FB32() != 0u;
+	var dst: vec4<i32>;
+	if (fb32) {
+		dst = unpack8(fraw);
+		if (F_FB24() != 0u) {dst.a = 0x80;}
+	} else {
+		dst = vec4<i32>(vec4<u32>(fraw << 3u, fraw >> 2u, fraw >> 7u, fraw >> 8u) & vec4<u32>(0xf8u, 0xf8u, 0xf8u, 0x80u));
+	}
+	if (F_ABE() != 0u && !(F_PABE() != 0u && a < 0x80)) {
+		let ca = blend_sel(F_BA(), c, dst.rgb);
+		let cb = blend_sel(F_BB(), c, dst.rgb);
+		let cd = blend_sel(F_BD(), c, dst.rgb);
+		var k: i32;
+		switch (F_BC()) {
+			case 0u: {k = a;}
+			case 1u: {k = dst.a;}
+			default: {k = i32(S(20u));}
+		}
+		c = (((ca - cb) * k) >> vec3<u32>(7u)) + cd;
+	}
+	if (F_CLAMP() != 0u) {
+		c = clamp(c, vec3<i32>(0), vec3<i32>(255));
+	} else {
+		c = c & vec3<i32>(255);
+	}
+	if (F_FBA() != 0u) {a |= 0x80;}
+	if (!write_alpha) {a = dst.a;}
+	let o = vec3<u32>(c);
+	var v: u32;
+	if (fb32) {
+		v = o.r | (o.g << 8u) | (o.b << 16u) | (u32(a & 255) << 24u);
+	} else {
+		v = (o.r >> 3u) | ((o.g >> 3u) << 5u) | ((o.b >> 3u) << 10u) | (u32(a & 0x80) << 8u);
+	}
+	if (F_FMSK() != 0u) {
+		let m = S(5u);
+		v = (v & ~m) | (fraw & m);
+	}
+	if (F_FB24() != 0u) {v &= 0xffffffu;}
+	fraw = v;
+	fdirty = true;
+}
+
+// ------------------------------------------------------------- primitives
+
+// A primitive's words (web/gs-gpu.js writes them): 0 kind and flags, 1 the
+// state's offset, 2 and 3 its box of pixels inclusive, x | y << 16, 4 the
+// CLUT's offset, then by kind.
+const P_TRI = 1u;
+const P_SPRITE = 2u;
+const P_FLAT = 4u; // a triangle's word 23 is every pixel's colour
+const P_Z0 = 8u; // depth is 0, or nothing reads it
+
+// Draws the primitive at p on pixel (x, y), which lies in its box.
+fn draw_prim(p: u32, head: u32, x: u32, y: u32) {
+	if (F_SCAN() >= 2u && (y & 1u) == F_SCAN() - 2u) {return;}
+	let tri = HAS_TRI && (head & 3u) == P_TRI;
+	var z = 0u;
+	var f: vec3<f32>; // the corners' weights
+	if (tri) {
+		let e = vec3<i32>(
+			bitcast<i32>(arena[p + 8u]) * i32(y) - bitcast<i32>(arena[p + 9u]) * i32(x),
+			bitcast<i32>(arena[p + 10u]) * i32(y) - bitcast<i32>(arena[p + 11u]) * i32(x),
+			bitcast<i32>(arena[p + 12u]) * i32(y) - bitcast<i32>(arena[p + 13u]) * i32(x),
+		);
+		if (e.x < bitcast<i32>(arena[p + 5u]) || e.y < bitcast<i32>(arena[p + 6u]) || e.z < bitcast<i32>(arena[p + 7u])) {return;}
+		// Corner i's weight is e * 16 + c over the area, and depth the sum of
+		// theirs, in f64.
+		if (F_TME() != 0u || F_FGE() != 0u || (head & (P_FLAT | P_Z0)) != (P_FLAT | P_Z0)) {
+			let inv = D53(arena[p + 17u], arena[p + 18u], bitcast<i32>(arena[p + 19u]));
+			var zd = D53(0u, 0u, 0);
+			for (var i = 0u; i < 3u; i++) {
+				let c = arena[p + 14u + i];
+				let w = (u32(e[i]) << 4u) + c;
+				var l: D53;
+				if (BIGTRI) {
+					l = d_mul_big(u32(e[i] >> 28u) + arena[p + 36u + i] + u32(w < c), w, inv);
+				} else {
+					l = d_mul(w, inv);
+				}
+				f[i] = d_f32(l);
+				if ((head & P_Z0) == 0u) {zd = d_add(zd, d_mul(arena[p + 20u + i], l));}
+			}
+			z = d_u32(zd);
+		}
+	} else {
+		z = arena[p + 5u];
+	}
+	z = min(z, S(56u));
+	if (!px_test(z)) {return;}
+
+	var s: vec4<i32>;
+	var tc: vec4<f32>; // S, T, Q and fog
+	if (tri) {
+		s = unpack8(arena[p + 23u]);
+		let gouraud = (head & P_FLAT) == 0u;
+		if (gouraud || F_TME() != 0u || F_FGE() != 0u) {
+			var c = vec4<f32>(0.0);
+			for (var i = 0u; i < 3u; i++) {
+				if (gouraud) {c = fa4(c, fm4(vec4<f32>(unpack8(arena[p + 23u + i])), f[i]));}
+				if (F_TME() != 0u || F_FGE() != 0u) {
+					let a = vec4<f32>(bitcast<f32>(arena[p + 26u + 2u * i]), bitcast<f32>(arena[p + 27u + 2u * i]),
+						bitcast<f32>(arena[p + 32u + i]), f32((arena[p + 35u] >> (8u * i)) & 255u));
+					tc = fa4(tc, fm4(a, f[i]));
+				}
+			}
+			if (gouraud) {s = vec4<i32>(fa4(c, vec4<f32>(0.00390625)));} // col_int
+		}
+	} else {
+		s = unpack8(arena[p + 6u]);
+		if (F_TME() != 0u) {
+			tc = vec4<f32>(bitcast<f32>(arena[p + 8u]), bitcast<f32>(arena[p + 9u]), bitcast<f32>(arena[p + 10u]), 0.0);
+			if ((head & 3u) == P_SPRITE) {
+				// Words 8..11: the box's left edge and width, top and height.
+				let at = vec2<f32>(fa(f32(x), -tc.x), fa(f32(y), -tc.z));
+				let size = vec2<f32>(tc.y, bitcast<f32>(arena[p + 11u]));
+				for (var i = 0u; i < 2u; i++) {
+					tc[i] = fa(bitcast<f32>(arena[p + 12u + 2u * i]), fm(bitcast<f32>(arena[p + 13u + 2u * i]), fdiv(at[i], size[i])));
+				}
+				tc.z = bitcast<f32>(arena[p + 16u]);
+			}
+		}
+		tc.w = f32(arena[p + 7u]);
+	}
+	var t = vec4<i32>(0);
+	if (F_TME() != 0u) { // tex_at
+		if (F_FST() == 0u) {
+			let d = select(tc.z, 1.0, tc.z == 0.0);
+			for (var i = 0u; i < 2u; i++) {tc[i] = fdiv(tc[i], d) * f32(S(25u + i));}
+		} else {
+			tc.z = 1.0;
+		}
+		t = sample(tc.x, tc.y, tc.z);
+	}
+	px_shade(z, s, t, i32(tc.w));
+}
+
+fn set_state(p: u32) {
+	let s = arena[p + 1u];
+	if (s != gS) {
+		gS = s;
+		gA = arena[s + 62u];
+		gB = arena[s + 63u];
+	}
+	gClut = arena[p + 4u];
+}

@@ -108,6 +108,8 @@
 // read went in place; a larger box sees the page as it stands (tf_hold).
 // Needs a Vulkan device: without one
 // it says so on stderr and exits 0, which is a skip, not a pass.
+// `gs_hw write <dir>` writes the cases as .gss files (docs/gs-stream.md)
+// in place of the test.
 package main
 
 import "base:runtime"
@@ -2154,6 +2156,7 @@ own_copied :: proc(scale: u32, name: string, draw: proc(), copied: u64, prims: u
 }
 
 main :: proc() {
+	if len(os.args) == 3 && os.args[1] == "write" {write_cases(os.args[2])}
 	if len(os.args) >= 2 {
 		scale, _ := strconv.parse_uint(os.args[1])
 		child(u32(scale), len(os.args) == 3)
@@ -2209,6 +2212,21 @@ main :: proc() {
 		os.exit(1)
 	}
 	fmt.println("ok gs_hw")
+}
+
+// gs_hw write <dir>: each case drawn by the software GS from what the one
+// before left, as a .gss file (docs/gs-stream.md).
+@(private = "file")
+write_cases :: proc(dir: string) -> ! {
+	gs.state.write = gs.write
+	gs.state.transfer = gs.transfer
+	ok := true
+	for c in CASES {
+		gs.gss_case_begin()
+		c.draw()
+		ok = gs.gss_case_end(dir, fmt.tprintf("hw %s", c.name)) && ok
+	}
+	os.exit(ok ? 0 : 1)
 }
 
 // One scale: the software rounds, then the GPU rounds against them, with
