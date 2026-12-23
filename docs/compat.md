@@ -8,7 +8,15 @@ reports how far each one got:
 ```
 
 Give it one disc image, or a folder: it then runs every `.cue`, `.iso` and
-`.bin` file in it.
+`.bin` file in it and in its subfolders (up to 8 deep), so a library with
+one folder per game works.
+
+- A `.bin` that a `.cue` in the same folder names is run through the `.cue`,
+  not on its own.
+- Each disc of a multi-disc game is run once, with its own row. An `.m3u`
+  playlist is not read: the discs it lists are found as files.
+- A second copy of a disc already run is skipped with a message.
+- Folders whose names start with a dot, and links to folders, are skipped.
 
 ## How a run works
 

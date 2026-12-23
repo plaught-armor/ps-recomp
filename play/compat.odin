@@ -173,7 +173,7 @@ COLUMNS :: [Column]string {
 
 Row :: [Column]string
 
-// Run the disc image, or each disc image in the directory, to frames
+// Run the disc image, or each disc image in the directory and below it, to frames
 // vblanks ("" for FRAMES, else COMPAT_FRAMES). The exit status: 0 when
 // every disc found has a row, 1 when none was found or compat.tsv cannot
 // be written, 2 on a bad setting.
@@ -189,11 +189,12 @@ compat_mode :: proc(path, frames_arg: string) -> int {
 	}
 	tsv, _ := filepath.join({data, "compat.tsv"})
 	rows := 0
+	seen := make(map[string]string) // the image each disc id ran from
 	for image in images {
 		// Everything one disc needs goes when it is done.
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		context.allocator = context.temp_allocator
-		row, ran := compat_disc(image, frames, wait, keep)
+		row, ran := compat_disc(image, frames, wait, keep, &seen)
 		if !ran {
 			continue
 		}
@@ -245,39 +246,26 @@ compat_settings :: proc(frames_arg: string) -> (frames, wait: u64, keep, ok: boo
 	return frames, wait, keep, true
 }
 
-// The path, or the .cue, .iso and .bin files in the directory at path in
-// name order, leaving out the .bin files its cue sheets name.
+// Folders below the one given that compat_images looks into.
+@(private = "file")
+COMPAT_DEPTH :: 8
+
+// The path, or the .cue, .iso and .bin files in the directory at path and in
+// its subdirectories, in path order, leaving out the .bin files a cue sheet
+// names. A set of discs is each of its discs once; an .m3u that lists them is
+// not read. Names that start with a dot and symlinks to directories (which can
+// lead back up) are passed over.
 @(private)
 compat_images :: proc(path: string) -> []string {
 	if !os.is_dir(path) {
 		return slice.clone([]string{path})
 	}
-	infos, err := os.read_all_directory_by_path(path, context.allocator)
-	if err != nil {
-		fmt.eprintln("play: cannot read", path, err)
-		return nil
-	}
 	tracks := make(map[string]bool, context.temp_allocator)
 	images := make([dynamic]string)
-	for fi in infos {
-		ext := strings.to_lower(filepath.ext(fi.name), context.temp_allocator)
-		if fi.type != .Regular || ext != ".cue" && ext != ".iso" && ext != ".bin" {
-			continue
-		}
-		append(&images, fi.fullpath)
-		if ext != ".cue" {
-			continue
-		}
-		if d, ok := disc.open(fi.fullpath, context.temp_allocator); ok {
-			for f in d.files {
-				tracks[filepath.base(os.name(f))] = true
-			}
-			disc.close(&d)
-		}
-	}
+	compat_images_in(path, 0, &images, &tracks)
 	n := 0
 	for im in images {
-		if !(strings.equal_fold(filepath.ext(im), ".bin") && tracks[filepath.base(im)]) {
+		if !(strings.equal_fold(filepath.ext(im), ".bin") && tracks[im]) {
 			images[n] = im
 			n += 1
 		}
@@ -287,14 +275,55 @@ compat_images :: proc(path: string) -> []string {
 	return images[:]
 }
 
-// Run one disc image in a child and make its row; false, after a message,
-// for a file that is not a disc with an executable.
+// Append the image files in the directory at path and below it to images, and
+// put the files their cue sheets name in tracks.
 @(private = "file")
-compat_disc :: proc(image: string, frames, wait: u64, keep: bool) -> (row: Row, ran: bool) {
+compat_images_in :: proc(path: string, depth: int, images: ^[dynamic]string, tracks: ^map[string]bool) {
+	infos, err := os.read_all_directory_by_path(path, context.allocator)
+	if err != nil {
+		fmt.eprintln("play: cannot read", path, err)
+		return
+	}
+	for fi in infos {
+		if fi.type == .Directory {
+			if depth < COMPAT_DEPTH && !strings.has_prefix(fi.name, ".") {
+				compat_images_in(fi.fullpath, depth + 1, images, tracks)
+			}
+			continue
+		}
+		ext := strings.to_lower(filepath.ext(fi.name), context.temp_allocator)
+		if fi.type != .Regular || ext != ".cue" && ext != ".iso" && ext != ".bin" {
+			continue
+		}
+		append(images, fi.fullpath)
+		if ext != ".cue" {
+			continue
+		}
+		if d, ok := disc.open(fi.fullpath, context.temp_allocator); ok {
+			for f in d.files {
+				// Beside the sheet, spelled as its directory lists it: the
+				// name of an open file can have its symlinks resolved.
+				track, _ := filepath.join({filepath.dir(fi.fullpath), filepath.base(os.name(f))}, context.temp_allocator)
+				tracks[track] = true
+			}
+			disc.close(&d)
+		}
+	}
+}
+
+// Run one disc image in a child and make its row; false, after a message,
+// for a file that is not a disc with an executable, or a copy of one that ran.
+@(private = "file")
+compat_disc :: proc(image: string, frames, wait: u64, keep: bool, seen: ^map[string]string) -> (row: Row, ran: bool) {
 	id, cnf, _, ok := identify(image)
 	if !ok {
 		return
 	}
+	if first, dup := seen[id]; dup {
+		fmt.eprintln("play:", image, "is the same disc as", first)
+		return
+	}
+	seen[strings.clone(id, seen.allocator)] = image
 	dir, has_dir := core.disc_dir(id)
 	if !has_dir {
 		return

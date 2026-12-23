@@ -100,9 +100,9 @@ library_load :: proc(allocator := context.allocator) -> (discs: [dynamic]Library
 	return discs, true
 }
 
-// Add the disc image at path, or each one in the directory at path as
-// play --compat finds them, to the library: a row for each new path, the
-// row of a path already there made its disc's again. The number added and
+// Add the disc image at path, or each one in the directory at path and
+// below it as play --compat finds them, to the library: a row for each new
+// path, the row of a path already there made its disc's again. The number added and
 // the number skipped; false, after a message, without a data directory or
 // when library.tsv cannot be written. A file that is not a disc with an
 // executable, or whose path holds a tab or a line break, is skipped after a
