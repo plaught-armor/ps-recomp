@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 16:25 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 16:35 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -33,6 +33,7 @@ message, so the next one to read it knows why.
 | A recorded stream between the engine and that renderer | The renderer can be tested word for word against the software GS on saved scenes, with no game |
 | Saves are journalled by the game's own Worker | Main lost a save made just before the tab was killed (0 of 10 loaded). The page's thread was too late under load (7 of 10). Written by the Worker before the game goes on: 10 of 10 |
 | Free PS2 and PS1 programs in `tests/homebrew` | Tests that anyone can run, with no commercial disc in the repository or in CI |
+| PS1 programs with their own exception handler run in a plain interpreter | Native code cannot follow them: it has no load delays and leaves no trace of where it was. The program changes over by itself; `PS_PLAIN=1` or `0` forces it |
 | Cards 206 and 216 are not merged | They wait for the owner's playtest. Leave room for them |
 
 ## Branches
@@ -42,7 +43,7 @@ message, so the next one to read it knows why.
 | `claude/phone-join` | The web player with saves, touch, the GS stream, the free discs and faster VU maths together | In progress: merged, final checks still running |
 | `claude/android-app` | The Android app: speed helps, a phone check, a bundled free game | Builds. **Never run on a phone** |
 | `claude/phone-gsgpu` | The WebGPU GS | In progress. `?gpu=1` on the play page. Not run on a real GPU |
-| `claude/phone-ps1exact` | PS1: BIOS calls, plain interpreter, GPU, timers, CD, MDEC, pads | In progress, near its end |
+| `claude/phone-ps1exact` | PS1: BIOS calls, plain interpreter, GPU, timers, CD, MDEC, pads, and a small free PS1 game | Done at fbc630b. No commercial game tried |
 | `claude/phone-ps2exact` | PS2: PAL timing, EFU, FPU, VIF, IOP and kernel calls | In progress |
 | `claude/phone-portweb` | A port (its hooks, patch and options) as a web page | Done |
 | bof4-recomp `claude/browser` | Breath of Fire IV as such a page | Done, but the real game was **not seen running**: no disc there |
@@ -60,7 +61,8 @@ then `phone-saves`, `phone-touch`, `phone-gsstream`, `phone-homebrew`,
    `handoff/play.js-merged-with-saves.js.txt`. Turn save states off for ports:
    a state does not hold a port's own variables.
 3. `phone-ps1exact`. `psx/bios/bios.odin` conflicts with portweb: keep both,
-   ending `switch_to(i, true)`.
+   ending `switch_to(i, true)`. `psx/boot.odin` and `psx/cpu/interp_flat.odin`
+   conflict with the saves work: keep both sides (`handoff/ps1exact.md`).
 4. `phone-ps2exact`, then `phone-gsgpu`.
 5. `android-app`. Its 6ba5c00 and a829d02 are copies of homebrew's 9fa0dcb and
    4bd2239.
@@ -80,6 +82,9 @@ then `phone-saves`, `phone-touch`, `phone-gsstream`, `phone-homebrew`,
 - VU and EE loops as wasm: mostly 1.5 to 2.5 times faster in Node and JSC, one
   slower in Chromium in a single noisy run. No whole game measured.
 - ps2autotests: 66 of 78 programs, from 39.
+- PS1 hardware suites (`tools/ps1suite`): nugget 104 of 188, from 0; ps1-tests
+  8 of 38, from 0. Most were stopped at the start by a missing BIOS call or
+  stack before. What is left is mainly exact timing.
 
 The machine was overloaded throughout, so treat its times as rough.
 
@@ -94,6 +99,13 @@ The machine was overloaded throughout, so treat its times as rough.
 ## Known and not fixed
 
 - `tests/ps2_iop`, "mc2 flush: the write fails": fails as root on main too.
+- PS1 timing is a flat 2 cycles an instruction, with no instruction cache, so
+  tests of exact timing fail. No disc-change menu, `.m3u` or CHD.
+- `tests/play`, "orphan: Sigterm: the child still runs 2s after its parent
+  ended", failed on `phone-ps1exact` on the overloaded machine. That branch does
+  not touch that code; it is being repeated on main to compare.
+- An `-o:minimal` `play.wasm` crashed WebKit's process; `-o:size` ran.
+- GitHub's `ci` workflow is switched off, so no push here was tested by it.
 - A save state from one build does not load in the next.
 - PS2 states taken while playing stall the game 35 to 350 ms (loaded machine).
 - The Android app does not resume a game Android closed.
