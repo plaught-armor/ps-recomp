@@ -41,6 +41,12 @@ vblog: [2]int
 vblog_hash: bool
 @(private)
 hw: bool // the Vulkan GS draws and presents
+// GSGPU=later: the host's GPU takes over once it is ready, and the band
+// workers the software GS goes back to if it is lost.
+@(private)
+gpu_later: bool
+@(private)
+gpu_bands: int
 @(private)
 last: time.Tick
 @(private)
@@ -240,11 +246,14 @@ platform_init :: proc(title: cstring) -> bool {
 	}
 	// GSGPU=1 on the web: the host's GPU consumer draws from the stream of
 	// gs/gsstream.odin. With none, or once it is lost, the software GS does.
+	// GSGPU=later: the software GS draws until the host has one (gpu_later).
 	streams := false
 	when ODIN_ARCH == .wasm32 {
-		if core.env("GSGPU") == "1" {
+		switch core.env("GSGPU") {
+		case "1":
 			streams = gs.gss_live_start(bands_set ? bands : 1)
 			fmt.eprintln(streams ? "ps2: the host's GPU draws the GS stream" : "ps2: GSGPU=1, but the host has no consumer: the software GS draws")
+		case "later": gpu_later, gpu_bands = true, bands_set ? bands : 1
 		}
 	}
 	if bands_set && !hw && !streams {
@@ -470,6 +479,13 @@ vblank_work :: proc() {
 	core.compat_vblank(u64(vblank), w > 0 && h > 0, mem.ram)
 	if vblog[1] > 0 && frame >= vblog[0] && frame <= vblog[1] {vblog_line(w, h)}
 	core.state_host_frame(u64(frame))
+	when ODIN_ARCH == .wasm32 {
+		// The host's GPU became ready: it draws from the next frame on.
+		if gpu_later && gs.gss_live_ready() {
+			gpu_later = false
+			fmt.eprintfln("ps2: frame %d: %s", frame, gs.gss_live_start(gpu_bands) ? "the host's GPU draws the GS stream" : "the host's GPU did not answer: the software GS draws on")
+		}
+	}
 	if w > 0 && h > 0 {
 		frame += 1
 		if stats || core.gamedata.on {stats_frame()}

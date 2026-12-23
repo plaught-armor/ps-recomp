@@ -3,13 +3,17 @@
 // runs it on web/gs-gpu.js and answers readbacks and frames. The canvas is
 // an OffscreenCanvas, so no picture passes through the page.
 //
-// Messages in: {make: {canvas, opts}}, then {run: {memory, control}} once the
+// Messages in: {make: {canvas, opts, check}}, then {run: {memory, control}} once the
 // module asks for a consumer: its memory and the control block's byte address
 // (web/gs-gpu-page.js); {start: {memory, control, canvas, opts}}: both at
 // once; {size: {w, h}}: the canvas's size in device pixels;
-// {view: {aspect, filter}}; {stop}; {lose}, for tests. Out: {ready: info}, {failed: message}
+// {view: {aspect, filter}}; {stop}; {lose}, for tests; {capture: port}: the
+// picture shown, {w, h, data} or null, to that port. check: it draws the
+// check's scenes first (web/gs-gpu-check.js). Out: {checked: what is wrong or
+// "", ms}, {ready: info}, {failed: message}
 // (WebGPU missing or lost: the producer is told through the control block and
 // goes back to the software GS), {stats} each STATS_MS, {stopped}.
+import { check as checkScenes } from "./gs-gpu-check.js";
 import { GsGpu, OP, VRAM_WORDS } from "./gs-gpu.js";
 
 const MAGIC = 0x31525347; // "GSR1"
@@ -137,8 +141,15 @@ async function run(sab, control) {
 
 const shared = (memory) => (memory instanceof SharedArrayBuffer ? memory : memory.buffer);
 
-async function make(canvas, opts) {
+async function make(canvas, opts, check = false) {
+	const t = performance.now();
 	gs = await GsGpu.make({ ...opts, canvas, onError: die });
+	if (check && !dead) {
+		const checked = await checkScenes(gs);
+		if (dead) return;
+		postMessage({ checked, ms: performance.now() - t });
+		if (checked !== "") return;
+	}
 	if (dead) return;
 	const i = gs.info;
 	postMessage({ ready: { info: [i?.vendor, i?.architecture].filter(Boolean).join(" "), probed: gs.probed, soft: gs.soft } });
@@ -147,7 +158,7 @@ async function make(canvas, opts) {
 onmessage = async ({ data }) => {
 	try {
 		if (data.make) {
-			await make(data.make.canvas, data.make.opts);
+			await make(data.make.canvas, data.make.opts, data.make.check);
 		} else if (data.run) {
 			await run(shared(data.run.memory), data.run.control);
 		} else if (data.start) {
@@ -160,6 +171,8 @@ onmessage = async ({ data }) => {
 			gs.view.canvas.height = data.size.h;
 		} else if (data.view && gs?.view) {
 			Object.assign(gs.view, data.view);
+		} else if (data.capture) {
+			data.capture.postMessage(dead || !gs ? null : await gs.readScreen());
 		} else if (data.lose) { // for tests: as a lost device
 			die(new Error("lost on request"));
 		} else if (data.stop) {

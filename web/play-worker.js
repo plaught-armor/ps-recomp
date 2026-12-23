@@ -165,7 +165,8 @@ async function storeWorker(init) {
 //
 // gpu: a MessagePort to the page's WebGPU GS (web/gs-gpu-page.js), which says
 // {ready} on it, true or false; when true the module streams its GS there
-// (PS_GSGPU, docs/gs-stream.md).
+// (PS_GSGPU, docs/gs-stream.md). gpuLater: the module does not wait for it:
+// the software GS draws until CONTROL.GPU_WORD is 1.
 //
 // useStore: a test run (test mode's convert=1) that loads and stores /data
 // as a normal run does, not one from an empty /data.
@@ -176,9 +177,9 @@ async function storeWorker(init) {
 // failing, with error: the guest function a conversion was compiling when it
 // ended so, 0 for none (conversion in web/play.js).
 onmessage = async ({ data }) => {
-	const { wasm, args, env = {}, test = false, useStore = false, failSaves = true, control, audio, present, net: netBuffer, out = false, seed, disc: discName, stateMs, page, memoryMax, gpu = null } = data;
-	let { keepState = false, resume = null } = data;
-	const gpuReady = gpu && new Promise((resolve) => {
+	const { wasm, args, env = {}, test = false, useStore = false, failSaves = true, control, audio, present, net: netBuffer, out = false, seed, disc: discName, stateMs, page, memoryMax, gpu = null, gpuLater = false } = data;
+	const { keepState = false, resume = null } = data;
+	const gpuReady = gpu && !gpuLater && new Promise((resolve) => {
 		gpu.onmessage = ({ data: m }) => resolve(m.ready === true);
 	});
 	let wasi = null;
@@ -348,17 +349,14 @@ onmessage = async ({ data }) => {
 			native.warm(deadline);
 		};
 		let band = bands?.imports ?? NO_BAND;
-		if (gpu && memory && (await gpuReady)) {
-			env.PS_GSGPU ??= "1";
-			band = { ...band, gs_attach: (control) => {
-				gpu.postMessage({ memory, control });
+		if (gpu && memory && (gpuLater || (await gpuReady))) {
+			env.PS_GSGPU ??= gpuLater ? "later" : "1";
+			const word = new Int32Array(control);
+			band = { ...band, gs_attach: (block) => {
+				if (block === 0) return Atomics.load(word, CONTROL.GPU_WORD);
+				gpu.postMessage({ memory, control: block });
 				return 1;
 			} };
-			// The GS's memory is the GPU's then, and not in a state.
-			if (keepState) postMessage({ log: "gs: WebGPU: no place to continue from is kept in this run\n" });
-			if (resume) postMessage({ continued: { ok: false } });
-			keepState = false;
-			resume = null;
 		}
 		wasi = new Wasi({ args: [wasm.replace(/\.wasm$/, ""), ...args], env, disc: disc.disc, log, changed, idle });
 		// /data from the store (readers.js), but in test mode, whose runs start

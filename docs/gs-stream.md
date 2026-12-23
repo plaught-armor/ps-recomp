@@ -25,8 +25,19 @@ when the device is lost, the player's own canvas and the software GS are
 back. Every primitive is drawn exactly, those included that sample what
 their own earlier pixels wrote or whose frame overlaps their depth buffer.
 
-A run drawn there keeps no save state and continues none: the GS's memory is
-the GPU's then, and a state is a copy of the module's.
+With `PS_GSGPU=later` a run does not wait for the consumer: the software GS
+draws until `gs_attach(0)` says there is one (the page's
+`CONTROL.GPU_WORD`), and between two frames all of local memory goes to it as
+UPLOADs. A test version of the page (`web/try.js`) plays PS2 discs so. There a
+consumer lost while the page was out of sight comes back the same way.
+
+A save state brings local memory back first (a READBACK), and one that is
+loaded sends all of it again.
+
+Before the WebGPU GS draws a game nobody asked it to draw, it draws the
+scenes of `web/gs-gpu-check.js`, whose local memory and picture must be the
+software GS's; `web/gs-gpu-trust.js` keeps what came of it for the device,
+the browser and the page's version.
 
 Native builds write streams to files (`.gss`, below) from the software GS,
 for a consumer's tests: `gs_stream write <dir>`, and `write <dir>` of
