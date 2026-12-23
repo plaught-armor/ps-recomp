@@ -15,3 +15,7 @@ sticks laid out as most emulators do. The owner tried a whole controller first
 (`pad4.html`) and dropped it for touch: "Just keep the style of the buttons and
 analog sticks is all". The controllers in `phone.jpg` are older still. `pad4.js`
 stays because `parts.js` uses a function of it.
+
+The finished thing, from the real launcher: `launcher-phone.jpg`,
+`launcher-computer.jpg` and `touch.jpg`. `docs/look.md` on `claude/launcher-look`
+is the reference now; the models here are how it was agreed.
