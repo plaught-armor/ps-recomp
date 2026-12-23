@@ -273,6 +273,53 @@ function prelude(k) {
 
 const GENERIC = { generic: true, big: true, tri: true };
 
+// The GPU's time in each submission's compute passes, where the device has
+// timestamps: `ms` holds the last ones read back, one a submission. A
+// submission of more than MAX_PASSES passes, or one made while every
+// readback buffer is in use, is not timed.
+const MAX_PASSES = 32;
+class PassTimes {
+	constructor(device) {
+		this.device = device;
+		this.set = device.createQuerySet({ type: "timestamp", count: MAX_PASSES * 2 });
+		this.out = device.createBuffer({ size: MAX_PASSES * 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+		this.free = Array.from({ length: 4 }, () => device.createBuffer({ size: MAX_PASSES * 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
+		this.ms = [];
+	}
+
+	start() {
+		this.n = 0;
+		this.back = this.free.pop();
+		return this.back ? this : undefined;
+	}
+
+	next() {
+		const i = this.n++;
+		if (i >= MAX_PASSES) return undefined;
+		return { timestampWrites: { querySet: this.set, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 } };
+	}
+
+	end(enc) {
+		if (this.n === 0 || this.n > MAX_PASSES) return;
+		enc.resolveQuerySet(this.set, 0, 2 * this.n, this.out, 0);
+		enc.copyBufferToBuffer(this.out, 0, this.back, 0, 16 * this.n);
+	}
+
+	collect() {
+		const { back, n } = this;
+		if (n === 0 || n > MAX_PASSES) return void this.free.push(back);
+		back.mapAsync(GPUMapMode.READ).then(() => {
+			const t = new BigInt64Array(back.getMappedRange());
+			let ns = 0n;
+			for (let i = 0; i < n; i++) ns += t[2 * i + 1] - t[2 * i];
+			back.unmap();
+			this.free.push(back);
+			this.ms.push(Number(ns) / 1e6);
+			if (this.ms.length > 1024) this.ms.shift();
+		}, () => {});
+	}
+}
+
 // ------------------------------------------------------------------- GsGpu
 
 const ARENA_WORDS = 1 << 22; // 16 MiB: a submission's records, at most
@@ -418,6 +465,12 @@ export class GsGpu {
 		]);
 		this.fixed = { upload, copy, scanout, raster, snap, serial };
 		if (this.opts.canvas) await this.attach(this.opts.canvas);
+		if (this.opts.timestamps && d.features.has("timestamp-query")) this.times = new PassTimes(d);
+	}
+
+	// Resolves once no pipeline is being compiled.
+	async settled() {
+		while (this.compiling > 0) await new Promise((r) => setTimeout(r, 5));
 	}
 
 	module(code) {
@@ -501,6 +554,7 @@ export class GsGpu {
 		if (this.at > 0) q.writeBuffer(this.arena, 0, this.words, 0, this.at);
 		if (this.nUniform > 0) q.writeBuffer(this.uniform, 0, this.uniforms, 0, (this.nUniform * UNIFORM_STEP) / 4);
 		const enc = d.createCommandEncoder();
+		const times = this.times?.start();
 		let pass = null;
 		let last = null;
 		const c = this.cmds;
@@ -511,16 +565,16 @@ export class GsGpu {
 				for (const [from, n] of c[i + 1]) enc.copyBufferToBuffer(this.vram, from * 8192, this.snap, from * 8192, n * 8192);
 				continue;
 			}
-			if (!pass) {
-				pass = enc.beginComputePass(this.passTimes?.());
-			}
+			pass ??= enc.beginComputePass(times?.next());
 			if (c[i] !== last) pass.setPipeline((last = c[i]));
 			pass.setBindGroup(0, this.group, [c[i + 3]]);
 			pass.dispatchWorkgroups(c[i + 1], c[i + 2]);
 		}
 		pass?.end();
 		extra?.(enc);
+		times?.end(enc);
 		q.submit([enc.finish()]);
+		times?.collect();
 		this.stats.submits++;
 		this.cmds.length = 0;
 		this.nUniform = 0;
@@ -695,6 +749,7 @@ export class GsGpu {
 		while (at < to) {
 			const h = w[at];
 			const op = h & 255, n = h >>> 8;
+			this.lastAt = at; // the record run last
 			if (n === 0 || at + n > to) throw new Error(`gs stream: record of ${n} words at ${at}`);
 			switch (op) {
 				case OP.PAD: break;
