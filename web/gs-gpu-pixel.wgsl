@@ -397,6 +397,11 @@ fn prim_head(p: u32) -> vec4<u32> {
 	return rec[p];
 }
 
+// The cells of a bin, each way, and an entry's flag that all of its cell is
+// inside the primitive: gs-gpu-bin.wgsl.
+const CELLS = 32u / CELL;
+const FULL = 0x80000000u;
+
 var<private> cover_z: u32; // depth where covers() is true
 
 // Edge values of the triangle at pixel (x, y): a, b, c its words 4..15.
@@ -406,18 +411,17 @@ fn edges(b: vec4<u32>, c: vec4<u32>, x: u32, y: u32) -> vec3<i32> {
 }
 
 // Whether the primitive at rec[p] draws pixel (x, y) of its box before any
-// test, and its depth there, in cover_z.
-fn covers(p: u32, head: u32, x: u32, y: u32) -> bool {
+// test, and its depth there, in cover_z. inside: it is known to.
+fn covers(p: u32, head: u32, x: u32, y: u32, inside: bool) -> bool {
 	if (F_SCAN() >= 2u && (y & 1u) == F_SCAN() - 2u) {return false;}
 	if (!is_tri(p, head)) {
 		cover_z = min(rec[p + 1u].y, z_most());
 		return true;
 	}
-	let a = tri_rec(p, 1u);
-	let b = tri_rec(p, 2u);
-	let c = tri_rec(p, 3u);
-	let e = edges(b, c, x, y);
-	if (any(e < bitcast<vec3<i32>>(a.yzw))) {return false;}
+	if (!inside) {
+		let e = edges(tri_rec(p, 2u), tri_rec(p, 3u), x, y);
+		if (any(e < bitcast<vec3<i32>>(tri_rec(p, 1u).yzw))) {return false;}
+	}
 	cover_z = 0u;
 	if ((head & P_Z0) != 0u) {return true;}
 	if ((head & P_ZEXACT) == 0u) {
@@ -443,8 +447,10 @@ fn covers(p: u32, head: u32, x: u32, y: u32) -> bool {
 			return true;
 		}
 	}
+	let c = tri_rec(p, 3u);
 	let d = tri_rec(p, 4u);
 	let g = tri_rec(p, 5u);
+	let e = edges(tri_rec(p, 2u), c, x, y);
 	let inv = D53(d.y, d.z, bitcast<i32>(d.w));
 	let k = vec3<u32>(c.zw, d.x);
 	var zd = D53(0u, 0u, 0);
@@ -540,7 +546,7 @@ fn shade(p: u32, head: u32, z: u32, x: u32, y: u32) {
 
 // One primitive on one pixel of its box, start to end.
 fn draw_prim(p: u32, head: u32, x: u32, y: u32) {
-	if (covers(p, head, x, y) && z_test(cover_z) && date_test()) {shade(p, head, cover_z, x, y);}
+	if (covers(p, head, x, y, false) && z_test(cover_z) && date_test()) {shade(p, head, cover_z, x, y);}
 }
 
 fn set_state(s: u32) {

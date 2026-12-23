@@ -5,7 +5,7 @@
 // speed.
 //
 //     node tests/gsgpu/run.mjs <.gss, .gss.gz or dir>... [--only regexp]
-//         [--specialize off|sync|async] [--soft] [--tile 16] [--rows] [--no-late]
+//         [--specialize off|sync|async] [--soft] [--tile 16] [--cell 8] [--no-late]
 //         [--json out] [--every n] [-v]
 //     node tests/gsgpu/run.mjs --worker <.gss>...   through web/gs-gpu-worker.js
 //         and its ring, the last picture's canvas in --shot <png>
@@ -40,7 +40,7 @@ for (let i = 2; i < process.argv.length; i++) {
 	else if (a === "--specialize") opts.specialize = process.argv[++i];
 	else if (a === "--soft") opts.soft = true;
 	else if (a === "--tile") opts.tile = +process.argv[++i];
-	else if (a === "--rows") opts.quads = false;
+	else if (a === "--cell") opts.cell = +process.argv[++i];
 	else if (a === "--no-late") opts.late = false;
 	else if (a === "--json") json = process.argv[++i];
 	else if (a === "--every") every = +process.argv[++i];

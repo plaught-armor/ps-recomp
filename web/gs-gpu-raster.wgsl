@@ -17,10 +17,12 @@
 // PART, for finding out where the time goes: 0 draws; 1 only loads and
 // stores the pixels; 2 looks for what is seen but works out no colours.
 //
-// A tile's record: tx | ty << 16, its list's offset and length, and its
-// target: FBP / 32 | ZBP / 32 << 9 | FBW << 18. A list's entry: the
-// primitive's offset / 4 or its triangle's number (TRI_BASE), and above it in 12 bits its box in the tile, in
-// eighths of the tile: x0, y0, x1, y1.
+// The tiles are those of the batch's bins, SUBS of each, whose records and
+// lists gs-gpu-bin.wgsl tells of. A record's target: FBP / 32 | ZBP / 32 << 9
+// | FBW << 18.
+@group(0) @binding(10) var<storage, read> cells: array<u32>;
+
+const SUBS = (32u / TW) * (32u / TH);
 var<workgroup> halves: array<u32, TW * TH>;
 var<workgroup> zhalves: array<u32, TW * TH>;
 
@@ -28,16 +30,19 @@ const NONE = 0xffffffffu;
 
 @compute @workgroup_size(TW, TH)
 fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-	let r = U.first + wid.x * 4u;
-	let tile = rec[r >> 2u];
-	// Hardware runs neighbours in li together: QUADS makes 16 of them a
-	// square of 4x4 pixels, not a row.
-	var l = vec2<u32>(li % TW, li / TW);
-	if (QUADS) {
-		l = vec2<u32>((li & 3u) | (((li >> 4u) % (TW / 4u)) << 2u), ((li >> 2u) & 3u) | (((li >> 4u) / (TW / 4u)) << 2u));
-	}
-	let x = (tile.x & 0xffffu) * TW + l.x;
-	let y = (tile.x >> 16u) * TH + l.y;
+	let r = (U.first >> 2u) + (wid.x / SUBS) * 2u;
+	let tile = rec[r];
+	let sub = vec2<u32>(wid.x % (32u / TW), (wid.x % SUBS) / (32u / TW));
+	// Hardware runs neighbours in li together: 16 of them are a square of 4x4
+	// pixels, not a row, so they go down one cell's list.
+	let l = vec2<u32>((li & 3u) | (((li >> 4u) % (TW / 4u)) << 2u), ((li >> 2u) & 3u) | (((li >> 4u) / (TW / 4u)) << 2u));
+	let in_bin = sub * vec2<u32>(TW, TH) + l;
+	let x = (tile.x & 0xffffu) * 32u + in_bin.x;
+	let y = (tile.x >> 16u) * 32u + in_bin.y;
+	let cell = in_bin.y / CELL * CELLS + in_bin.x / CELL;
+	let lists = rec[r + 1u].x;
+	let n = cells[lists + cell];
+	let any_ = n != 0u;
 	let fbp = (tile.w & 511u) * 32u;
 	let zbp = ((tile.w >> 9u) & 511u) * 32u;
 	let bw = (tile.w >> 18u) & 63u;
@@ -53,10 +58,10 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index
 		let a = addr16(fzx, (F_FPSM() & 1u) != 0u, fbp, bw, x, y);
 		fw = a >> 1u;
 		fsh = (a & 1u) * 16u;
-		if (NEEDF()) {fraw = (vram[fw] >> fsh) & 0xffffu;}
+		if (NEEDF() && any_) {fraw = (vram[fw] >> fsh) & 0xffffu;}
 	} else {
 		fw = addr32(fzx, fbp, bw, x, y);
-		if (NEEDF()) {
+		if (NEEDF() && any_) {
 			fold = vram[fw];
 			fraw = fold;
 			if (F_FB24() != 0u) {fraw &= 0xffffffu;}
@@ -72,43 +77,35 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index
 			let a = addr16(24u, (F_ZPSM() & 1u) != 0u, zbp, bw, x, y);
 			zw = a >> 1u;
 			zsh = (a & 1u) * 16u;
-			zraw = (vram[zw] >> zsh) & 0xffffu;
+			if (any_) {zraw = (vram[zw] >> zsh) & 0xffffu;}
 		} else if (F_ZPSM() < 2u) {
 			zw = addr32(24u, zbp, bw, x, y);
-			zold = vram[zw];
+			if (any_) {zold = vram[zw];}
 			zraw = zold;
 			if (F_ZPSM() == 1u) {zraw &= 0xffffffu;}
 		}
 	}
 
 	gS = NONE;
-	let in_tile = l * 8u / vec2<u32>(TW, TH);
-	let end = select(tile.y + tile.z, tile.y, PART == 1u);
-	fdirty = PART == 1u; // to have the stores
-	zdirty = PART == 1u;
-	var i = tile.y;
+	var i = lists + CELLS * CELLS + cell * tile.z;
+	let end = i + select(n, 0u, PART == 1u);
+	fdirty = PART == 1u && any_; // to have the stores
+	zdirty = PART == 1u && any_;
 	loop {
 		var pend = NONE;
 		var state: u32;
 		var head: u32;
 		var z: u32;
 		while (i < end) {
-			let en = arena[i];
-			let box = vec4<u32>(en >> 20u, en >> 23u, en >> 26u, en >> 29u) & vec4<u32>(7u);
-			if (any(in_tile < box.xy) || any(in_tile > box.zw)) {
+			let full = (cells[i] & FULL) != 0u;
+			let p = cells[i] & ~FULL;
+			let a = prim_head(p);
+			if (!full && (x < (a.z & 0xffffu) || y < (a.z >> 16u) || x > (a.w & 0xffffu) || y > (a.w >> 16u))) {
 				i += 1u;
 				continue;
 			}
-			let p = en & 0xfffffu;
-			let a = prim_head(p);
-			if (TW * TH > 64u) {
-				if (x < (a.z & 0xffffu) || y < (a.z >> 16u) || x > (a.w & 0xffffu) || y > (a.w >> 16u)) {
-					i += 1u;
-					continue;
-				}
-			}
 			set_state(a.y);
-			if (!covers(p, a.x, x, y) || !z_test(cover_z)) {
+			if (!covers(p, a.x, x, y, full) || !z_test(cover_z)) {
 				i += 1u;
 				continue;
 			}
