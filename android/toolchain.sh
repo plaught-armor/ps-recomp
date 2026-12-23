@@ -155,5 +155,10 @@ mkdir -p "$BT" "$D/sdk/platforms/android-35"
 ln -sf "$DL/android-all-$JAR.jar" "$D/sdk/platforms/android-35/android.jar"
 printf '#!/bin/sh\nexec java -cp "%s" com.android.tools.r8.D8 "$@"\n' "$DL/r8.jar" >"$BT/d8"
 chmod +x "$BT/d8"
-for t in aapt2 zipalign apksigner; do ln -sf "$(command -v $t)" "$BT/$t"; done
+# Ubuntu's zipalign has no -P: with -p it aligns to 4 KiB. The APK's libraries
+# are compressed and extracted at install (extractNativeLibs), so where they
+# lie in the file does not matter; their segments are the linker's (PAGE).
+printf '#!/bin/sh\nif [ "$1 $2" = "-f -P" ]; then shift 3; set -- -f -p "$@"; fi\nexec zipalign "$@"\n' >"$BT/zipalign"
+chmod +x "$BT/zipalign"
+for t in aapt2 apksigner; do ln -sf "$(command -v $t)" "$BT/$t"; done
 echo "toolchain.sh: ANDROID_NDK=$D/ndk ANDROID_SDK=$D/sdk"
