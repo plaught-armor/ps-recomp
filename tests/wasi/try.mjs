@@ -184,6 +184,7 @@ try {
 	});
 	check(said[0] === "save: none" && said[1] === "save: saved 1", "the disc's memory card there is a new one", said);
 	await page.tap("#ph-saves-open");
+	await page.waitForFunction(() => document.getElementById("ph-save-card1").textContent !== "");
 	check(/^1 save, last written Today/.test(await page.locator("#ph-save-card1").textContent()), "Saves says when it was written", await page.locator("#ph-save-card1").textContent());
 	await page.tap("#ph-saves-close");
 	said = await saves(page, async () => {

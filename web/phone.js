@@ -550,7 +550,7 @@ export class Phone {
 		$("saves").querySelector("h3").textContent = name ? title(name) : "No game is selected";
 		$("save-place").textContent = state ? `Kept ${when(state.time)}` : stored && this.stale.includes(name) ? "Older than the memory card, so it is not used: start the game and load your save" :
 			PORT ? "Not kept for this game: save in it, on its memory card" : "None yet. It is kept as you play";
-		for (const id of ["save-card1", "save-card2"]) $(id).textContent = "No saves yet";
+		for (const id of ["save-card1", "save-card2"]) $(id).textContent = dir ? "" : "No saves yet";
 		if (dir) cardSaves(dir).then((n) => n.forEach((k, i) => ($(`save-card${i + 1}`).textContent = k === 0 ? "No saves yet" : `${k === 1 ? "1 save" : `${k} saves`}${n[1 - i] === 0 ? `, last written ${when(saved)}` : ""}`)));
 		this.picture($("saves").querySelector("canvas"), name ?? "");
 		this.open("saves", $("saves-close"));
