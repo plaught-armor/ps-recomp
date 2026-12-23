@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 19:26 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 20:16 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -38,7 +38,7 @@ message, so the next one to read it knows why.
 | A PS2 system call that is not served no longer stops the game | It writes a line to stderr, counts as a gap and returns 0, as `--compat` already did: going on may work, stopping never did. So look for `kernel: unimplemented syscall` when a game misbehaves |
 | Bit-exact FPU add and multiply are off by default (`PS_FPU_EXACT=1`) | Their cost. Try it on a game whose physics or collisions go wrong |
 | The app and the launcher are 1 to 1: one launcher on the computer, Android and the web. The web page runs the launcher's own code as a small wasm module (`launcher.wasm`, being built on `claude/launcher-look` and hosted on `claude/phone-try`) and no longer copies it in HTML | The owner's words: "It should be 1 to 1". A copy drifts. Platforms differ only where they must, such as picking a file or touch controls; `docs/look.md` holds the design |
-| One look for the launcher, the web player and the ports' pages: the PS2 memory card browser the launcher already had, a dark room of glass cubes while loading, a black controller for PS2 discs and a light grey one for PS1. Buttons are matte plastic, no shine | The owner's choice, over the web page's teal and orange. Our own drawing only: no Sony logos, sounds or fonts |
+| One look for the launcher, the web player and the ports' pages: real low-poly 3D scenes drawn the way each console would (small textures, vertex lighting, low resolution; PS1 with dither and whole-pixel corners). The menu is the PS2 memory card browser, loading is a dark room of glass cubes, and the touch controls are a textured model of a pad, black for PS2 discs and light grey for PS1. The working model is in `handoff/look3d/` | The owner found flat drawing "too cartoonish" and glossy buttons wrong, and asked for a real controller's texture and the consoles' own style, "with the poly count etc". Our own shapes only: no Sony logos, sounds or fonts |
 | Cards 206 and 216 are not merged | They wait for the owner's playtest. Leave room for them |
 
 ## Branches
@@ -60,6 +60,10 @@ commit f68640f with `phone-saves`, then `phone-touch`, `phone-gsstream`,
 `phone-homebrew`, `phone-vumath`, `phone-portweb`, `phone-ps1exact`,
 `phone-ps2exact`, `phone-gsgpu` at 38d51db. The branches listed above show each
 part by itself; later work on `phone-gsgpu` is not in it yet.
+
+`claude/phone-gsgpu` is now at its second round (faster; the glow scene that took
+261 ms on the phone no longer has its slow path). Checked: 592 recorded scenes, 149 hidden ones
+and two hidden discs, every picture exact. Not timed on a phone yet.
 
 ## Still to merge
 

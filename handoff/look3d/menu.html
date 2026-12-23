@@ -1,0 +1,2 @@
+<!doctype html><meta charset=utf-8><style>body{margin:0;background:#000}canvas{display:block;width:100vw;height:100vh}</style><canvas id=c></canvas><script src=delaunator.min.js></script><script type=module>
+import{lib,room,load}from'./menu.js';await load();const t=performance.now(),q=new URLSearchParams(location.search);const r=q.has('room')?room(c,innerWidth,innerHeight,0):await lib(c,innerWidth,innerHeight,innerWidth>800);window.info=[r.tris,r.w,r.h,Math.round(performance.now()-t)];document.title='ok'</script>
