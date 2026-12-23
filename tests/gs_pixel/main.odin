@@ -22,6 +22,9 @@
 // Then SCANMSK: points, a line, a triangle and a sprite drawn under
 // SCANMSK 2 and 3, each pixel of the rows masked as before the draw and of
 // the other rows as drawn under SCANMSK 0.
+//
+// `gs_pixel write <dir>` writes trials as .gss files (docs/gs-stream.md) in
+// place of the test.
 package main
 
 import "core:c/libc"
@@ -534,11 +537,45 @@ tile_trials :: proc() {
 	tile_check("texture B", &b, 16, 0)
 }
 
+// gs_pixel write <dir>: one trial of each PX_FAST row, 40 random contexts and
+// four trials of each fold class as .gss files (docs/gs-stream.md).
+@(private = "file")
+write_cases :: proc(dir: string) -> ! {
+	// Random memory that packs well: 4096 words over and over, one in 61
+	// its own.
+	for &v, i in gs.vram {
+		v = i < 4096 ? u32(rnd()) : gs.vram[i & 4095]
+		if i >= 4096 && i % 61 == 0 {v = u32(rnd())}
+	}
+	before = gs.vram
+	ok := true
+	one :: proc(dir, name: string, ok: ^bool) {
+		gs.vram = before
+		for h in core.snap_hooks {h.load(0)}
+		gs.gss_case_begin()
+		for w in writes {gs.gs_write(w.reg, w.v)}
+		ok^ = gs.gss_case_end(dir, name) && ok^
+	}
+	for i in 0 ..< len(gs.PX_FAST) + 40 {
+		build(i < len(gs.PX_FAST) ? i : -1)
+		one(dir, fmt.tprintf("pixel %d", i), &ok)
+	}
+	for cls in Fold_Class {
+		for i in 0 ..< 4 {
+			build(-1, cls)
+			one(dir, fmt.tprintf("pixel %v %d", cls, i), &ok)
+		}
+	}
+	os.exit(ok ? 0 : 1)
+}
+
 main :: proc() {
 	gs.state.write = gs.write
 	gs.state.transfer = gs.transfer
 	gs.gs_snap()
 	for &v in gs.vram {v = u32(rnd())}
+
+	if len(os.args) == 3 && os.args[1] == "write" {write_cases(os.args[2])}
 
 	FAST :: len(gs.PX_FAST)
 	TRIALS :: FAST * 150 // over 100 for each PX_FAST row

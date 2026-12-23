@@ -379,6 +379,7 @@ draw :: proc(kind, prim: u64) {
 		ctx_cur, ctx_key = decode_ctx(prim), key
 		if !hw_on {tc_ctx(&tc_main, &ctx_cur)} // tc_draw is software only
 		band_ctx_new()
+		gss_ctx_new = true
 	}
 	c := &ctx_cur
 	if skip_on && c.on_display {return} // headless: a shown buffer, redrawn before it is read
@@ -387,6 +388,10 @@ draw :: proc(kind, prim: u64) {
 	if hw_on {
 		hw_draw(c, kind)
 		return
+	}
+	if gss_on {
+		gss_draw(c, kind)
+		if gss_live {return}
 	}
 	if band.n > 0 {
 		band_draw(c, kind)
