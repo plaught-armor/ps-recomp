@@ -163,13 +163,21 @@ async function storeWorker(init) {
 // page's for what the store Worker says. memoryMax: the most pages the
 // module's memory may take (makeMemory).
 //
+// gpu: a MessagePort to the page's WebGPU GS (web/gs-gpu-page.js), which says
+// {ready} on it, true or false; when true the module streams its GS there
+// (PS_GSGPU, docs/gs-stream.md).
+//
 // useStore: a test run (test mode's convert=1) that loads and stores /data
 // as a normal run does, not one from an empty /data.
 //
 // failing, with error: the guest function a conversion was compiling when it
 // ended so, 0 for none (conversion in web/play.js).
 onmessage = async ({ data }) => {
-	const { wasm, args, env = {}, test = false, useStore = false, failSaves = true, control, audio, present, net: netBuffer, out = false, seed, disc: discName, keepState = false, resume = null, stateMs, page, memoryMax } = data;
+	const { wasm, args, env = {}, test = false, useStore = false, failSaves = true, control, audio, present, net: netBuffer, out = false, seed, disc: discName, stateMs, page, memoryMax, gpu = null } = data;
+	let { keepState = false, resume = null } = data;
+	const gpuReady = gpu && new Promise((resolve) => {
+		gpu.onmessage = ({ data: m }) => resolve(m.ready === true);
+	});
 	let wasi = null;
 	let instance = null;
 	let disc = null;
@@ -335,6 +343,19 @@ onmessage = async ({ data }) => {
 			gsWarm?.(deadline);
 			native.warm(deadline);
 		};
+		let band = bands?.imports ?? NO_BAND;
+		if (gpu && memory && (await gpuReady)) {
+			env.PS_GSGPU ??= "1";
+			band = { ...band, gs_attach: (control) => {
+				gpu.postMessage({ memory, control });
+				return 1;
+			} };
+			// The GS's memory is the GPU's then, and not in a state.
+			if (keepState) postMessage({ log: "gs: WebGPU: no place to continue from is kept in this run\n" });
+			if (resume) postMessage({ continued: { ok: false } });
+			keepState = false;
+			resume = null;
+		}
 		wasi = new Wasi({ args: [wasm.replace(/\.wasm$/, ""), ...args], env, disc: disc.disc, log, changed, idle });
 		// /data from the store (readers.js), but in test mode, whose runs start
 		// from an empty /data so they compare with native ones (unless useStore).
@@ -388,7 +409,7 @@ onmessage = async ({ data }) => {
 			"system:ps_net": net?.imports ?? NO_NET,
 			"system:ps_learn": learn?.imports ?? NO_LEARN,
 			"system:ps_vu": vu?.imports ?? NO_VU,
-			"system:ps_band": bands?.imports ?? NO_BAND,
+			"system:ps_band": band,
 			"system:ps_state": state?.imports ?? NO_STATE,
 		});
 		sdl?.attach(instance);

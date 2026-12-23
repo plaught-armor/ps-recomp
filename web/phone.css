@@ -92,6 +92,7 @@ body.phone > main { display: none; }
 #ph-stage.upright { background: var(--deep); }
 #ph-stage, #ph-menu, #ph-edit { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 #ph-picture { position: absolute; }
+#phone .gpu-picture { width: 100%; height: 100%; }
 #phone #screen { width: 100%; height: 100%; margin: 0; aspect-ratio: auto; outline: 0; }
 #ph-pad {
 	position: absolute; inset: 0; box-sizing: border-box; pointer-events: none;

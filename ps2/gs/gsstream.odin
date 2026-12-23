@@ -233,9 +233,10 @@ gss_wait :: proc(p: ^u32, v: u32) -> bool {
 	return false
 }
 
-// Seconds without an answer before the consumer counts as lost.
+// Seconds without an answer before the consumer counts as lost. A build for
+// tests on a slow software WebGPU (tests/gsgpu/play.mjs) gives it more.
 @(private)
-GSS_PATIENCE :: 20
+GSS_PATIENCE :: #config(PS_GSS_PATIENCE, 20)
 
 @(private)
 gss_sleep :: proc(p: ^u32, v: u32) {

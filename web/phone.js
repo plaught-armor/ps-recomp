@@ -595,8 +595,9 @@ export class Phone {
 
 	// ---- playing ----
 
-	started(canvas) {
-		$("picture").append(canvas);
+	// picture: what holds the canvas and the WebGPU GS's over it, if any.
+	started(canvas, picture = canvas) {
+		$("picture").append(picture);
 		canvas.addEventListener("webglcontextlost", (e) => e.preventDefault());
 		canvas.addEventListener("webglcontextrestored", () => this.host.redraw());
 		this.drew = false;
