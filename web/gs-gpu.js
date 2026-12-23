@@ -145,6 +145,8 @@ function wrapSpan(mode, size, mn, mx, n, lo, hi) {
 
 const f64 = new Float64Array(1);
 const f64w = new Uint32Array(f64.buffer);
+const f32 = new Float32Array(4);
+const f32w = new Uint32Array(f32.buffer);
 const fround = Math.fround;
 
 // A STATE slot: the producer's words with the packed fields in words 62 and
@@ -839,80 +841,92 @@ export class GsGpu {
 		const per = kind === 0 ? 1 : kind === 3 ? 3 : 2;
 		const v = this.v;
 		let r = at + 5;
-		for (let i = 0; i + per <= n; i += per) {
-			for (let k = 0; k < per * 10; k++) v[k] = w[r + k];
-			r += per * 10;
+		const copy = kind !== 3 || st.fine; // a triangle reads its record's words
+		for (let i = 0; i + per <= n; i += per, r += per * 10) {
+			if (copy) for (let k = 0; k < per * 10; k++) v[k] = w[r + k];
 			if (kind === 1) {
 				this.line(st, clut);
 				continue;
 			}
 			this.room(0);
-			const s = this.stateAt(st);
-			const c = clut ? this.clutAt(clut) : 0;
-			if (kind === 3) this.triangle(st, s, c);
+			const s = st.epoch === this.epoch ? st.at : this.stateAt(st);
+			const c = clut === null ? 0 : clut.epoch === this.epoch ? clut.at : this.clutAt(clut);
+			if (kind === 3) this.triangle(st, s, c, w, r);
 			else if (kind === 6) this.sprite(st, s, c);
 			else this.point(st, s, c, v[0] >> 4, v[1] >> 4);
 		}
 	}
 
-	triangle(st, s, c) {
-		const { v, vu, vf: f, words: w, ints: iw, at: p } = this;
-		const ax = v[0], ay = v[1];
-		let b = 10, d = 20;
-		let area = (v[10] - ax) * (v[21] - ay) - (v[11] - ay) * (v[20] - ax);
-		if (area === 0) return;
-		if (area < 0) {
-			b = 20;
-			d = 10;
-			area = -area;
-		}
-		const bx = v[b], by = v[b + 1], dx = v[d], dy = v[d + 1];
+	// The triangle whose vertices are the words v[r, r + 30).
+	triangle(st, s, c, v, r) {
+		const w = this.words, iw = this.ints, p = this.at;
+		const ax = v[r] | 0, ay = v[r + 1] | 0;
+		let b = r + 10, d = r + 20;
+		let bx = v[b] | 0, by = v[b + 1] | 0, dx = v[d] | 0, dy = v[d + 1] | 0;
 		const S = st.s;
+		// Its box first: most of what a game sends off screen ends here.
 		const x0 = Math.max((Math.min(ax, bx, dx) + 15) >> 4, S[8]), x1 = Math.min(Math.max(ax, bx, dx) >> 4, S[9]);
 		const y0 = Math.max((Math.min(ay, by, dy) + 15) >> 4, S[10]), y1 = Math.min(Math.max(ay, by, dy) >> 4, S[11]);
 		if (x0 > x1 || y0 > y1) return;
+		let area = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
+		if (area === 0) return;
+		if (area < 0) {
+			b = r + 20;
+			d = r + 10;
+			area = -area;
+			let t = bx;
+			bx = dx;
+			dx = t;
+			t = by;
+			by = dy;
+			dy = t;
+		}
 		w[p + 1] = s;
 		w[p + 2] = x0 | (y0 << 16);
 		w[p + 3] = x1 | (y1 << 16);
 		w[p + 4] = c;
-		const big = area >= 4294967296;
 		// The edge from (px, py) to (qx, qy): 16 (ex y - ey x) + k at pixel
 		// (x, y), inside from 0, or from 1 unless it is a top or left edge.
 		this.edge(0, p, bx, by, dx, dy);
 		this.edge(1, p, dx, dy, ax, ay);
 		this.edge(2, p, ax, ay, bx, by);
-		f64[0] = 1 / (area / 256);
+		f64[0] = 256 / area;
 		w[p + 17] = (f64w[1] & 0xfffff) | 0x100000;
 		w[p + 18] = f64w[0];
 		iw[p + 19] = ((f64w[1] >>> 20) & 0x7ff) - 1075 - 8;
-		const za = vu[2], zb = vu[b + 2], zd = vu[d + 2];
+		const za = v[r + 2], zb = v[b + 2], zd = v[d + 2];
 		const z0 = !st.usesZ || (za | zb | zd) === 0;
 		w[p + 20] = za;
 		w[p + 21] = zb;
 		w[p + 22] = zd;
-		const ca = v[3], cb = v[b + 3], cd = v[d + 3];
+		const ca = v[r + 3], cb = v[b + 3], cd = v[d + 3];
 		const flat = (st.flags & F_IIP) === 0 || (ca === cb && cb === cd);
-		w[p + 23] = flat ? v[23] : ca;
+		w[p + 23] = flat ? v[r + 23] : ca;
 		w[p + 24] = cb;
 		w[p + 25] = cd;
 		if (st.tme) {
 			const o = (st.flags & F_FST) !== 0 ? 7 : 4;
-			w[p + 26] = v[o];
-			w[p + 27] = v[o + 1];
+			w[p + 26] = v[r + o];
+			w[p + 27] = v[r + o + 1];
 			w[p + 28] = v[b + o];
 			w[p + 29] = v[b + o + 1];
 			w[p + 30] = v[d + o];
 			w[p + 31] = v[d + o + 1];
-			w[p + 32] = v[6];
+			w[p + 32] = v[r + 6];
 			w[p + 33] = v[b + 6];
 			w[p + 34] = v[d + 6];
 		} else if ((st.flags & F_FGE) !== 0) {
 			w.fill(0, p + 26, p + 35); // only the fog beside them is used
 		}
-		w[p + 35] = f[9] | (f[b + 9] << 8) | (f[d + 9] << 16);
+		if ((st.flags & F_FGE) !== 0) {
+			f32w[0] = v[r + 9];
+			f32w[1] = v[b + 9];
+			f32w[2] = v[d + 9];
+			w[p + 35] = f32[0] | (f32[1] << 8) | (f32[2] << 16);
+		}
 		w[p] = P_TRI | (flat ? P_FLAT : 0) | (z0 ? P_Z0 : 0);
 		this.at = p + TRI_WORDS;
-		if (this.add(st, p, x0, y0, x1, y1, 3)) this.big ||= big;
+		if (this.add(st, p, x0, y0, x1, y1, 3) && area >= 4294967296) this.big = true;
 	}
 
 	edge(i, p, px, py, qx, qy) {
@@ -1017,7 +1031,7 @@ export class GsGpu {
 	// serially.
 	add(st, p, x0, y0, x1, y1, kind) {
 		if (!st.odd && this.fits(st, x0, y0, x1, y1, kind)) {
-			this.flushSerial();
+			if (this.serialList.length > 0) this.flush(); // no batch is open: the uploads before them, then they
 			this.enter(st, p, x0, y0, x1, y1, kind);
 			return true;
 		}
@@ -1045,7 +1059,7 @@ export class GsGpu {
 		const px = (x1 - x0 + 1) * (y1 - y0 + 1);
 		const l = this.serialList;
 		// A serial dispatch has one frame class.
-		if (l.length > 0 && (this.serialPixels + px > SERIAL_PIXELS || l.length >= 1024 || ((l[0].a ^ st.a) & 7) !== 0)) this.flushSerial();
+		if (l.length > 0 && (this.serialPixels + px > SERIAL_PIXELS || l.length >= 1024 || ((l[0].a ^ st.a) & 7) !== 0)) this.flush();
 		this.serialList.push({ p, a: st.a, x0, y0, x1, y1 });
 		this.serialPixels += px;
 		this.stats.serial += px;
