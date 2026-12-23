@@ -19,10 +19,10 @@ const FRESH_MS = 20000;
 const REFUSED_MS = 500;
 // The longest a hold waits for its state, the write of the one before
 // included.
-const HOLD_MS = 3000;
-// A module that has not asked for this long keeps no states: netplay, or a
+const HOLD_MS = 5000;
+// A module that never asked, or not for this long, keeps no states: netplay, or a
 // PS1 game with a mod's memory (psx/state.odin).
-const SILENT_MS = 500;
+const SILENT_MS = 2000;
 
 // The imports of a host that keeps no states.
 export const NO_STATE = { poll: () => 0, put: () => {}, size: () => 0, get: () => 0, loaded: () => {}, refuse: () => {} };
@@ -106,7 +106,7 @@ export class HostState {
 		const now = performance.now();
 		this.holding ??= {
 			until: now + HOLD_MS, taken: false,
-			done: now - this.polledAt > SILENT_MS || (!this.taking && now < this.from && this.cardsAt === 0),
+			done: this.polledAt === 0 || now - this.polledAt > SILENT_MS || (!this.taking && now < this.from && this.cardsAt === 0),
 		};
 		const h = this.holding;
 		if (now > h.until) h.done = true;
