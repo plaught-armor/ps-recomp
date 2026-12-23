@@ -656,16 +656,17 @@ exit_thread :: proc() {
 	reschedule()
 	// FLAT: the switch commits after the syscall, and a restart begins at
 	// the entry (start_thread).
-	when core.FLAT {return}
-	// Started again while the machine idled here: the run goes on on a new
-	// coroutine, which frees this one (reap).
-	if !t.restarted {cpu.fatal("exited thread %d resumed", t.id)}
-	t.exited = false
-	thread_restart_regs(t)
-	k.exec.dead_co = t.co
-	t.co = core.co_create(thread_main, t)
-	core.co_switch(t.co)
-	cpu.fatal("exited thread %d resumed", t.id)
+	when !core.FLAT {
+		// Started again while the machine idled here: the run goes on on a new
+		// coroutine, which frees this one (reap).
+		if !t.restarted {cpu.fatal("exited thread %d resumed", t.id)}
+		t.exited = false
+		thread_restart_regs(t)
+		k.exec.dead_co = t.co
+		t.co = core.co_create(thread_main, t)
+		core.co_switch(t.co)
+		cpu.fatal("exited thread %d resumed", t.id)
+	}
 }
 
 // ExitDeleteThread: end the current thread and free its slot, so the id can
