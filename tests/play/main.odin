@@ -1982,9 +1982,9 @@ test_compat :: proc() {
 		// Opcode 0x3f is reserved.
 		{"fatal.iso", cnf_disc("", 0xfc000000), "ps1", "fatal", "1", "", "", "", ""},
 		{"ps2_loop.iso", ps2_disc(), "ps2", "stalled", "1", "", "", "", "stalled: no picture shown"},
-		// li v1, 1; syscall; b .; nop: ResetEE, which only the retail ROM
+		// li v1, 12; syscall; b .; nop: Interrupt2Iop, which only the retail ROM
 		// has (checked below), then loop. compat.log says where it was made.
-		{"ps2_stub.iso", ps2_disc(0x24030001, 0x0000000c, 0x1000ffff, 0), "ps2", "stalled", "1", "syscall 1=1", "", "\"pc\":\"00100004\",\"ra\":\"", "stalled: no picture shown"},
+		{"ps2_stub.iso", ps2_disc(0x2403000c, 0x0000000c, 0x1000ffff, 0), "ps2", "stalled", "1", "syscall 12=1", "", "\"pc\":\"00100004\",\"ra\":\"", "stalled: no picture shown"},
 		// Opcode 0x3b is not an EE instruction.
 		{"ps2_fatal.iso", ps2_disc(0xec000000), "ps2", "fatal", "1", "", "", "", ""},
 		{"loadexec.iso", loadexec_disc(), "ps1", "stalled", "1", "", "80010100:", "", "stalled: no picture shown"},
@@ -2004,9 +2004,9 @@ test_compat :: proc() {
 		{"ps2_dark.iso", ps2_disc(..PS2_DARK[:]), "ps2", "stalled", "1", "", "", "", "stalled: nothing drawn"},
 		{"ps2_sleep.iso", ps2_disc(..PS2_SLEEP[:]), "ps2", "stalled", "1", "", "", "", "stalled: nothing drawn"},
 	}
-	// ps2_stub needs a syscall the HLE lacks that stops a run outside
-	// COMPAT; one the kernel implements stubs nothing.
-	check(name, kernel.ROM_ONLY_SYSCALLS[1] == "ResetEE", "syscall 1 is no longer one only the retail ROM has")
+	// ps2_stub needs a syscall the HLE lacks; one the kernel implements
+	// stubs nothing.
+	check(name, kernel.ROM_ONLY_SYSCALLS[12] == "Interrupt2Iop", "syscall 12 is no longer one only the retail ROM has")
 	ids: [len(fixtures)]string
 	for f, k in fixtures {
 		path, _ := filepath.join({dir, f.file}, context.temp_allocator)

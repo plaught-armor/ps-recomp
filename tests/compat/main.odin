@@ -110,7 +110,7 @@ main :: proc() {
 		check("ps2", len(l.unimplemented) == 2, "unimplemented")
 		if len(l.unimplemented) == 2 {
 			check("ps2", l.unimplemented[0] == {"SIF server 0badc0de", 1, "00100008", "00100100", "00200000"}, "SIF bind")
-			check("ps2", l.unimplemented[1] == {"syscall 1", 1, "00100000", "00100100", ""}, "syscall")
+			check("ps2", l.unimplemented[1] == {"syscall 12", 1, "00100000", "00100100", ""}, "syscall")
 		}
 		check("ps2", len(l.interp_entries) == 1 && l.interp_entries[0] == {"00100000", 2}, "entries")
 		check("ps2", l.interp_insns == 4 && l.interp_entries_other == 0, "interpreter work")
@@ -227,7 +227,7 @@ child :: proc(name: string) -> ! {
 		iop.sif_init()
 		ps2_cpu.reg(&ps2_cpu.state.r, 31).d[0] = PS2_RA
 		ps2_cpu.reg(&ps2_cpu.state.r, 2).d[0] = 1
-		ps2_cpu.reg(&ps2_cpu.state.r, 3).d[0] = 1 // ResetEE
+		ps2_cpu.reg(&ps2_cpu.state.r, 3).d[0] = 0x0c // Interrupt2Iop
 		kernel.syscall(PS2_FUNC)
 		if ps2_cpu.reg(&ps2_cpu.state.r, 2).d[0] != 0 {os.exit(3)}
 		// SetTLBEntry, a number the retail table leaves undefined: retail
