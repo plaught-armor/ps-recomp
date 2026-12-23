@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 16:36 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 16:47 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -34,6 +34,8 @@ message, so the next one to read it knows why.
 | Saves are journalled by the game's own Worker | Main lost a save made just before the tab was killed (0 of 10 loaded). The page's thread was too late under load (7 of 10). Written by the Worker before the game goes on: 10 of 10 |
 | Free PS2 and PS1 programs in `tests/homebrew` | Tests that anyone can run, with no commercial disc in the repository or in CI |
 | PS1 programs with their own exception handler run in a plain interpreter | Native code cannot follow them: it has no load delays and leaves no trace of where it was. The program changes over by itself; `PS_PLAIN=1` or `0` forces it |
+| A PS2 system call that is not served no longer stops the game | It writes a line to stderr, counts as a gap and returns 0, as `--compat` already did: going on may work, stopping never did. So look for `kernel: unimplemented syscall` when a game misbehaves |
+| Bit-exact FPU add and multiply are off by default (`PS_FPU_EXACT=1`) | Their cost. Try it on a game whose physics or collisions go wrong |
 | Cards 206 and 216 are not merged | They wait for the owner's playtest. Leave room for them |
 
 ## Branches
@@ -44,7 +46,7 @@ message, so the next one to read it knows why.
 | `claude/android-app` | The Android app: speed helps, a phone check, a bundled free game | Builds. **Never run on a phone** |
 | `claude/phone-gsgpu` | The WebGPU GS | In progress. `?gpu=1` on the play page. Not run on a real GPU |
 | `claude/phone-ps1exact` | PS1: BIOS calls, plain interpreter, GPU, timers, CD, MDEC, pads, and a small free PS1 game | Done at fbc630b. No commercial game tried |
-| `claude/phone-ps2exact` | PS2: PAL timing, EFU, FPU, VIF, IOP and kernel calls | In progress |
+| `claude/phone-ps2exact` | PS2: PAL timing, EFU, FPU, VIF, IOP and kernel calls | Done at a25da7a. No commercial game tried |
 | `claude/phone-portweb` | A port (its hooks, patch and options) as a web page | Done |
 | bof4-recomp `claude/browser` | Breath of Fire IV as such a page | Done, but the real game was **not seen running**: no disc there |
 | `claude/phone-speedpage` | A page that measures what a phone can do | Version 1 done; the last commit is unfinished |
@@ -63,7 +65,9 @@ then `phone-saves`, `phone-touch`, `phone-gsstream`, `phone-homebrew`,
 3. `phone-ps1exact`. `psx/bios/bios.odin` conflicts with portweb: keep both,
    ending `switch_to(i, true)`. `psx/boot.odin` and `psx/cpu/interp_flat.odin`
    conflict with the saves work: keep both sides (`handoff/ps1exact.md`).
-4. `phone-ps2exact`, then `phone-gsgpu`.
+4. `phone-ps2exact`, then `phone-gsgpu`. ps2exact and vumath both change
+   `recomp/vu` and `recomp/r5900`: run ps2autotests again after the merge. It
+   changes field-mode pictures on purpose (`SetGsCrt` sets SMODE2).
 5. `android-app`. Its 6ba5c00 and a829d02 are copies of homebrew's 9fa0dcb and
    4bd2239.
 6. Move bof4-recomp's `ps-recomp` submodule to the merged engine.
@@ -81,7 +85,9 @@ then `phone-saves`, `phone-touch`, `phone-gsstream`, `phone-homebrew`,
 - Saves: 120 kills at random moments, nothing lost (Chromium).
 - VU and EE loops as wasm: mostly 1.5 to 2.5 times faster in Node and JSC, one
   slower in Chromium in a single noisy run. No whole game measured.
-- ps2autotests: 66 of 78 programs, from 39.
+- ps2autotests: 66 of 78 programs match the console, from 39 (interpreter and
+  wasm; 65 in native x64). `tests/ps2autotests/run.py` has the reason for each
+  that does not.
 - PS1 hardware suites (`tools/ps1suite`): nugget 104 of 188, from 0; ps1-tests
   8 of 38, from 0. Most were stopped at the start by a missing BIOS call or
   stack before. What is left is mainly exact timing.
@@ -107,6 +113,12 @@ The machine was overloaded throughout, so treat its times as rough.
   `phone-ps1exact` 2 of 2 pass. The test's 2 s limit is tight on a busy machine.
 - An `-o:minimal` `play.wasm` crashed WebKit's process; `-o:size` ran.
 - GitHub's `ci` workflow is switched off, so no push here was tested by it.
+- PS2, not done: FMAC stall timing, a stalled VIF's FIFO, the last bit of RSQRT,
+  FPU flags, CD audio and table of contents, progressive line rates. In native
+  code a `jal` into its own function can return twice (one test line shows it).
+- The console-exact EFU length operations cost about 40 ns each, from 3. Not
+  measured in a game.
+- `tests/gs_hw` was not run on `phone-ps2exact` (it takes about 7 GB).
 - A save state from one build does not load in the next.
 - PS2 states taken while playing stall the game 35 to 350 ms (loaded machine).
 - The Android app does not resume a game Android closed.
