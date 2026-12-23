@@ -159,8 +159,21 @@ export class Sdl {
 		});
 	}
 
+	// Waits while the page holds the run (a phone's page paused or hidden).
+	// SDL's clock stands still meanwhile; the host's pace, which reads
+	// WASI's, starts again from now as after any long stall.
+	hold() {
+		if (Atomics.load(this.ctl, CONTROL.PAUSE_WORD) === 0) return;
+		const t0 = performance.now();
+		Atomics.store(this.ctl, CONTROL.HELD_WORD, 1);
+		while (Atomics.load(this.ctl, CONTROL.PAUSE_WORD) !== 0) Atomics.wait(this.ctl, CONTROL.PAUSE_WORD, 1);
+		Atomics.store(this.ctl, CONTROL.HELD_WORD, 0);
+		this.start += performance.now() - t0;
+	}
+
 	// SDL_PumpEvents: takes what the page sent since the last pump.
 	pump() {
+		this.hold();
 		const focus = Atomics.load(this.ctl, CONTROL.FOCUS_WORD);
 		if (focus !== this.focus) {
 			this.focus = focus;
@@ -458,7 +471,8 @@ export class Sdl {
 
 			// Events and keyboard.
 			// The touch pad's filter (psx/host/touch.odin) is kept but never
-			// called: touches reach the page as mouse events.
+			// called: the page has a pad of its own (web/pad.js), which reaches
+			// the module as a controller.
 			SetEventFilter: (filter, data) => {
 				this.filter = { filter, data };
 			},

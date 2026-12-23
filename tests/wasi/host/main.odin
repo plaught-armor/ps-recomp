@@ -11,13 +11,15 @@
 //
 //	host: pad added <index> <name>
 //	host: button <b> down|up
+//	host: axis <a> <value>
 //	host: key <name> down|up
 //
-// It runs for SECONDS, then prints `host: done <frames> frames` and exits 0.
+// It runs for SECONDS, or HOST_SECONDS from the environment, then prints `host: done <frames> frames` and exits 0.
 package host
 
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import sdl "vendor:sdl2"
 
 W :: 320
@@ -80,7 +82,9 @@ main :: proc() {
 	start := sdl.GetTicks()
 	last := start
 	frames := 0
-	for sdl.GetTicks() - start < SECONDS * 1000 {
+	seconds, _ := strconv.parse_int(os.get_env("HOST_SECONDS", context.allocator))
+	if seconds <= 0 do seconds = SECONDS
+	for sdl.GetTicks() - start < u32(seconds) * 1000 {
 		ev: sdl.Event
 		for sdl.PollEvent(&ev) {
 			#partial switch ev.type {
@@ -92,6 +96,8 @@ main :: proc() {
 				fmt.println("host: pad added", ev.cdevice.which, sdl.GameControllerName(pad))
 			case .CONTROLLERBUTTONDOWN, .CONTROLLERBUTTONUP:
 				fmt.println("host: button", ev.cbutton.button, "down" if ev.type == .CONTROLLERBUTTONDOWN else "up")
+			case .CONTROLLERAXISMOTION:
+				fmt.println("host: axis", ev.caxis.axis, ev.caxis.value)
 			case .KEYDOWN, .KEYUP:
 				if ev.key.repeat == 0 {
 					fmt.println("host: key", sdl.GetScancodeName(ev.key.keysym.scancode), "down" if ev.type == .KEYDOWN else "up")

@@ -13,6 +13,11 @@ export const CONTROL = {
 	// clock both threads read); the Worker paces to it (ps2/host/display.odin).
 	TICK_WORD: 3,
 	TICK_AT: 16,
+	// The page's pause (web/phone.js): main stores PAUSE_WORD 1, and the
+	// Worker's next SDL_PollEvent waits until it is 0 again, with HELD_WORD 1
+	// while it does.
+	PAUSE_WORD: 6,
+	HELD_WORD: 7,
 	PADS: 64,
 	PAD_SIZE: 128,
 	PADS_MAX: 4,

@@ -2,10 +2,20 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#08282b">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ps-recomp">
+<meta name="format-detection" content="telephone=no">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'">
 <title>ps-recomp player</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
 <link rel="stylesheet" href="page.css">
+<link rel="stylesheet" href="phone.css">
 <script type="module" src="play.js"></script>
 </head>
 <body>
@@ -48,5 +58,89 @@ game&rsquo;s own bytes, your file names or your browser. Its first rows:</p>
 <pre id="log"></pre>
 <p id="commit">Built from ps-recomp <code id="sha">?</code>.</p>
 </main>
+<!-- The phone's page (phone.js, phone.css), in place of the one above. -->
+<div id="phone" hidden>
+<section id="ph-home">
+<header><h1>ps-recomp</h1><p>Play your own PS1 and PS2 discs on this phone.</p></header>
+<div id="ph-refused" class="ph-card ph-bad" role="alert" hidden></div>
+<div id="ph-hint" class="ph-card" hidden>
+<h2 id="ph-hint-title"></h2>
+<p id="ph-hint-text"></p>
+<div class="ph-row"><button id="ph-install" type="button" class="ph-main" hidden>Install</button>
+<button id="ph-hint-no" type="button">Not now</button></div>
+</div>
+<button id="ph-continue" type="button" hidden><canvas width="320" height="240"></canvas><span><b>Continue</b><i></i></span></button>
+<div id="ph-problem" class="ph-card ph-bad" role="alert" hidden>
+<h2></h2><p></p>
+<div class="ph-row"></div>
+</div>
+<div id="ph-chosen" class="ph-card" hidden>
+<h2></h2><p></p>
+<div class="ph-row"><button id="ph-play" type="button" class="ph-main">Play</button>
+<button id="ph-unpick" type="button">Cancel</button></div>
+</div>
+<label id="ph-pick"><input id="ph-disc" type="file" multiple><b>Add a disc</b>
+<span>An .iso or .bin file, or a .cue and its .bin files together</span></label>
+<h2 id="ph-discs-title" hidden>Your discs</h2>
+<ul id="ph-discs"></ul>
+<details id="ph-help"><summary>Help</summary>
+<p>Make a disc image from your own disc on a computer, put it on this phone
+(or in a cloud drive its file app shows), then tap <b>Add a disc</b>.</p>
+<p>The disc is copied into this browser, on this phone. Nothing is sent
+anywhere.</p>
+<p>A game controller works too; the touch controls hide while one is
+connected.</p>
+<p id="ph-silent">No sound? An iPhone in silent mode silences web games too: check the
+switch on its side, or Silent Mode in Control Centre. The game&rsquo;s menu
+can turn that off.</p>
+</details>
+<p id="ph-built"></p>
+</section>
+<section id="ph-busy" hidden>
+<h2 id="ph-busy-title"></h2>
+<p id="ph-busy-step"></p>
+<progress id="ph-busy-bar" max="1"></progress>
+<p id="ph-busy-text"></p>
+<p id="ph-busy-note"></p>
+<button id="ph-busy-stop" type="button"></button>
+</section>
+<section id="ph-stage" hidden>
+<div id="ph-picture"></div>
+<div id="ph-pad"></div>
+<button id="ph-menu-open" type="button" aria-label="Menu"><i></i><i></i><i></i></button>
+<p id="ph-toast" role="status" hidden></p>
+<div id="ph-edit" hidden>
+<p id="ph-edit-name"></p>
+<div class="ph-row"><button id="ph-edit-less" type="button" aria-label="Smaller">&minus;</button>
+<button id="ph-edit-more" type="button" aria-label="Larger">+</button>
+<button id="ph-edit-off" type="button">Hide</button></div>
+<label>Visibility <input id="ph-opacity" type="range" min="0.15" max="1" step="0.05"></label>
+<label>Size of all <input id="ph-size" type="range" min="0.8" max="1.3" step="0.05"></label>
+<div class="ph-row"><button id="ph-edit-reset" type="button">Reset</button>
+<button id="ph-edit-done" type="button" class="ph-main">Done</button></div>
+</div>
+</section>
+<section id="ph-menu" hidden>
+<div class="ph-sheet">
+<h2 id="ph-menu-title">Paused</h2>
+<p id="ph-menu-text" hidden></p>
+<button id="ph-resume" type="button" class="ph-main">Resume</button>
+<div class="ph-row"><button id="ph-edit-open" type="button">Move and size controls</button>
+<button id="ph-quit" type="button">Quit game</button></div>
+<div id="ph-options">
+<label class="ph-opt"><span>Stick follows the thumb</span><input id="ph-floating" type="checkbox"></label>
+<label class="ph-opt"><span>Stick dead zone</span><input id="ph-dead" type="range" min="0" max="0.4" step="0.02"></label>
+<label class="ph-opt" id="ph-opt-vibrate"><span>Vibration</span><input id="ph-vibrate" type="checkbox"></label>
+<label class="ph-opt" id="ph-opt-full"><span>Full screen</span><input id="ph-full" type="checkbox"></label>
+<label class="ph-opt" id="ph-opt-turn"><span>Screen</span><select id="ph-turn">
+<option value="auto">Turns with the phone</option><option value="landscape">Always sideways</option><option value="portrait">Always upright</option></select></label>
+<label class="ph-opt" id="ph-opt-loud"><span>Sound in silent mode</span><input id="ph-loud" type="checkbox"></label>
+</div>
+<div class="ph-row"><button id="ph-report" type="button">Save a report</button>
+<button id="ph-send" type="button">Send game data</button></div>
+<details><summary>Log</summary><div id="ph-log"></div></details>
+</div>
+</section>
+</div>
 </body>
 </html>

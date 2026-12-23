@@ -65,12 +65,16 @@ import { SCANCODE_OF_CODE } from "./keys.js";
 import { LEARN_OUT, learnArgs, learnDeliver, learnSeed, VU_OUT, vuArgs, vuSeed } from "./learn.js";
 import { AUDIO, CONTROL, EV, NET, PAD, PRESENT } from "./layout.js";
 import { serveLink } from "./net.js";
+import { isPhone, Phone } from "./phone.js";
 import { Present } from "./present.js";
 import { forget, storedNames } from "./readers.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const test = params.get("test") === "1";
+// The phone's page (web/phone.js): its start screen, touch pad and menu. Null
+// with a mouse, where the page below is all.
+const phone = isPhone(params) ? new Phone() : null;
 const errors = [];
 const violation = (e) => errors.push(`csp: ${e.effectiveDirective} blocked ${e.blockedURI || "inline"}`);
 document.addEventListener("securitypolicyviolation", violation);
@@ -122,6 +126,7 @@ async function isolate() {
 function refuse(why) {
 	$("isolation").textContent = `${why}. The player needs SharedArrayBuffer, which only an isolated page has.`;
 	$("isolation").hidden = false;
+	phone?.refused(why);
 	return false;
 }
 
@@ -312,8 +317,11 @@ function playStored(name) {
 	const skip = $("skip");
 	const t0 = performance.now();
 	let last = "";
-	const show = () => ($("convert-text").textContent =
-		`Converting ${name} to native code (${Math.round((performance.now() - t0) / 1000)} s)${last ? `: ${last}` : ""}`);
+	const show = () => {
+		const seconds = Math.round((performance.now() - t0) / 1000);
+		$("convert-text").textContent = `Converting ${name} to native code (${seconds} s)${last ? `: ${last}` : ""}`;
+		phone?.converting({ seconds, last, skip: skip.hidden ? null : skip.onclick });
+	};
 	const timer = setInterval(show, 1000);
 	const conv = new Worker("play-worker.js", { type: "module" });
 	let over = false;
@@ -334,6 +342,7 @@ function playStored(name) {
 			show();
 		} else if (data.saving !== undefined) {
 			skip.hidden = true;
+			show();
 		} else if (data.done !== undefined) {
 			finish(data.done.code === 0 ? "" : `The native code was not made (${last || `exit ${data.done.code}`}); this run is interpreted.\n`);
 		} else if (data.error !== undefined) {
@@ -419,7 +428,7 @@ function connect(i, pad) {
 	const at = padAt(i);
 	new Uint8Array(shared.control, at, CONTROL.PAD_SIZE).fill(0);
 	ctlView.setInt32(at + PAD.INSTANCE, nextInstance++, true);
-	ctlView.setInt32(at + PAD.TYPE, padType(pad.id), true);
+	ctlView.setInt32(at + PAD.TYPE, pad.type ?? padType(pad.id), true);
 	ctlView.setInt32(at + PAD.RUMBLE_OK, pad.vibrationActuator ? 1 : 0, true);
 	const name = encoder.encode(pad.id.replace(/\s*\(.*\)\s*$/, "") || "Gamepad").slice(0, PAD.NAME_MAX);
 	new Uint8Array(shared.control, at + PAD.NAME, name.length).set(name);
@@ -479,6 +488,8 @@ function pollPads() {
 		const fake = fakePad();
 		if (fake) pads.unshift(fake);
 	}
+	// The touch pad is there while no gamepad is.
+	if (phone?.touchPad(pads.length > 0)) pads.push(phone.pad.gamepad);
 	const byIndex = new Map(pads.map((p) => [p.index, p]));
 	slots.forEach((s, i) => {
 		if (s.index !== null && !byIndex.has(s.index)) disconnect(i);
@@ -494,6 +505,12 @@ function pollPads() {
 	}
 }
 
+// The touch pad's state into its slot, from inside the touch event.
+function touchChanged() {
+	const i = slots.findIndex((s) => s.index === phone.pad.gamepad.index);
+	if (i >= 0) write(i, phone.pad.gamepad);
+}
+
 // ---- audio ----
 
 let audioContext = null;
@@ -502,7 +519,8 @@ const audioStats = { frames: 0, rms: 0, reports: 0, silent: 0 };
 async function startAudio(rate) {
 	try {
 		audioContext?.close();
-		audioContext = new AudioContext({ sampleRate: rate, latencyHint: "interactive" });
+		// A phone starts sound only from a tap, so its page has one ready.
+		audioContext = phone?.audio(rate) ?? new AudioContext({ sampleRate: rate, latencyHint: "interactive" });
 		await audioContext.audioWorklet.addModule("audio.js");
 		const node = new AudioWorkletNode(audioContext, "ring", {
 			numberOfInputs: 0,
@@ -551,6 +569,7 @@ function onMessage({ data }) {
 	if (data.learn !== undefined) return learnCompile(data.learn);
 	if (data.vu !== undefined) return vuConvert(data.vu);
 	if (data.fullscreen !== undefined) {
+		if (phone) return; // its own menu does that, with the pad in it
 		if (data.fullscreen && !document.fullscreenElement) $("screen").requestFullscreen?.().catch(() => {});
 		else if (!data.fullscreen && document.fullscreenElement) document.exitFullscreen().catch(() => {});
 		return;
@@ -572,6 +591,7 @@ function onMessage({ data }) {
 	log("Reload the page to play again.\n");
 	audioContext?.close();
 	audioContext = null;
+	phone?.ended(done, errors.at(-1));
 }
 
 // A mid-run compile the play Worker asked for: a learned compile
@@ -779,6 +799,7 @@ function tick() {
 	}
 	if (worker && firstPresentMs === null && Atomics.load(new Int32Array(shared.present, 0, 4), PRESENT.FRAMES_WORD) > 0)
 		firstPresentMs = Math.round(now - startedAt);
+	phone?.tick(now, firstPresentMs !== null);
 	if (worker && done === null) record(now);
 	if (present) {
 		try {
@@ -807,6 +828,7 @@ function start(msg) {
 	const canvas = $("screen");
 	present = new Present(canvas, shared.present);
 	canvas.focus();
+	phone?.started(canvas);
 	worker = new Worker("play-worker.js", { type: "module" });
 	worker.onmessage = onMessage;
 	worker.onerror = (e) => onMessage({ data: { error: e.message || "worker failed to load" } });
@@ -1035,6 +1057,15 @@ async function main() {
 	}
 	makeShared();
 	wireKeyboard($("screen"));
+	phone?.attach({
+		ctl, pushEvent, touchChanged, playStored,
+		playFiles: (list) => start({ wasm: "play.wasm", args: [`/disc/${image(list).name}`], files: list }),
+		image, canStore, saveReport, sendDialog,
+		hasGamedata: () => gamedata !== null,
+		log: () => $("log").textContent,
+		capture: () => present?.capture(),
+		redraw: () => (present = new Present($("screen"), shared.present)),
+	});
 	$("disc").addEventListener("change", (e) => pick(e.target.files));
 	$("drop").addEventListener("dragover", (e) => {
 		e.preventDefault();
@@ -1059,6 +1090,7 @@ async function main() {
 	showStored();
 	if (!test) return;
 	window.testState = testState;
+	window.testPhone = phone && { phone, control: shared.control };
 	const wasm = params.get("wasm") ?? "play.wasm";
 	const urls = [];
 	for (const disc of params.getAll("disc")) {
