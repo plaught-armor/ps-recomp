@@ -60,8 +60,8 @@ box_out :: proc(r: Rect, round, x, y: f32) -> f32 {
 }
 
 // r with corners of round, from top to bottom colour, alpha of it, and a line
-// of white, `edge` of it, `line` wide just inside its edge.
-paint_box :: proc(cv: Canvas, r: Rect, round: f32, top, bottom: Color, alpha: f32 = 1, edge: f32 = 0, line: f32 = 1) {
+// of edge_color, `edge` of it, `line` wide just inside its edge.
+paint_box :: proc(cv: Canvas, r: Rect, round: f32, top, bottom: Color, alpha: f32 = 1, edge: f32 = 0, line: f32 = 1, edge_color: Color = .White) {
 	v := rect_clip(cv, {r.x - 1, r.y - 1, r.w + 2, r.h + 2})
 	near := int(round) + int(math.ceil(line)) + 2
 	for y in v.y ..< v.y + v.h {
@@ -80,7 +80,7 @@ paint_box :: proc(cv: Canvas, r: Rect, round: f32, top, bottom: Color, alpha: f3
 			p^ = mix(p^, c, u32(min(0.5 - d, 1) * alpha * 256))
 			if edge > 0 {
 				if e := max(d, -d - line); e < 0.5 {
-					p^ = mix(p^, 0xffffff, u32(min(0.5 - e, 1) * edge * 256))
+					p^ = mix(p^, u32(edge_color), u32(min(0.5 - e, 1) * edge * 256))
 				}
 			}
 		}
@@ -138,26 +138,11 @@ dither :: #force_inline proc "contextless" (x, y: int) -> f32 {
 	return (f32(BAYER[(y & 3) * 4 + x & 3]) + 0.5) / 16
 }
 
-// A round button's body: r across half, light at its upper left.
-paint_knob :: proc(cv: Canvas, cx, cy, r: f32, light, dark: Color) {
-	paint_light(cv, cx, cy + 0.13 * r, 1.22 * r, 1.22 * r, .Black, 0.9, 0.62, 0.8)
-	v := rect_clip(cv, {int(cx - r) - 1, int(cy - r) - 1, int(2 * r) + 4, int(2 * r) + 4})
-	for y in v.y ..< v.y + v.h {
-		for x in v.x ..< v.x + v.w {
-			dx, dy := f32(x) + 0.5 - cx, f32(y) + 0.5 - cy
-			d := math.hypot(dx, dy) - r
-			if d >= 0.5 {
-				continue
-			}
-			t := math.hypot(dx + 0.24 * r, dy + 0.4 * r) / (1.4 * r)
-			p := &cv.px[y * cv.w + x]
-			p^ = mix(p^, ramp(light, dark, t), u32(min(0.5 - d, 1) * 256))
-			// The light its top edge catches.
-			if e := max(d, -d - max(0.07 * r, 1)); e < 0.5 && dy < 0 {
-				p^ = mix(p^, 0xffffff, u32(min(0.5 - e, 1) * -dy / r * 0.3 * 256))
-			}
-		}
-	}
+// A button's body: matte plastic, one flat colour with a thin dark edge and a
+// small soft shadow under it, u pixels a point.
+paint_button :: proc(cv: Canvas, r: Rect, round, u: f32, c: Color) {
+	paint_box_shadow(cv, r, round, max(1.5 * u, 1), 0.33, max(int(2 * u + 0.5), 1))
+	paint_box(cv, r, round, c, c, 1, 0.5, max(u, 1), .Black)
 }
 
 // Lines from point to point, `thick` wide with round ends.

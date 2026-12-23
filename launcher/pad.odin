@@ -25,13 +25,14 @@ Pad_Part :: enum u8 {
 	Hollow, // behind the d-pad and the face buttons
 	Ring, // a stick's
 	Knob,
-	Menu, // a small light with its word
+	Menu, // a small red light with its word
 	Body, // the pad's own, behind everything
 }
 
 Pad_Skin :: enum u8 {
 	PS1, // light grey, else black
 	Over, // over the picture: seen through
+	Under, // the word of Select and Start under it, as Menu's is, not over it
 }
 
 @(private = "file")
@@ -44,7 +45,7 @@ PAD_TEXT := #partial [Pad_Part]string {
 	.R3     = "R3",
 	.Select = "SELECT",
 	.Start  = "START",
-	.Menu   = "MENU",
+	.Menu   = "Menu",
 }
 
 // What a button is made of: a grey pad's are dark; over the picture, where no
@@ -70,16 +71,43 @@ pad_art :: proc(out: []u32, w, h: int, part: Pad_Part, skin: bit_set[Pad_Skin], 
 	for &p, i in out[:w * h] {
 		p, white[i] = 0, 0xffffff
 	}
-	draw_part({out, w, h}, part, skin, held)
-	draw_part({white, w, h}, part, skin, held)
+	if .Over not_in skin || part == .Body {
+		draw_part({out, w, h}, part, skin, held)
+		draw_part({white, w, h}, part, skin, held)
+		clear_picture(out, white, w * h)
+		return
+	}
+	// The button seen through, a held one less, and what is on it nearly whole:
+	// on a black bar or a bright sky it still reads. A black button on a black
+	// bar needs more of itself than a grey one.
+	draw_part({out, w, h}, part, skin, held, {.Body})
+	draw_part({white, w, h}, part, skin, held, {.Body})
 	clear_picture(out, white, w * h)
-	if .Over in skin && part != .Body {
-		// Six tenths of it, and more of a button held.
-		k: u32 = 218 if held else 154
-		for &p in out[:w * h] {
-			p = p & 0xffffff | (p >> 24 * k >> 8) << 24
+	ink := make([]u32, w * h, context.temp_allocator)
+	for &p, i in ink {
+		p, white[i] = 0, 0xffffff
+	}
+	draw_part({ink, w, h}, part, skin, held, {.Ink})
+	draw_part({white, w, h}, part, skin, held, {.Ink})
+	clear_picture(ink, white, w * h)
+	k: u32 = 226 if held else 154 if .PS1 in skin else 190
+	for &p, i in out[:w * h] {
+		// One over the other, neither multiplied.
+		a, over := p >> 24 * k >> 8, ink[i] >> 24 * 235 >> 8
+		below := a * (255 - over) / 255
+		if all := over + below; all > 0 {
+			p = mix(p & 0xffffff, ink[i] & 0xffffff, over * 256 / all) | all << 24
+		} else {
+			p = 0
 		}
 	}
+}
+
+// What draw_part draws: the button, what is on it, or both.
+@(private = "file")
+Layer :: enum u8 {
+	Body,
+	Ink,
 }
 
 // From the same picture painted on black and on white, that picture with its
@@ -102,76 +130,112 @@ clear_picture :: proc(black, white: []u32, n: int) {
 }
 
 @(private = "file")
-draw_part :: proc(cv: Canvas, part: Pad_Part, skin: bit_set[Pad_Skin], held: bool) {
+draw_part :: proc(cv: Canvas, part: Pad_Part, skin: bit_set[Pad_Skin], held: bool, layers: bit_set[Layer] = {.Body, .Ink}) {
 	ps1 := .PS1 in skin
-	look := Look.PS2 if !ps1 else .PS1_Over if .Over in skin else .PS1
+	look := Look.PS2
+	if ps1 {
+		look = .PS1 if .Over not_in skin else .PS1_Over
+	}
+	body, ink := .Body in layers, .Ink in layers
 	w, h := f32(cv.w), f32(cv.h)
 	cx, cy := w / 2, h / 2
 	r := min(w, h) / 2 / PAD_ROOM
-	line := max(r * 0.05, 1)
 	switch part {
 	case .Cross, .Circle, .Square, .Triangle:
-		button(cv, round_button(cx, cy, r), look, held)
-		FACES := [4]Face{.Cross, .Circle, .Square, .Triangle}
-		k: f32 = 1.12 if held else 1
-		if ps1 && .Over in skin {
-			draw_symbol(cv, FACES[part], cx, cy, r * 0.47 * k, max(r * 0.2, 3), under = true)
+		if body {
+			button(cv, round_button(cx, cy, r), look, held)
 		}
-		draw_symbol(cv, FACES[part], cx, cy, r * 0.47 * k, max(r * 0.105, 1.5) * k)
+		if ink {
+			FACES := [4]Face{.Cross, .Circle, .Square, .Triangle}
+			k: f32 = 1.18 if held else 1
+			y := cy + (r * PRESS if held else 0)
+			if look == .PS1_Over {
+				draw_symbol(cv, FACES[part], cx, y, r * 0.45 * k, max(r * 0.2, 3), under = true)
+			}
+			draw_symbol(cv, FACES[part], cx, y, r * 0.45 * k, max(r * 0.095, 1.5) * k * k)
+		}
 	case .Up, .Right, .Down, .Left:
 		// A key that points at the middle of the four.
 		DIRS := [4][2]f32{{0, -1}, {1, 0}, {0, 1}, {-1, 0}}
-		d := DIRS[int(part) - int(Pad_Part.Up)]
-		dpad_key(cv, d, look, held)
-	case .L1, .R1, .L2, .R2, .L3, .R3, .Select, .Start, .Menu:
+		dpad_key(cv, DIRS[int(part) - int(Pad_Part.Up)], look, held, layers)
+	case .L1, .R1, .L2, .R2, .L3, .R3:
 		bw, bh := w / PAD_ROOM, h / PAD_ROOM
+		round := min(bh, bw) * 0.3
 		if part == .L3 || part == .R3 {
-			bw, bh = min(bw, bh), min(bw, bh)
+			bw = min(bw, bh)
+			bh, round = bw, bw / 2
 		}
-		small := part == .Select || part == .Start || part == .Menu
-		b := Rect{int(cx - bw / 2 + 0.5), int(cy - bh / 2 + 0.5), int(bw), int(bh)}
-		round := min(bh * 0.3, bw * 0.3)
+		if body {
+			button(cv, {r = {int(cx - bw / 2 + 0.5), int(cy - bh / 2 + 0.5), int(bw), int(bh)}, round = round}, look, held)
+		}
+		if ink {
+			word := PAD_TEXT[part]
+			size := min(bh * 0.4, bw * 0.38) * (1.12 if held else 1)
+			at := cy + size * 0.36 + (min(bw, bh) / 2 * PRESS if held else 0)
+			paint_text(cv, word, cx - letters_width(word, size) / 2, int(at), size, .White if held else .Black if look == .PS1_Over else .Pad_Mark)
+		}
+	case .Select, .Start, .Menu:
+		// A small button and its word.
+		bw, bh := w / PAD_ROOM, h / PAD_ROOM
 		word := PAD_TEXT[part]
-		ink := Color.Pad_Word
-		if small {
-			// The word above, the button under it.
-			size := min(bh * 0.4, bw * 0.24)
-			if ps1 && .Over not_in skin {
-				ink = .Pad_Word_PS1
-			}
-			tw := letters_width(word, size, true)
-			paint_text(cv, word, cx - tw / 2, b.y + int(size * 0.85), size, ink, .None if ink == .Pad_Word_PS1 else .Drop, bold = true)
-			b.y += int(size * 1.25)
-			b.h -= int(size * 1.25)
-			mid := f32(b.y) + f32(b.h) / 2
-			bar := min(f32(b.h) * 0.62, bw * 0.3)
-			#partial switch part {
-			case .Start:
-				// A small triangle that points right.
-				t := bar * 0.62
-				button(cv, {n = 3, p = {{cx - t * 0.8, mid - t}, {cx + t, mid}, {cx - t * 0.8, mid + t}, {}, {}}, round = t * 0.16}, look, held)
-			case .Select:
-				button(cv, {r = {int(cx - bar * 1.2), int(mid - bar / 2), int(bar * 2.4), int(bar)}, round = bar * 0.22}, look, held)
-			case:
-				button(cv, round_button(cx, mid, bar * 0.6), look, held)
-				paint_light(cv, cx, mid, bar * 0.45, bar * 0.45, .Triangle, 1, 0.75 if held else 0.45, 0.45)
-			}
-			return
+		size := min(bh * 0.4, bw * 0.24)
+		top, rest := cy - bh / 2, bh - size * 1.25
+		mid, base := top + size * 1.25 + rest / 2, top + size * 0.85
+		if .Under in skin || part == .Menu {
+			mid, base = top + rest / 2, top + bh - size * 0.15
 		}
-		button(cv, {r = b, round = bh / 2 if part == .L3 || part == .R3 else round}, look, held)
-		size := min(bh * 0.42, bw * 0.4)
-		paint_text(cv, word, cx - letters_width(word, size, true) / 2, int(cy + size * 0.36), size, .Pad_Word_PS1 if look == .PS1_Over && !held else .White if held else .Pad_Word, .None if look == .PS1_Over && !held else .Drop, bold = true)
+		if ink {
+			dark := look == .PS1
+			paint_text(cv, word, cx - letters_width(word, size) / 2, int(base), size, (.Black if held else .Pad_Word_PS1) if dark else (.White if held else .Pad_Word), .Drop if .Over in skin else .None)
+		}
+		if !body {
+			break
+		}
+		bar := min(rest * 0.62, bw * 0.3)
+		#partial switch part {
+		case .Start:
+			// A small triangle that points right.
+			t := bar * 0.62
+			button(cv, {n = 3, p = {{cx - t * 0.8, mid - t}, {cx + t, mid}, {cx - t * 0.8, mid + t}, {}, {}}, round = t * 0.16}, look, held)
+		case .Select:
+			button(cv, {r = {int(cx - bar * 1.2), int(mid - bar / 2), int(bar * 2.4), int(bar)}, round = bar * 0.22}, look, held)
+		case:
+			// A small bar lit red, with a little of its light round it.
+			b := Rect{int(cx - bar * 1.3), int(mid - bar * 0.3), int(bar * 2.6), max(int(bar * 0.6), 2)}
+			if held {
+				paint_light(cv, cx, mid, bar * 2.6, bar * 1.6, .Red, 0.6)
+			} else {
+				paint_light(cv, cx, mid, bar * 1.9, bar * 0.9, .Red, 0.35)
+			}
+			paint_box(cv, b, f32(b.h) / 2, .Red, .Red)
+		}
 	case .Hollow:
-		// The light its lower edge catches, then the hollow.
-		r = min(w, h) / 2 - 2
-		paint_ring(cv, cx, cy + 1, r - 0.5, max(r * 0.02, 1), .White, 0.56 if ps1 else 0.17)
-		paint_light(cv, cx, cy, r, r, .Black, 0.16 if ps1 else 0.42, 0.22 if ps1 else 0.5, 0.94)
+		if body {
+			dish(cv, cx, cy, min(w, h) / 2 - 1, 0.11, 0.2)
+		}
 	case .Ring:
-		paint_light(cv, cx, cy, r, r, .Black, 0.35, 0.45, 0.94)
-		paint_ring(cv, cx, cy, r - line, max(r * 0.03, 1.5), .White, 0.5)
+		if body {
+			dish(cv, cx, cy, r, 0.3, 0.3)
+		}
 	case .Knob:
-		button(cv, round_button(cx, cy, r), look, false)
-		paint_ring(cv, cx, cy, r * 0.72, max(r * 0.05, 1), .White, 0.16)
+		if !body {
+			break
+		}
+		// Rubber, a faint dish in it.
+		d := int(2 * r + 0.5)
+		b := Rect{int(cx - r + 0.5), int(cy - r + 0.5), d, d}
+		paint_box_shadow(cv, b, r, r * 0.09, 0.4, max(int(r * 0.07), 1))
+		paint_box(cv, b, r, .Stick, .Stick)
+		for y in 0 ..< cv.h {
+			for x in 0 ..< cv.w {
+				t := math.hypot(f32(x) + 0.5 - cx, f32(y) + 0.5 - cy) / r
+				if t > 0.6 && t < 1 {
+					// Up from the dish to its lip, and down again.
+					q := &cv.px[y * cv.w + x]
+					q^ = mix(q^, u32(Color.Stick_Dish), u32(256 * (1 - abs(t - 0.8) / 0.2)))
+				}
+			}
+		}
 	case .Body:
 		BLACK := [3]Color{.Pad_0, .Pad_1, .Pad_2}
 		GREY := [3]Color{.Pad_0_PS1, .Pad_1_PS1, .Pad_2_PS1}
@@ -231,56 +295,68 @@ shape_box :: proc(s: Shape) -> (lo, hi: [2]f32) {
 	return lo - s.round, hi + s.round
 }
 
-// A button's body: the light at its upper left, or when held a dark one lit
-// from below with a light ring round it that a thumb does not hide.
+// How far a held button goes down, of half its least side.
+@(private = "file")
+PRESS :: 0.035
+
+// A shallow well, `deep` black, its upper edge's shadow `edge` more.
+@(private = "file")
+dish :: proc(cv: Canvas, cx, cy, r, deep, edge: f32) {
+	for y in 0 ..< cv.h {
+		for x in 0 ..< cv.w {
+			fx, fy := f32(x) + 0.5 - cx, f32(y) + 0.5 - cy
+			d := math.hypot(fx, fy) - r
+			if d >= 0.5 {
+				continue
+			}
+			// The shadow the edge throws, a little lower.
+			t := clamp(1 + (math.hypot(fx, fy - r * 0.02) - r) / (r * 0.06), 0, 1)
+			q := &cv.px[y * cv.w + x]
+			q^ = mix(q^, 0, u32(min(0.5 - d, 1) * (deep + edge * t * t) * 256))
+		}
+	}
+}
+
+// A button's body: matte plastic, all but flat, with a thin dark edge and a
+// small soft shadow. Held, it is darker, lower, and has no shadow.
 @(private = "file")
 button :: proc(cv: Canvas, s: Shape, look: Look, held: bool) {
+	s := s
 	lo, hi := shape_box(s)
-	w, h := hi.x - lo.x, hi.y - lo.y
-	least := min(w, h)
-	line := max(least * 0.03, 1)
-	soft := max(least * 0.09, 2)
-	LIGHT := [Look][3]Color {
-		.PS2      = {.Key_0, .Key_1, .Key_2},
-		.PS1      = {.Key_0_PS1, .Key_1_PS1, .Key_2_PS1},
-		.PS1_Over = {.Pad_0_PS1, .Pad_1_PS1, .Pad_2_PS1},
+	h := hi.y - lo.y
+	least := min(hi.x - lo.x, h)
+	line := max(least * 0.018, 1)
+	down := max(least / 2 * PRESS, 1)
+	if held {
+		s.r.y += int(down + 0.5)
+		for &p in s.p {
+			p.y += f32(int(down + 0.5))
+		}
 	}
-	c := LIGHT[look]
-	edge: f32 = 0.8 if look == .PS2 else 0.4
-	far := math.sqrt(w * w + h * h) * 0.72
+	COLORS := [Look][3]Color {
+		.PS2      = {.Key, .Key_Low, .Key_Held},
+		.PS1      = {.Key_PS1, .Key_Low_PS1, .Key_Held_PS1},
+		.PS1_Over = {.Key_Grey, .Key_Low_Grey, .Key_Held_Grey},
+	}
+	c := COLORS[look]
+	soft := max(least * 0.045, 1.5)
 	for y in 0 ..< cv.h {
 		for x in 0 ..< cv.w {
 			fx, fy := f32(x) + 0.5, f32(y) + 0.5
 			q := &cv.px[y * cv.w + x]
 			d := shape_out(s, fx, fy)
-			if held {
-				// The ring.
-				if e := abs(d - soft * 0.55) - soft * 0.45; e < 0.5 {
-					q^ = mix(q^, 0xffffff, u32(min(0.5 - e, 1) * 0.88 * 256))
+			if !held && d > -line {
+				if t := clamp(0.5 - shape_out(s, fx, fy - 1.5 * line) / (2 * soft), 0, 1); t > 0 {
+					q^ = mix(q^, 0, u32(t * t * (3 - 2 * t) * 0.33 * 256))
 				}
-			} else if e := shape_out(s, fx, fy - line * 1.5); e < soft {
-				// The shadow, a little lower.
-				t := clamp(1 - (e + soft) / (2 * soft), 0, 1)
-				q^ = mix(q^, 0, u32(t * t * (3 - 2 * t) * 0.7 * 256))
 			}
 			if d >= 0.5 {
 				continue
 			}
-			dx, dy := fx - lo.x - 0.36 * w, fy - lo.y - 0.26 * h
-			if held {
-				dx, dy = fx - lo.x - 0.5 * w, fy - lo.y - 1.05 * h
-			}
-			t := min(math.sqrt(dx * dx + dy * dy) / far, 1)
-			body := ramp(c[0], c[1], t / 0.6) if t < 0.6 else ramp(c[1], c[2], (t - 0.6) / 0.4)
-			if held {
-				body = mix(body, 0, 100)
-			}
+			body := u32(c[2]) if held else ramp(c[0], c[1], (fy - lo.y) / h)
 			q^ = mix(q^, body, u32(min(0.5 - d, 1) * 256))
-			// Its edge, and the light the top of it catches.
 			if e := d + line; e > -0.5 {
-				q^ = mix(q^, 0, u32(clamp(e + 0.5, 0, 1) * edge * min(0.5 - d, 1) * 256))
-			} else if e = d + 2 * line; e > -0.5 && !held && fy < lo.y + h * 0.5 {
-				q^ = mix(q^, 0xffffff, u32(clamp(e + 0.5, 0, 1) * 0.24 * (1 - (fy - lo.y) / (h * 0.5)) * 256))
+				q^ = mix(q^, 0, u32(clamp(e + 0.5, 0, 1) * 0.5 * min(0.5 - d, 1) * 256))
 			}
 		}
 	}
@@ -294,7 +370,7 @@ round_button :: proc(cx, cy, r: f32) -> Shape {
 // One key of the d-pad, that points the other way than d: to the middle of the
 // four. An arrow on it shows its own way.
 @(private = "file")
-dpad_key :: proc(cv: Canvas, d: [2]f32, look: Look, held: bool) {
+dpad_key :: proc(cv: Canvas, d: [2]f32, look: Look, held: bool, layers: bit_set[Layer]) {
 	w, h := f32(cv.w), f32(cv.h)
 	c := [2]f32{w, h} / 2
 	// Along d and across it.
@@ -307,10 +383,30 @@ dpad_key :: proc(cv: Canvas, d: [2]f32, look: Look, held: bool) {
 	neck := a - b * 0.95
 	s := Shape{n = 5, round = round}
 	s.p = {c + d * a - side * b, c + d * a + side * b, c - d * neck + side * b, c - d * a, c - d * neck - side * b}
-	button(cv, s, look, held)
-	tip := c + d * long * 0.62
-	size := wide * 0.3
-	mark := [2]f32{tip.x, tip.y}
-	foot := mark - d * size
-	paint_lines(cv, {{foot - side * size, mark}, {mark, foot + side * size}}, max(wide * 0.1, 1.5), .Black if look == .PS1_Over && !held else .White, 1 if held else 0.55)
+	if .Body in layers {
+		button(cv, s, look, held)
+	}
+	if .Ink not_in layers {
+		return
+	}
+	// A small full arrow.
+	at := c + d * long * 0.42
+	if held {
+		at.y += min(long, wide) * PRESS
+	}
+	size := wide * (0.34 if held else 0.29)
+	o := Shape{n = 3}
+	o.p = {at - d * size * 0.7 - side * size, at + d * size * 0.9, at - d * size * 0.7 + side * size, {}, {}}
+	if e := (o.p[1] - o.p[0]).x * (o.p[2] - o.p[0]).y - (o.p[1] - o.p[0]).y * (o.p[2] - o.p[0]).x; e < 0 {
+		o.p[0], o.p[2] = o.p[2], o.p[0]
+	}
+	ink := Color.White if held else .Black if look == .PS1_Over else .Pad_Mark
+	for y in 0 ..< cv.h {
+		for x in 0 ..< cv.w {
+			if e := shape_out(o, f32(x) + 0.5, f32(y) + 0.5); e < 0.5 {
+				q := &cv.px[y * cv.w + x]
+				q^ = mix(q^, u32(ink), u32(min(0.5 - e, 1) * 256))
+			}
+		}
+	}
 }

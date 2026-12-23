@@ -258,10 +258,11 @@ centred :: proc(cv: Canvas, str: string, cx, cy, size: f32, c: Color) {
 draw_prompt :: proc(cv: Canvas, lo: Layout, p: Prompt, dev: Device, cx, cy, w: f32) {
 	u := lo.u
 	r := 15 * u
+	d := int(2 * r + 0.5)
 	#partial switch p {
 	case .Pad_A, .Pad_B, .Pad_X, .Pad_Y:
 		k := int(p) - int(Prompt.Pad_A)
-		paint_knob(cv, cx, cy, r, .Knob, .Knob_Low)
+		paint_button(cv, {int(cx - f32(d) / 2 + 0.5), int(cy - f32(d) / 2 + 0.5), d, d}, f32(d) / 2, u, .Button)
 		if dev == .PlayStation {
 			// Cross south, circle east, square west, triangle north.
 			SHAPES := [4]Face{.Cross, .Circle, .Square, .Triangle}
@@ -274,8 +275,7 @@ draw_prompt :: proc(cv: Canvas, lo: Layout, p: Prompt, dev: Device, cx, cy, w: f
 	case:
 		h := 28 * u
 		box := Rect{int(cx - w / 2 + u), int(cy - h / 2), int(w - 2 * u), int(h)}
-		paint_box_shadow(cv, box, 6 * u, 3 * u, 0.6, int(2 * u))
-		paint_box(cv, box, 6 * u, .Knob, .Knob_Low, 1, 0.2, max(u, 1))
+		paint_button(cv, box, 6 * u, u, .Button)
 		text := KEY_TEXT[p]
 		if p >= .Pad_L1 {
 			text = SHOULDER_TEXT[dev][int(p) - int(Prompt.Pad_L1)]

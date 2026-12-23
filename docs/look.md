@@ -93,7 +93,7 @@ in large text. Depth 12.
   front.
 - A PS2 cover is shown whole and brings its own top strip, so the launcher draws
   the band only on a front without a cover. (The web page may keep it.)
-- No cover: a dark front, `#34363e` to `#1c1d22`, the title in Bold in the
+- No cover: a dark front, `#2b2c32` to `#222328`, the title in Bold in the
   middle.
 
 **Swing.** The selected case only: seen from a little above (4 degrees), 30
@@ -145,8 +145,11 @@ rows than fit add Page where there is room and no finger to drag with.
 | `Page` | L2 R2 | LT RT | ZL ZR | PgUp PgDn |
 | `Back` | circle | B | its letter | Esc |
 
-A button is a dark disc 30 across, `#4a4b50` at the upper left to `#17181b`,
-a light line on its top edge, a soft shadow under it, and the shape in its
+Every button is matte plastic: one flat colour, a thin dark edge (1 point of
+black at half), and a small soft shadow (2 down, 3 soft, black at a third). No
+bright spot and no light rim; an earlier build had both and looked glossy.
+
+A button of the foot is a disc 30 across, `#26272a`, and the shape in its
 colour with round ends, 2.6 of 24 thick. A letter is in the pad's colour. A
 keyboard key is the same material with a corner of 6. The buttons are those of
 the device used last. Each is a button for a finger and the mouse as well.
@@ -156,7 +159,7 @@ A phone puts them across the width; a window from the left margin, 42 apart.
 ## Panels
 
 Options, Saves, settings, the action list, questions, errors and notices are
-one panel: `#1c1c1f` to `#121214`, 95 % opaque, a line of white at 25 % round
+one panel: `#19191b` to `#151517`, 95 % opaque, a line of white at 18 % round
 it, corners of 3, a soft shadow; everything behind it under black at 65 %. 18
 inside. At most 480 wide. The heading is yellow; the line under it, soft, is the
 game. A row is 48 high; the chosen one is white at 12 % with a yellow bar 3
@@ -230,21 +233,31 @@ Where the buttons are, and where they answer, is each platform's own (natively
 | | PS2 disc | PS1 disc |
 |---|---|---|
 | Body (upright) | `#2a2b2f` to `#17181b` at 40 % to `#0e0f11` | `#d2d1cd` to `#bdbcb8` at 45 % to `#a3a29e` |
-| Button, light from 36 %, 26 % | `#55565c`, `#232428` at 60 %, `#151619` | `#6b6b70`, `#3d3d42` at 60 %, `#2c2c30` |
-| Edge | black at 80 % | black at 40 % |
+| Button, top to bottom | `#303135` to `#2a2b2e` | `#4b4b4f` to `#444448` |
+| Button held | `#141416` | `#232326` |
+| Words and arrows on a button | `#d2d3d9` | `#d2d3d9` |
 | Words on the body | `#c6c8cf` | `#34343a` |
-| Light line under a hollow | white at 17 % | white at 56 % |
 
-- The d-pad is four keys, each pointing at the middle, in a round hollow; the
-  face buttons are in one too, with the shapes in their colours.
+- The d-pad is four keys, each pointing at the middle, with a small full arrow;
+  they and the face buttons, with the shapes in their colours, are each in a
+  shallow round well: black at 11 %, and the shadow of its upper edge.
+- A stick's knob is `#2b2c2f` on both, all but flat: a faint ring of `#35363a`
+  at 80 % of the way out is its dish.
+- Menu is a small red bar, `#e23b34`, with little of its light round it.
 - L1, L2, R1, R2 have corners of 9. Select is a small bar, Start a small
   triangle pointing right. L3 and R3 are round.
-- **Pressed**: the button is dark, its light from below, a light ring round it
-  that a thumb does not hide, and its shape brighter.
-- **Over the picture** (a phone on its side): no body, everything at 60 %, so
-  the game shows through; a pressed button at 85 %. A PS1 disc's buttons there
-  are light grey with dark shapes' edges, as there is no grey body to tell them
-  by.
+- **Pressed**: the button is darker and a point lower, its shadow is gone, and
+  its shape is larger and stronger, its word white.
+- **Over the picture** (a phone on its side, or a picture that leaves the pad no
+  room): no body, and the game shows through the buttons: a black one is at
+  74 %, a grey one at 60 %, a pressed one at 88 %. Shapes and words are at 92 %:
+  on the black beside a 4:3 picture they could not be made out. A PS1 disc's
+  buttons there are light grey (`#cac9c5` to `#c0bfbb`, held `#4a4a47`), their
+  shapes with a black edge and their words black, as there is no grey body to
+  tell them by.
+- **Upright**, where the picture leaves room above and below, the body is all
+  round it. Where Select stands over Start, their words are under them, and
+  there are no wells: they would meet.
 
 ## Decided
 

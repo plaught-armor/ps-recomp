@@ -777,6 +777,9 @@ pad :: proc "c" (kind, w, h, skin, held: i32) -> rawptr {
 		if skin & 2 != 0 {
 			look += {.Over}
 		}
+		if skin & 4 != 0 {
+			look += {.Under}
+		}
 		ui.pad_art(art, int(w), int(h), ui.Pad_Part(kind), look, held != 0)
 		for &c in art {
 			c = c & 0xff00ff00 | c >> 16 & 0xff | c << 16 & 0xff0000
