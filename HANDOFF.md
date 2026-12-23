@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 16:52 UTC. It is updated, and the branches are
+Last updated 23 December 2026, 16:55 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -34,6 +34,7 @@ message, so the next one to read it knows why.
 | Saves are journalled by the game's own Worker | Main lost a save made just before the tab was killed (0 of 10 loaded). The page's thread was too late under load (7 of 10). Written by the Worker before the game goes on: 10 of 10 |
 | Free PS2 and PS1 programs in `tests/homebrew` | Tests that anyone can run, with no commercial disc in the repository or in CI |
 | PS1 programs with their own exception handler run in a plain interpreter | Native code cannot follow them: it has no load delays and leaves no trace of where it was. The program changes over by itself; `PS_PLAIN=1` or `0` forces it |
+| The WebGPU GS has two settings | `gpu=exact` draws some large primitives that read their own frame one after another, which may be slow. `gpu=1` lets them overlap: 2.0% of changed words differed in 24 scenes made to provoke it, some by a lot. Compare both on a real GPU before choosing a default |
 | A PS2 system call that is not served no longer stops the game | It writes a line to stderr, counts as a gap and returns 0, as `--compat` already did: going on may work, stopping never did. So look for `kernel: unimplemented syscall` when a game misbehaves |
 | Bit-exact FPU add and multiply are off by default (`PS_FPU_EXACT=1`) | Their cost. Try it on a game whose physics or collisions go wrong |
 | Cards 206 and 216 are not merged | They wait for the owner's playtest. Leave room for them |
@@ -44,7 +45,7 @@ message, so the next one to read it knows why.
 |---|---|---|
 | `claude/phone-join` | The web player with saves, touch, the GS stream, the free discs and faster VU maths together | Round one done and checked at 4a72466 (`handoff/join.md`). Round two in progress: the conversion bug below, then portweb, ps1exact, ps2exact |
 | `claude/android-app` | The Android app: speed helps, a phone check, a bundled free game | Builds. **Never run on a phone** |
-| `claude/phone-gsgpu` | The WebGPU GS | In progress. `?gpu=1` on the play page. Not run on a real GPU |
+| `claude/phone-gsgpu` | The WebGPU GS | Done at 38d51db, off by default: `play.html?gpu=1` or `?gpu=exact`. Word-exact on a CPU stand-in for a GPU. **Not run on a real GPU**, so no speed is known |
 | `claude/phone-ps1exact` | PS1: BIOS calls, plain interpreter, GPU, timers, CD, MDEC, pads, and a small free PS1 game | Done at fbc630b. No commercial game tried |
 | `claude/phone-ps2exact` | PS2: PAL timing, EFU, FPU, VIF, IOP and kernel calls | Done at a25da7a. No commercial game tried |
 | `claude/phone-portweb` | A port (its hooks, patch and options) as a web page | Done |
