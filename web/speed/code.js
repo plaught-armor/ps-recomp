@@ -11,6 +11,10 @@ import { Wasi } from "./wasi.js";
 const SHARED = [0x03, 0x65, 0x6e, 0x76, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x03];
 
 class PlainNative extends Native {
+	// No warming: the timed runs settle by themselves, and Chrome 159 closes
+	// the tab when Native.warm calls these functions on its dummy memory.
+	enqueue() {}
+
 	instantiate(code, n, ...rest) {
 		const b = new Uint8Array(this.memory.buffer, code, n);
 		const end = Math.min(n, 4096) - SHARED.length;
@@ -52,7 +56,6 @@ export async function load(bytes) {
 	const line = out.split("\n").find((l) => l.startsWith("{"));
 	if (code !== 0 || line === undefined) throw new Error(`the converted code did not start (${code}): ${err.slice(-400)}`);
 	const check = { ...JSON.parse(line), loadMs, setupMs: performance.now() - t1, convertMs: native.compileMs, log: err.split("\n").filter((l) => l !== "" && !l.startsWith("ee: interpreting")).join("\n") };
-	native.warm(Infinity);
 	const x = instance.exports;
 	return {
 		check,
@@ -69,6 +72,21 @@ export const RUNS = [
 	{ id: "maths", run: (c, n) => c.ee(1, n), unit: "instructions" },
 	{ id: "vertex", run: (c, n) => c.vu(n), unit: "vertices" },
 ];
+
+// The made-up frame the page judges by, in laps of each: 2.49 million
+// instructions, about half of what the PS2's main chip could step through in
+// a 60th of a second at one a tick (294.9 MHz), and 15,040 vertices. No
+// game's frame was measured to choose it.
+export const FRAME = { logic: 9, maths: 7, vertex: 188 };
+export const frameWork = (check) => ({
+	instructions: FRAME.logic * check.logicInsns + FRAME.maths * check.mathsInsns,
+	vertices: FRAME.vertex * 80,
+});
+export function runFrame(c, laps) {
+	c.ee(0, laps.logic);
+	c.ee(1, laps.maths);
+	c.vu(laps.vertex);
+}
 
 // Times run for about ms in slices of about 60 ms, long against a clock
 // that may tick only every millisecond. rate is the median of the second
