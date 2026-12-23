@@ -490,7 +490,10 @@ function playStored(name, resume = null, files = null) {
 			if (portRefused(data.done.code)) {
 				finish("", () => {});
 				$("start").disabled = false;
-				phone?.refused(name, $("port-note").textContent);
+				if (phone) {
+					$("port-note").hidden = true; // the phone's page says it in its own box
+					phone.refused(name, $("port-note").textContent);
+				}
 				return (files ? forget(name).catch(() => {}) : Promise.resolve()).then(showStored);
 			}
 			finish(data.done.code === 0 ? leftNote(data.left) : `The native code was not made (${last || `exit ${data.done.code}`}); this run is interpreted.\n`);

@@ -41,7 +41,7 @@ export function portShow(phone) {
 	const head = document.querySelector(phone ? "#ph-home header" : "h1");
 	if (phone) head.querySelector("p").remove();
 	(phone ? head.querySelector("h1") : head).textContent = PORT.name;
-	const box = document.createElement("section");
+	const box = document.createElement(phone ? "div" : "section"); // a phone's section is a screen
 	box.id = "port";
 	const line = (text) => {
 		const p = document.createElement("p");
