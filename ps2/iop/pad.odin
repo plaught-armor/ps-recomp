@@ -3,6 +3,10 @@
 // pad_data frames, of which libpad reads the one with the higher frame
 // counter. pad_update rewrites both every vblank.
 //
+// The first libpads bind 0x8000010f, as rom0:PADMAN registers, send the
+// commands as 0x80000100 up (one less than the new number in the low byte)
+// and read two 64-byte frames; pad_fill_rom writes those.
+//
 // Command numbers, arguments and result words follow the padman the discs
 // load (module version 0x0422): its RPC handler switches on the command word.
 // A socket's button mask is the wire 0x4f mask its pad would get, so it sets
@@ -38,7 +42,7 @@ Pad :: struct {
 pads: [MAX_PLAYERS]Pad
 
 @(private = "file")
-pad_area: [2][4]u32 // per port and slot; 0 = closed
+pad_area: [2][4]u32 // per port and slot; 0 = closed; bit 0 set = opened by 0x8000010f (areas are 16-byte aligned)
 
 // Per port and slot: the 0x4f mask of poll bytes (SetButtonMask), reset to
 // the analog set on Open.
@@ -165,7 +169,7 @@ pad_update :: proc() {
 	pad_frame += 1
 	for port in u32(0) ..< 2 {
 		for slot in u32(0) ..< 4 {
-			addr := pad_area[port][slot]
+			addr := pad_area[port][slot] &~ 1
 			if addr == 0 {continue}
 			if pad_dma_base != 0 {
 				f := iop_mem(pad_dma_addr(port, slot), PAD_DMA_SLOT)
@@ -177,6 +181,12 @@ pad_update :: proc() {
 				}
 			}
 			player := pad_player(port, slot)
+			if pad_area[port][slot] & 1 != 0 {
+				area := mem.ram_slice(addr, 256)
+				pad_fill(area[128:], pad_frame * 2 + 1, player, btn_mask[port][slot])
+				pad_fill_rom(area[:128], area[128:])
+				continue
+			}
 			for half in u32(0) ..< 2 {
 				pad_fill(mem.ram_slice(addr + half * 128, 128), pad_frame * 2 + half, player, btn_mask[port][slot])
 			}
@@ -262,11 +272,37 @@ pad_fill :: proc(p: []u8, frame: u32, player: int, mask: u32) {
 	for k in 0 ..< 4 {p[PD_BUTTON_MASK + k] = u8(cap >> (8 * uint(k)))}
 }
 
+// rom0:PADMAN's two 64-byte frames, from the new frame `q`: {frame, state,
+// reqState, ok, ?, data[32], length, request, CTP, model, correction}. Which
+// frame a library of 0x8000010f reads is not told by its sid (discs have
+// padmans of both kinds under it), so the area serves both: the old frames
+// in its first half, the one with the higher counter first, and `q` in its
+// second. The second old frame has no pressures, whose last four are where
+// a new library looks for the first half's counter: 0, so it takes `q`.
+@(private = "file")
+pad_fill_rom :: proc(p, q: []u8) {
+	frame := (^u32)(&q[PD_FRAME])^
+	for &b in p {b = 0}
+	for k in 0 ..< 2 {
+		f := p[k * 64:][:64]
+		(^u32)(&f[0])^ = frame - u32(k)
+		if q[PD_STATE] == 0 {continue}
+		n := 32 if k == 0 else 8
+		copy(f[8:], q[PD_DATA:][:n])
+		(^u32)(&f[0x28])^ = min((^u32)(&q[PD_LENGTH])^, u32(n))
+		f[4], f[5], f[6] = q[PD_STATE], q[PD_REQ_STATE], 1
+		f[0x2d], f[0x2e], f[0x2f] = 2, q[PD_MODEL], 1 // modes and actuators known
+	}
+}
+
 // padman: the command is the first word of the request; the result word
-// depends on the command, the fourth for most. It serves two sids alike,
-// and the row of a command it does not handle carries the sid called.
+// depends on the command, the fourth for most. It serves four sids alike
+// but for the frames, and the row of a command it does not handle carries
+// the sid called.
 PADMAN_SID :: 0x80000100
 PADMAN_SID_101 :: 0x80000101
+PADMAN_SID_ROM :: 0x8000010f
+PADMAN_SID_ROM_EXT :: 0x8000011f
 
 @(private)
 padman_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {return padman(PADMAN_SID, buf)}
@@ -275,14 +311,21 @@ padman_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {return padma
 padman_server_101 :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {return padman(PADMAN_SID_101, buf)}
 
 @(private)
+padman_server_rom :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {return padman(PADMAN_SID_ROM, buf)}
+
+@(private)
+padman_server_rom_ext :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {return padman(PADMAN_SID_ROM_EXT, buf)}
+
+@(private)
 padman :: proc(sid: u32, buf: []u8) -> bool {
 	w := ([^]u32)(raw_data(buf))
 	cmd := w[0]
+	if cmd >= 0x80000100 && cmd <= 0x8000010e {cmd = cmd & 0xff + 1} // as XPADMAN takes the first libpads' commands
 	switch cmd {
-	case 0x00000001, 0x80000100: // Open {cmd, port, slot, ?, pad data}
+	case 0x01: // Open {cmd, port, slot, ?, pad data}
 		if cpu.debug >= 1 {fmt.eprintfln("pad: open port %d slot %d data %08x", w[1], w[2], w[4])}
 		if w[1] < 2 && w[2] < 4 {
-			pad_area[w[1]][w[2]] = w[4]
+			pad_area[w[1]][w[2]] = w[4] &~ 1 | (1 if sid == PADMAN_SID_ROM && w[4] != 0 else 0)
 			btn_mask[w[1]][w[2]] = DS2_RESPONSE_ANALOG
 			if pad_dma_base == 0 {pad_dma_base = sys_alloc(.Low, 2 * 4 * PAD_DMA_SLOT)}
 			if pad_dma_base != 0 {
@@ -292,11 +335,30 @@ padman :: proc(sid: u32, buf: []u8) -> bool {
 			pad_update()
 		}
 		w[3] = 1
-	case 0x0e, 0x8000010d: // Close {cmd, port, slot}
+	case 0x0e: // Close {cmd, port, slot}
 		if w[1] < 2 && w[2] < 4 {pad_area[w[1]][w[2]] = 0}
 		w[3] = 1
-	case 0x80000105, 0x10: // SetMainMode (old protocol), Init
-		w[3] = 1
+	case 0x10: w[3] = 1 // Init
+	// InfoAct {cmd, port, slot, actuator, what}, InfoComb {.., list, offset},
+	// InfoMode {.., what, index}: what a newer libpad reads in the frames.
+	case 0x03, 0x04, 0x05:
+		player := pad_open(w[1], w[2])
+		w[5] = 0
+		if player < 0 {break}
+		q: [128]u8
+		pad_fill(q[:], 0, player, btn_mask[w[1]][w[2]])
+		a, b := w[3], w[4]
+		switch {
+		case cmd == 0x03 && a == 0xffffffff: w[5] = u32(q[PD_NR_ACTS])
+		case cmd == 0x03: w[5] = u32(q[PD_ACT_DATA + a * 4 + b - 1]) if a < u32(q[PD_NR_ACTS]) && b - 1 < 4 else 0xffffffff
+		case cmd == 0x04: w[5] = u32(q[PD_NR_ACT_COMB]) if a == 0xffffffff else 0xffffffff
+		case a == 1: w[5] = u32(q[PD_MODE_CUR_ID] >> 4)
+		case a == 2: w[5] = u32(q[PD_MODE_TABLE + 2 * u32(q[PD_MODE_CUR_OFFS])])
+		case a == 3: w[5] = u32(q[PD_MODE_CUR_OFFS])
+		case a == 4 && b == 0xffffffff: w[5] = u32(q[PD_NR_MODES])
+		case a == 4: w[5] = u32(q[PD_MODE_TABLE + 2 * b]) if b < u32(q[PD_NR_MODES]) else 0
+		case: w[5] = 0xffffffff
+		}
 	// SetMainMode {cmd, port, slot, mode, lock}: the pad stays a DualShock in
 	// analog mode either way. libpad marks the request busy until the next
 	// pad_update clears reqState.
@@ -337,7 +399,7 @@ padman :: proc(sid: u32, buf: []u8) -> bool {
 	case 0x18: w[2] = 1
 	case:
 		// The command word is padman's function: the row's function number.
-		if !core.compat_unknown(.Sif_Rpc, sid, sub = cmd) {fmt.eprintfln("pad: unhandled command %08x", cmd)}
+		if !core.compat_unknown(.Sif_Rpc, sid, sub = w[0]) {fmt.eprintfln("pad: unhandled command %08x", w[0])}
 		w[3] = 0
 	}
 	return true

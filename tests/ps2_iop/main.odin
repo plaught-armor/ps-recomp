@@ -253,6 +253,7 @@ game :: proc(_: rawptr) {
 	test_sio2_stat()
 	test_ds2()
 	test_padman()
+	test_padman_rom()
 	test_dbcman()
 	test_dbcman_900()
 	test_sifcmd()
@@ -2348,6 +2349,58 @@ all_ff :: proc(b: []u8) -> bool {
 
 // padman's commands on a pad area in EE RAM, including its button capability
 // bytes, and the mode a mask sets against the wire pad's 0x4f.
+// rom0:PADMAN's library (0x8000010f): its command numbers, and its 64-byte
+// frames, with a frame a newer library reads in the area's second half.
+test_padman_rom :: proc() {
+	fresh()
+	iop.pad_init()
+	defer iop.pad_init()
+	AREA :: 0x00100000
+	buf: [128]u8
+	w := ([^]u32)(&buf)
+	cmd :: proc(buf: []u8, words: ..u32) {
+		for &b in buf {b = 0}
+		w := ([^]u32)(raw_data(buf))
+		for x, i in words {w[i] = x}
+		iop.sif.servers[0x8000010f](1, buf, 128)
+	}
+	le :: proc(b: []u8) -> u32 {return endian.unchecked_get_u32le(b)}
+	check(iop.sif.servers[0x8000011f] != nil, "rom padman: its second server")
+	d := mem.ram_slice(AREA, 256)
+	iop.pads[0].buttons = {.Cross}
+	cmd(buf[:], 0x80000100, 0, 0, 0, AREA)
+	check(w[3] == 1, "rom padman: Open")
+	n := le(d)
+	iop.pad_update()
+	check(le(d) > n && le(d) > le(d[64:]), "rom padman: the first frame is the newer, and counts up")
+	check(d[4] == iop.PAD_STATE_STABLE && d[5] == 0 && le(d[0x28:]) == 8 && d[9] == iop.DS2_ANALOG && d[10] == 0xff && d[11] == 0xbf, "rom padman: stable, analog, cross held")
+	check(le(d[0x58:]) == 0 && le(d[128 + 0x58:]) != 0 && d[128 + 3] == 0xbf && d[128 + 0x70] == iop.PAD_STATE_STABLE, "rom padman: a newer library takes the second half")
+	cmd(buf[:], 0x80000109, 0, 0, 0xfff)
+	iop.pad_update()
+	check(w[4] == 1 && le(d[0x28:]) == 20 && d[8 + 14] == 0xff && le(d[0x58:]) == 0, "rom padman: SetButtonInfo, the pressures")
+	for c in ([?][4]u32{
+		{0x80000104, 1, 0, 7}, {0x80000104, 2, 0, 7}, {0x80000104, 3, 0, 1}, {0x80000104, 4, 0xffffffff, 2}, {0x80000104, 4, 0, 4},
+		{0x80000102, 0xffffffff, 0, 2}, {0x80000102, 1, 4, 10}, {0x80000102, 2, 1, 0xffffffff}, {0x80000103, 0xffffffff, 0, 0},
+	}) {
+		cmd(buf[:], c[0], 0, 0, c[1], c[2])
+		check(w[5] == c[3], fmt.tprintf("rom padman: info %x, %x of %x: %x", c[1], c[2], c[0], w[5]))
+	}
+	cmd(buf[:], 0x80000105, 0, 0, 1, 3)
+	check(w[5] == 1, "rom padman: SetMainMode")
+	cmd(buf[:], 0x80000107, 0, 0, 0xffff0100, 0xffff)
+	check(w[5] == 1, "rom padman: SetActAlign")
+	cmd(buf[:], 0x80000106, 0, 0, 0x8001, 0)
+	check(w[5] == 1 && iop.pads[0].small == 1 && iop.pads[0].large == 0x80, "rom padman: SetActDirect")
+	cmd(buf[:], 0x8000010c, 0)
+	check(w[3] == 1, "rom padman: GetSlotMax")
+	cmd(buf[:], 0x80000100, 1, 0, 0, AREA + 0x100)
+	check(le(d[4:]) & 0xff == iop.PAD_STATE_STABLE && mem.rd8(AREA + 0x104) == 0 && mem.rd32(AREA + 0x100) != 0, "rom padman: an empty port, disconnected and counting")
+	cmd(buf[:], 0x8000010d, 0, 0)
+	n = le(d)
+	iop.pad_update()
+	check(w[3] == 1 && le(d) == n, "rom padman: Close")
+}
+
 test_padman :: proc() {
 	fresh()
 	iop.pad_init()

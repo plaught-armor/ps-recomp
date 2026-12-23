@@ -141,6 +141,8 @@ sif_init :: proc() {
 	sif.servers[0x80000400] = mcserv_server
 	sif.servers[PADMAN_SID] = padman_server
 	sif.servers[PADMAN_SID_101] = padman_server_101
+	sif.servers[PADMAN_SID_ROM] = padman_server_rom
+	sif.servers[PADMAN_SID_ROM_EXT] = padman_server_rom_ext
 	sif.servers[DBC_SID_900] = dbcman_900_server
 	sif.servers[DBC_SID_900_CALL] = dbcman_900_call_server
 	sif.servers[DBC_SID] = dbcman_server
