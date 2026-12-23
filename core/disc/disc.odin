@@ -14,6 +14,8 @@ import "core:strings"
 RAW :: 2352
 // A sector's user data in Mode 1 and Mode 2 Form 1.
 DATA :: 2048
+// A Mode 2 sector without its sync and header.
+FORM :: 2336
 // The two seconds before LBA 0 (MSF 00:02:00).
 PREGAP :: 150
 // The most sectors an image may hold, keeping every LBA sum in u32.
@@ -21,7 +23,7 @@ MAX_SECTORS :: 1 << 30
 
 // A run of the disc's sectors kept in a host file: LBAs start ..
 // start + sectors - 1, the first at byte `at` of the file, each RAW bytes
-// (raw) or DATA.
+// (raw), FORM (form) or DATA.
 Track :: struct {
 	number:  int,
 	file:    ^os.File,
@@ -29,6 +31,8 @@ Track :: struct {
 	sectors: u32,
 	at:      i64,
 	raw:     bool,
+	// Mode 2 sectors kept from their subheader on, FORM bytes each.
+	form:    bool,
 	audio:   bool,
 }
 
@@ -188,7 +192,7 @@ open_cue :: proc(d: ^Disc, cue_path: string) -> bool {
 			switch kind {
 			case "AUDIO", "MODE1/2352", "MODE2/2352", "CDI/2352": t.size = RAW
 			case "MODE1/2048", "MODE2/2048": t.size = DATA
-			case "MODE2/2336", "CDI/2336": t.size = 2336
+			case "MODE2/2336", "CDI/2336": t.size = FORM
 			case:
 				fmt.eprintln("disc: unknown track kind", kind)
 				return false
@@ -251,19 +255,16 @@ open_cue :: proc(d: ^Disc, cue_path: string) -> bool {
 			fmt.eprintln("disc: track", t.number, "overlaps another or lies past its file")
 			return false
 		}
-		if t.size != RAW && t.size != DATA {
-			fmt.eprintln("disc: track", t.number, "has", t.size, "byte sectors, not read")
-		} else {
-			append(&d.tracks, Track{
-				number = t.number,
-				file = f,
-				start = lba + u32(t.index1),
-				sectors = u32(end - t.index1),
-				at = i64(t.index1) * t.size,
-				raw = t.size == RAW,
-				audio = t.audio,
-			})
-		}
+		append(&d.tracks, Track{
+			number = t.number,
+			file = f,
+			start = lba + u32(t.index1),
+			sectors = u32(end - t.index1),
+			at = i64(t.index1) * t.size,
+			raw = t.size == RAW,
+			form = t.size == FORM,
+			audio = t.audio,
+		})
 		if i + 1 == len(cue) || cue[i + 1].file != t.file {
 			lba += u32(file_sectors)
 		}
@@ -361,6 +362,10 @@ read_raw_image :: proc(t: ^Track, lba: u32, buf: []u8) -> bool {
 		return err == nil && n == RAW
 	}
 	form1_header(lba, buf)
+	if t.form {
+		n, err := os.read_at(t.file, buf[16:RAW], t.at + i64(lba - t.start) * FORM)
+		return err == nil && n == FORM
+	}
 	n, err := os.read_at(t.file, buf[24:24 + DATA], t.at + i64(lba - t.start) * DATA)
 	return err == nil && n == DATA
 }
@@ -401,7 +406,7 @@ read_image :: proc(d: ^Disc, lba: u32, buf: []u8) -> bool {
 		if t == nil || t.audio {
 			return false
 		}
-		if !t.raw { // as many sectors as the track holds in one read
+		if !t.raw && !t.form { // as many sectors as the track holds in one read
 			k := min(len(buf) / DATA - i, int(t.start + t.sectors - at))
 			n, err := os.read_at(t.file, buf[i * DATA:(i + k) * DATA], t.at + i64(at - t.start) * DATA)
 			if err != nil || n != k * DATA {
