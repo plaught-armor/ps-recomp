@@ -62,12 +62,43 @@ xa_apply :: proc(v: u8) {
 	}
 }
 
+// Whether the filter lets a real-time audio sector through.
+@(private)
+xa_wanted :: proc(s: []u8) -> bool {
+	return cd.mode & 0x08 == 0 || s[16] == xa.file && s[17] == xa.chan
+}
+
+// Drop the sound still queued.
+@(private)
+xa_clear :: proc() {
+	spu_sync()
+	xa.tail = xa.head
+}
+
+// The silence a track starts with, so that a sector's sound is queued before
+// the SPU needs it.
+@(private)
+CDDA_LEAD :: 2 * SPU_BATCH
+
+// Queue one sector of a CD-DA track, and give each side's peak.
+@(private)
+cdda_sector :: proc(s: []u8) -> (peak: [2]u16) {
+	spu_sync()
+	xa.rate = 88200 if cd.mode & 0x80 != 0 else 44100
+	if xa.head == xa.tail {
+		for _ in 0 ..< CDDA_LEAD {xa_push({})}
+	}
+	for i in 0 ..< SECTOR_SIZE / 4 {
+		f := [2]i16{i16((^i16le)(&s[i * 4])^), i16((^i16le)(&s[i * 4 + 2])^)}
+		for c in 0 ..< 2 {peak[c] = max(peak[c], u16(min(abs(i32(f[c])), 0x7fff)))}
+		xa_push(f)
+	}
+	return
+}
+
 // Decode one 2352-byte real-time audio sector.
 xa_sector :: proc(s: []u8) {
 	file, chan, coding := s[16], s[17], s[19]
-	if cd.mode & 0x08 != 0 && (file != xa.file || chan != xa.chan) {
-		return
-	}
 	spu_sync()
 	if .Cdrom in core.trace.active {
 		core.tracef(.Cdrom, "xa file %d chan %d coding %02x fill %d", file, chan, coding, xa.head - xa.tail)
