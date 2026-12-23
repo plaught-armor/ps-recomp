@@ -874,10 +874,7 @@ modload_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 	case 21: // UnloadModule(modid)
 		return iop_unload(r[4]), true
 	case 23: // SearchModuleByAddress(addr)
-		for m in iop_loader.modules {
-			if phys(r[4]) - m.base < m.size {return m.id, true}
-		}
-		return ke(KE_UNKNOWN_MODULE), true
+		return module_id_at(r[4]), true
 	case 8: // StartModule(modid, name, arglen, args, int *result)
 		return module_start_call(r[4], r[5], r[6], r[7], r32(r[29] + 16))
 	case 10: // LoadModuleBuffer(buffer)
@@ -893,13 +890,28 @@ modload_fn :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		// that looks for one to gate its own start takes its "not found"
 		// path: the name shows which.
 		if cpu.debug >= 1 {fmt.eprintfln("iop: SearchModuleByName(%q) ra %08x", name, r[31])}
-		#reverse for m in iop_loader.modules {
-			m := m
-			if strings.truncate_to_byte(string(m.name[:]), 0) == name {return m.id, true}
-		}
-		return ke(KE_UNKNOWN_MODULE), true
+		return module_id_named(name), true
 	}
 	return 0, false
+}
+
+// The newest module run here named `name`, or KE_UNKNOWN_MODULE.
+@(private)
+module_id_named :: proc(name: string) -> u32 {
+	#reverse for m in iop_loader.modules {
+		m := m
+		if strings.truncate_to_byte(string(m.name[:]), 0) == name {return m.id}
+	}
+	return ke(KE_UNKNOWN_MODULE)
+}
+
+// The module run here that holds address `a`, or KE_UNKNOWN_MODULE.
+@(private)
+module_id_at :: proc(a: u32) -> u32 {
+	for m in iop_loader.modules {
+		if phys(a) - m.base < m.size {return m.id}
+	}
+	return ke(KE_UNKNOWN_MODULE)
 }
 
 // The bytes of a ModuleStatus: name[56], version and flags, then id, entry,

@@ -5263,6 +5263,25 @@ test_iop_more :: proc() {
 	check(fn("modload", 17, 999, BUF) == ke(-202), "modload: ReferModuleStatus of no module")
 	check(fn("modload", 23, base + 4) == id && fn("modload", 23, 0x1fffff) == ke(-202), "modload: SearchModuleByAddress")
 	check(fn("sysmem", 9, base + 4) == base && fn("sysmem", 10, base + 4) >= 0x100, "sysmem: the block a module is in")
+
+	// The same from the EE: LOADFILE's searches and its reads and writes of
+	// IOP memory, and the IOP heap server's load of a file.
+	ee :: proc(sid, fno: u32, words: []u32, s := "", s_at := 0) -> u32 {
+		buf: [0x200]u8
+		w := ([^]u32)(raw_data(buf[:]))
+		copy(w[:len(words)], words)
+		copy(buf[s_at:], s)
+		check(iop.sif.servers[sid](fno, buf[:], 0x200), fmt.tprintf("rpc %08x fno %d served", sid, fno))
+		return w[0]
+	}
+	check(ee(0x80000006, 9, {}, "inner", 8) == id && ee(0x80000006, 9, {}, "none", 8) == ke(-202), "loadfile: SearchModuleByName")
+	check(ee(0x80000006, 10, {base + 4}) == id && ee(0x80000006, 10, {0x1fffff}) == ke(-202), "loadfile: SearchModuleByAddress")
+	iop.iop_u32(OUT)^ = 0x11223344
+	check(ee(0x80000006, 2, {OUT, 0, 0xffffffaa}) == 0 && w(OUT) == 0x112233aa, "loadfile: a byte set")
+	check(ee(0x80000006, 2, {OUT + 2, 1, 0xffffbbcc}) == 0 && w(OUT) == 0xbbcc33aa, "loadfile: a halfword set")
+	check(ee(0x80000006, 3, {OUT, 0}) == 0xaa && ee(0x80000006, 3, {OUT + 2, 1}) == 0xbbcc && ee(0x80000006, 3, {OUT, 2}) == 0xbbcc33aa, "loadfile: values read")
+	check(ee(0x80000003, 3, {BUF}, "cdrom0:\\DATA.BIN;1", 4) == 0 && w(BUF) == 0x01010101 && w(BUF + 5 * SECTOR - 4) == 0x05050505, "iop heap: a file loaded")
+	check(ee(0x80000003, 3, {BUF}, "cdrom0:\\NONE.BIN;1", 4) == 0xffffffff, "iop heap: no such file, -1")
 	check(fn("modload", 21, id) == id && module_base(i32(id)) == 0, "modload: UnloadModule")
 	check(fn("sysmem", 9, base + 4) & 0x80000000 != 0 && fn("sysmem", 9, 0xffffff00) == ke(-1), "sysmem: a free block, an address past RAM")
 

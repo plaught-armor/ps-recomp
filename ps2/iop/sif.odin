@@ -599,6 +599,26 @@ loadfile_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 		w[0] = loadelf(path, section)
 		w[1], w[2], w[3] = 0, 0, 0
 		return true
+	case 2, 3: // SetVal {IOP address, type 0 to 2 for 1, 2 or 4 bytes, value}, reply 0; GetVal, reply the value
+		if w[1] > 2 {
+			w[0] = 0
+			return true
+		}
+		at := iop_mem(w[0], 1 << w[1])
+		if fno == 2 {
+			copy(at, buf[8:12])
+			w[0] = 0
+			return true
+		}
+		w[0] = 0
+		copy(buf[:4], at)
+		return true
+	case 9: // SearchModuleByName {?, ?, name[252]}, reply its id or KE_UNKNOWN_MODULE
+		w[0] = module_id_named(strings.truncate_to_byte(string(buf[8:][:252]), 0))
+		return true
+	case 10: // SearchModuleByAddress {address}, the same reply
+		w[0] = module_id_at(w[0])
+		return true
 	case 6: // LoadModuleBuffer {IOP address, arg length, unused[252], args[252]}:
 		// the EE copied the IRX image to IOP RAM first
 		name := irx_name(w[0])
@@ -1315,6 +1335,12 @@ iop_heap_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 	case 2: // free {address} -> 0
 		iop_heap_free(w[0])
 		w[0] = 0
+	case 3: // load {address, path[252]}: the whole file there -> 0, -1 with no such file
+		path := strings.truncate_to_byte(string(buf[4:][:252]), 0)
+		data, ok := disc_file(path, context.temp_allocator)
+		if cpu.debug >= 1 || !ok {fmt.eprintfln("sif: load \"%s\" to IOP memory %x: %v", path, w[0], ok ? "done" : "no such file")}
+		if ok {copy(iop_mem(w[0], u32(len(data))), data)}
+		w[0] = 0 if ok else 0xffffffff
 	case 4: // alloc with a placement {size, type, address} -> address, 0 on failure
 		w[0] = iop_heap_alloc_at(w[1], w[0], w[2])
 	case:
