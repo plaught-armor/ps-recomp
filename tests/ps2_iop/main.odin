@@ -6199,6 +6199,27 @@ test_cdvd_search_server :: proc() {
 	same_iop := true
 	for i in u32(0) ..< 2 * 2048 {same_iop &&= iop.iop_ram[IOP_DEST + i] == mem.ram_slice(READ_DEST + i, 1)[0]}
 	check(same_iop, "ReadIOPm: IOP memory holds the sectors the Read put in EE memory")
+	// ReadChain (0x0f): one entry to EE memory, one to IOP memory, the end,
+	// and the count of the bytes read.
+	chain: [788]u8
+	cw := ([^]u32)(raw_data(chain[:]))
+	copy(cw[:12], []u32{23, 1, READ_DEST + 0x2000, 24, 1, (IOP_DEST + 0x2000) | 1, 0xffffffff, 0xffffffff, 0xffffffff, 25, 1, READ_DEST})
+	cw[196] = READ_DEST + 0x4000
+	check(ncmd(0x0f, chain[:], 788), "ReadChain: served")
+	iop.sif.call_hold = 0
+	same_chain := mem.rd32(READ_DEST + 0x4000) == 2 * 2048
+	for i in u32(0) ..< 2048 {
+		same_chain &&= mem.ram_slice(READ_DEST + 0x2000 + i, 1)[0] == mem.ram_slice(READ_DEST + i, 1)[0]
+		same_chain &&= iop.iop_ram[IOP_DEST + 0x2000 + i] == iop.iop_ram[IOP_DEST + 2048 + i]
+	}
+	check(same_chain, "ReadChain: the sectors to either memory, up to the end mark")
+	check(!ncmd(0x0f, chain[:0x18], 0x18), "ReadChain: a short request is refused")
+	for fno in ([?]u32{6, 7, 8}) { // Standby, Stop, Pause
+		rw[0] = 0
+		check(ncmd(fno, rbuf[:], 0) && rw[0] == 1, "Standby, Stop, Pause: accepted")
+		scmd := iop.sif.servers[0x80000593]
+		check(scmd(0x0c, rbuf[:], 0) && rw[0] == (0 if fno == 7 else 0x0a), "Standby, Stop, Pause: the drive's status after")
+	}
 	check(stream(ncmd, 5, 64, 8, 0x80000) == 1, "stream: init")
 	check(stream(ncmd, 2, 0, 1, ST_DEST) == 0, "stream: a read with no stream takes nothing")
 	check(stream(ncmd, 6, 0, 0, 0) == 0, "stream: no status with no stream")

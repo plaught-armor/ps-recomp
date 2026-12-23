@@ -1467,8 +1467,11 @@ cdvd_ncmd_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 			a[0], a[1] = 0, 0
 		}
 		w[0] = 1
-	case 0x05: // Seek {lsn}
+	case 0x05, 0x06, 0x08: // Seek {lsn}, Standby, Pause
 		cd_spin()
+		w[0] = 1
+	case 0x07: // Stop
+		iop_cd.stopped = true
 		w[0] = 1
 	case 0x09: w[0] = cd_stream(w[3], w[0], w[1], w[2]) // Stream {lsn, sectors, buffer, cmd, mode[3]}
 	case 0x0d: // ReadIOPm {lsn, sectors, IOP buffer, mode[4]}: a Read into IOP memory
@@ -1477,17 +1480,43 @@ cdvd_ncmd_server :: proc(fno: u32, buf: []u8, send_size: u32) -> bool {
 			return false
 		}
 		if cpu.debug >= 1 {fmt.eprintfln("cdvd: IOP read lsn %x sectors %d -> %x", w[0], w[1], w[2])}
-		sector: [DISC_SECTOR]u8
-		for k in 0 ..< min(w[1], IOP_RAM_SIZE / DISC_SECTOR) {
-			disc_sectors(w[0] + k, sector[:])
-			copy(iop_ram_at(w[2] + k * DISC_SECTOR, DISC_SECTOR), sector[:])
-		}
+		cd_read_iop(w[0], w[1], w[2])
 		sif.call_hold = CD_READ_EE
 		w[0] = 1
 	case 0x0e: w[0] = 2 // DiskReady (non-blocking): 2 is ready, 6 not ready
+	case 0x0f:
+		// ReadChain {{lsn, sectors, buffer}[65], mode[4], EE address of the
+		// bytes read so far}: reads up to the first entry with a word of all
+		// ones, 64 at most. A buffer's bit 0 set is one in IOP memory.
+		if len(buf) < 788 {return false}
+		if buf[782] != 0 {
+			fmt.eprintfln("cdvd: read chain with data pattern %d", buf[782])
+			return false
+		}
+		done: u32
+		for k in 0 ..< 64 {
+			e := w[k * 3:][:3]
+			if e[0] == 0xffffffff || e[1] == 0xffffffff || e[2] == 0xffffffff {break}
+			if cpu.debug >= 1 {fmt.eprintfln("cdvd: chain read lsn %x sectors %d -> %08x", e[0], e[1], e[2])}
+			if e[2] & 1 != 0 {cd_read_iop(e[0], e[1], e[2] &~ 1)} else {disc_read(e[0], e[1], e[2])}
+			done += e[1] * DISC_SECTOR
+		}
+		if w[196] != 0 {([^]u32)(raw_data(mem.ram_slice(w[196], 4)))[0] = done}
+		sif.call_hold = CD_READ_EE
+		w[0] = 1
 	case: return false
 	}
 	return true
+}
+
+// Disc sectors into IOP memory.
+@(private = "file")
+cd_read_iop :: proc(lsn, sectors, at: u32) {
+	sector: [DISC_SECTOR]u8
+	for k in 0 ..< min(sectors, IOP_RAM_SIZE / DISC_SECTOR) {
+		disc_sectors(lsn + k, sector[:])
+		copy(iop_ram_at(at + k * DISC_SECTOR, DISC_SECTOR), sector[:])
+	}
 }
 
 // cdvdfsv SearchFile {file[0x24], path[256], EE address of the request,
