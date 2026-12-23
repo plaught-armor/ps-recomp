@@ -2187,29 +2187,39 @@ plot_block :: proc($P: typeid, ra: ^Raster, m: ^Prim_Mode, x, y: i32, r, g, b: i
 }
 
 @(private)
-draw_line :: proc($P: typeid, ra: ^Raster, m: ^Prim_Mode, a, b: Vertex) {
+draw_line :: proc($P: typeid, ra: ^Raster, m: ^Prim_Mode, a_, b_: Vertex) {
+	a, b := a_, b_
 	st := &ra.e.st
-	dx := b.x - a.x
-	dy := b.y - a.y
-	if abs(dx) >= 1024 || abs(dy) >= 512 {
+	if abs(b.x - a.x) >= 1024 || abs(b.y - a.y) >= 512 {
 		return
 	}
-	steps := max(abs(dx), abs(dy))
-	for i: i32 = 0; i <= steps; i += 1 {
-		x, y := a.x, a.y
-		r, g, bl := a.r, a.g, a.b
-		if steps > 0 {
-			x = a.x + dx * i / steps
-			y = a.y + dy * i / steps
-			if m.gouraud {
-				r = a.r + (b.r - a.r) * i / steps
-				g = a.g + (b.g - a.g) * i / steps
-				bl = a.b + (b.b - a.b) * i / steps
-			}
-		}
+	// As the GPU steps it: from the left end, in 32.32 with each step rounded
+	// away from 0, from the pixel's middle less a hair.
+	steps := i64(max(abs(b.x - a.x), abs(b.y - a.y)))
+	if a.x >= b.x && steps > 0 {
+		a, b = b, a
+	}
+	step :: proc(d: i32, n: i64) -> i64 {
+		v := i64(d) << 32
+		if n == 0 {return 0}
+		return (v - (n - 1) if d < 0 else v + (n - 1) if d > 0 else 0) / n
+	}
+	sx, sy := step(b.x - a.x, steps), step(b.y - a.y, steps)
+	px, py := i64(a.x) << 32 + 1 << 31 - 1024, i64(a.y) << 32 + 1 << 31
+	if b.y < a.y {py -= 1024}
+	c := [3]i32{a.r, a.g, a.b} * 4096 + 2048
+	dc: [3]i32
+	if m.gouraud && steps > 0 {
+		dc = [3]i32{b.r - a.r, b.g - a.g, b.b - a.b} * 4096 / i32(steps)
+	}
+	for _ in 0 ..= steps {
+		x, y := i32(px >> 32), i32(py >> 32)
 		if x >= st.x1 && x <= st.x2 && y >= st.y1 && y <= st.y2 {
-			plot_block(P, ra, m, x, y, r, g, bl)
+			plot_block(P, ra, m, x, y, c.r >> 12, c.g >> 12, c.b >> 12)
 		}
+		px += sx
+		py += sy
+		c += dc
 	}
 }
 
@@ -2624,6 +2634,10 @@ exec_rect :: proc(words: []u32) {
 		if m.raw {
 			r, g, b = 0x80, 0x80, 0x80
 		}
+		// Mirrored, the GPU starts at the odd texel of a pair.
+		if gpu.flip_x {u |= 1}
+	} else {
+		m.raw = false
 	}
 	w, h: i32
 	switch (op >> 3) & 3 {
