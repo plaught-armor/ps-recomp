@@ -128,6 +128,7 @@ event_handler_table := [io.Event]proc() {
 	.Timer0     = io.timer0_event,
 	.Timer1     = io.timer1_event,
 	.Timer2     = io.timer2_event,
+	.VBlank_End = io.vblank_end_event,
 }
 
 @(private)

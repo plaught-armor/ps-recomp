@@ -57,10 +57,27 @@ Video :: struct {
 	// Cycles of every field ended so far: the console time of the last
 	// vblank, which the host paces on.
 	elapsed: u64,
+	// The cycle the last vblank was due at, and the lines it lasts.
+	at:      u64,
+	blank:   u64,
+	// Video clocks per dot (GP1(08)'s width), for counter 0's dot clock.
+	dot:     u64,
 }
 
+// The video clocks of a line, and of them the ones outside the default
+// display range, the hblank.
+@(private)
+LINE_CLOCKS := [2]u64{3413, 3406}
+@(private)
+HBLANK_CLOCKS :: 3413 - 2560
+
 // NTSC until events_init, so a counter on hblank has a line before then.
-video := Video{line = LINE_NTSC}
+video := Video{line = LINE_NTSC, blank = BLANK_NTSC, dot = 8}
+
+@(private)
+BLANK_NTSC :: 263 - 240
+@(private)
+BLANK_PAL :: 314 - 256
 
 // The length of the next field in cycles, from the line and the field's
 // line count.
@@ -111,6 +128,9 @@ video_vblank :: proc(pal, interlace, odd: bool) -> u64 {
 	video.elapsed += video.field
 	video.last = video.field
 	line := pal ? LINE_PAL : LINE_NTSC
+	timers_vblank()
+	video.at = event_due
+	video.blank = pal ? BLANK_PAL : BLANK_NTSC
 	if line != video.line {
 		// The remainder is in the old line's units.
 		video.rem = video.rem * line.den / video.line.den
@@ -123,8 +143,9 @@ video_vblank :: proc(pal, interlace, odd: bool) -> u64 {
 			// Not before base: a write after the vblank was due, before
 			// run_events reached it.
 			at := max(event_due, t.base)
+			timer_latch(n, at)
 			t.value = timer_value_at(n, at)
-			t.base, t.phase, t.step = at, 0, timer_rate(n)
+			t.base, t.phase, t.step, t.latched = at, 0, timer_rate(n), 0
 			timer_reschedule(n, at)
 		}
 	}
@@ -147,6 +168,7 @@ Event :: enum {
 	Timer0,
 	Timer1,
 	Timer2,
+	VBlank_End,
 }
 
 EVENT_OFF :: max(u64)
@@ -162,8 +184,7 @@ clock_mul: u64 = 1
 // cycle; periodic ones take the new rate from their next period.
 clock_set :: proc(mul: u64) {
 	for n in 0 ..< len(timers) {
-		timers[n].value = timer_value(n)
-		timers[n].base, timers[n].phase = cpu.state.cycles, 0
+		timer_rebase(n, cpu.state.cycles)
 	}
 	clock_mul = mul
 	for n in 0 ..< len(timers) {
@@ -245,7 +266,7 @@ events_init :: proc() {
 	}
 	// NTSC progressive until the game sets a mode. elapsed stays: the host
 	// paces on it, and a restart must not move the vblanks it has due.
-	video = Video{line = LINE_NTSC, elapsed = video.elapsed}
+	video = Video{line = LINE_NTSC, elapsed = video.elapsed, at = cpu.state.cycles, blank = BLANK_NTSC, dot = 8}
 	video.field = video_field(false, false, false)
 	schedule(.VBlank, video.field)
 }
@@ -302,15 +323,21 @@ irq_check :: proc() {
 // --------------------------------------------------------------- root counters
 
 Timer :: struct {
-	mode:   u32,
-	target: u32,
+	mode:    u32,
+	target:  u32,
 	// Counter value at `base` cycles plus phase / step.den of a cycle, and
 	// cycles per tick. A tick of the hblank clock is a line, a fraction of
 	// cycles: its ticks fall between cycles, and phase keeps where.
-	value:  u32,
-	base:   u64,
-	phase:  u64,
-	step:   Period,
+	value:   u32,
+	base:    u64,
+	phase:   u64,
+	step:    Period,
+	// Ticks from base that the reached flags (mode bits 11 and 12) cover.
+	latched: u64,
+	// Held by its synchronization mode.
+	paused:  bool,
+	// One-shot mode has had its interrupt.
+	fired:   bool,
 }
 
 @(private)
@@ -321,7 +348,9 @@ timer_rate :: proc(n: int) -> Period {
 	src := (timers[n].mode >> 8) & 3
 	switch n {
 	case 0:
-		return {1, 1} // dot clock approximated by system clock
+		if src & 1 != 0 {
+			return {video.line.num * max(video.dot, 1), video.line.den * LINE_CLOCKS[int(video.line == LINE_PAL)]}
+		}
 	case 1:
 		if src & 1 != 0 {
 			return video.line
@@ -334,6 +363,193 @@ timer_rate :: proc(n: int) -> Period {
 	return {1, 1}
 }
 
+// The video mode's dots are `clocks` video clocks each.
+video_dots :: proc(clocks: u64) {
+	if video.dot == clocks {return}
+	now := cpu.state.cycles
+	timer_rebase(0, now)
+	video.dot = clocks
+	timers[0].step = timer_rate(0)
+	timer_reschedule(0, now)
+}
+
+// Count counter n from `at` on: its value, flags and part tick up to then
+// are kept, but the part tick is lost.
+@(private)
+timer_rebase :: proc(n: int, at: u64) {
+	t := &timers[n]
+	timer_latch(n, at)
+	t.value = timer_value_at(n, at)
+	t.base, t.phase, t.latched = at, 0, 0
+}
+
+// Set the reached flags for the values the counter showed up to cycle `at`.
+@(private)
+timer_latch :: proc(n: int, at: u64) {
+	t := &timers[n]
+	if timer_line_mode(n) != 0 {
+		if t.target != 0 && timer_line_peak(n) >= u64(t.target) {t.mode |= 0x800}
+		return
+	}
+	ticks := timer_ticks_at(n, at)
+	if ticks <= t.latched {return}
+	period := timer_period(n)
+	reached :: proc(t: ^Timer, v, ticks, period: u64) -> bool {
+		from := timer_shows(t, t.latched, period)
+		return ticks - t.latched >= timer_ticks_to(from, v, period)
+	}
+	if t.target != 0 && reached(t, u64(t.target), ticks, period) {t.mode |= 0x800}
+	if (period == 0x10000 || t.value > t.target) && reached(t, 0xffff, ticks, period) {t.mode |= 0x1000}
+	t.latched = ticks
+}
+
+// The value `ticks` ticks after base. A counter written past its target runs
+// through 0xffff once before the target counts.
+@(private)
+timer_shows :: proc(t: ^Timer, ticks, period: u64) -> u64 {
+	v := u64(t.value) + ticks
+	if u64(t.value) >= period {
+		if v < 0x10000 {return v}
+		v -= 0x10000
+	}
+	return v % period
+}
+
+@(private)
+timer_period :: proc(n: int) -> u64 {
+	return u64(timers[n].target) + 1 if timer_resets_at_target(n) else 0x10000
+}
+
+// ---- counter 0 against the lines, counter 1 against the fields
+
+// Counter 0's synchronization mode when it resets every line: 1, or 2 when
+// it runs in the hblank only; else 0.
+@(private)
+timer_line_mode :: proc(n: int) -> u32 {
+	if n != 0 || timers[0].mode & 1 == 0 {return 0}
+	m := timers[0].mode >> 1 & 3
+	return m if m == 1 || m == 2 else 0
+}
+
+// Units (1 / line.den cycles) from the start of the line at cycle `at`, whose
+// first part is its hblank, and the hblank's length.
+@(private)
+line_units :: proc(at: u64) -> (into, blank: u128) {
+	line := u128(video.line.num) * u128(clock_mul)
+	since := u128(at - min(video.at, at)) * u128(video.line.den)
+	return since % line, line * HBLANK_CLOCKS / 3413
+}
+
+// Counter 0's value in a mode timer_line_mode gives.
+@(private)
+timer_line_value :: proc(at: u64) -> u32 {
+	t := &timers[0]
+	into, blank := line_units(at)
+	if timer_line_mode(0) == 2 {into = min(into, blank)}
+	ticks := u64(into * u128(t.step.den) / (u128(t.step.num) * u128(clock_mul) * u128(video.line.den)))
+	return u32(ticks % timer_period(0))
+}
+
+// The highest value such a line shows.
+@(private)
+timer_line_peak :: proc(n: int) -> u64 {
+	t := &timers[n]
+	line := u128(video.line.num) * u128(clock_mul)
+	if timer_line_mode(n) == 2 {line = line * HBLANK_CLOCKS / 3413}
+	return u64(line * u128(t.step.den) / (u128(t.step.num) * u128(clock_mul) * u128(video.line.den)))
+}
+
+// Whether the field is in its vblank at cycle `at`.
+@(private)
+in_vblank :: proc(at: u64) -> bool {
+	return at < video_blank_end()
+}
+
+// The line the beam is on, from the end of the vblank, and whether it is in
+// the vblank.
+beam :: proc() -> (line: u64, blank: bool) {
+	at := cpu.state.cycles - min(video.at, cpu.state.cycles)
+	n := u64(u128(at) * u128(video.line.den) / u128(video.line.num * clock_mul))
+	return n - video.blank if n >= video.blank else 0, n < video.blank
+}
+
+@(private)
+video_blank_end :: proc() -> u64 {
+	return video.at + video.blank * clock_mul * video.line.num / video.line.den
+}
+
+// Counter n's state when its mode is written at cycle `at`.
+@(private)
+timer_sync_start :: proc(n: int, at: u64) {
+	t := &timers[n]
+	t.paused = false
+	if t.mode & 1 == 0 {return}
+	m := t.mode >> 1 & 3
+	switch n {
+	case 0:
+		if m == 3 {
+			// From the next hblank on.
+			into, _ := line_units(at)
+			line := u128(video.line.num) * u128(clock_mul)
+			t.base = at + u64((line - into + u128(video.line.den) - 1) / u128(video.line.den))
+		}
+	case 1:
+		switch m {
+		case 0: t.paused = in_vblank(at)
+		case 2: t.paused = !in_vblank(at)
+		case 3: t.paused = true
+		}
+		if m == 0 || m == 2 {
+			end := video_blank_end()
+			if at < end {
+				events[.VBlank_End] = end
+				cpu.next_event = min(cpu.next_event, end)
+			}
+		}
+	case 2:
+		t.paused = m == 0 || m == 3
+	}
+}
+
+// Hold or let go counter 1 at cycle `at`, from 0 when reset.
+@(private)
+timer1_gate :: proc(when_: u64, paused, reset: bool) {
+	at := max(when_, timers[1].base)
+	timer_rebase(1, at)
+	t := &timers[1]
+	t.paused = paused
+	if reset {t.value = 0}
+	timer_reschedule(1, at)
+}
+
+@(private)
+timers_vblank :: proc() {
+	t := &timers[1]
+	if t.mode & 1 == 0 {return}
+	end := event_due + (video.blank * clock_mul * video.line.num) / video.line.den
+	switch t.mode >> 1 & 3 {
+	case 0:
+		timer1_gate(event_due, true, false)
+		events[.VBlank_End] = end
+	case 1:
+		timer1_gate(event_due, false, true)
+	case 2:
+		timer1_gate(event_due, false, true)
+		events[.VBlank_End] = end
+	case 3:
+		if t.paused {timer1_gate(event_due, false, false)}
+	}
+}
+
+vblank_end_event :: proc() {
+	t := &timers[1]
+	if t.mode & 1 == 0 {return}
+	switch t.mode >> 1 & 3 {
+	case 0: timer1_gate(event_due, false, false)
+	case 2: timer1_gate(event_due, true, false)
+	}
+}
+
 @(private)
 timer_value :: proc(n: int) -> u32 {
 	return timer_value_at(n, cpu.state.cycles)
@@ -343,6 +559,9 @@ timer_value :: proc(n: int) -> u32 {
 @(private)
 timer_ticks_at :: proc(n: int, at: u64) -> u64 {
 	t := &timers[n]
+	if t.paused || at < t.base {
+		return 0
+	}
 	units := u128(at - t.base) * u128(t.step.den)
 	if units < u128(t.phase) {
 		return 0
@@ -361,15 +580,10 @@ timer_tick_units :: proc(n: int, k: u64) -> u128 {
 // The counter value at cycle `at`, not before base.
 @(private)
 timer_value_at :: proc(n: int, at: u64) -> u32 {
-	t := &timers[n]
-	ticks := timer_ticks_at(n, at)
-	v := u64(t.value) + ticks
-	if timer_resets_at_target(n) {
-		v %= u64(t.target) + 1
-	} else {
-		v &= 0xffff
+	if timer_line_mode(n) != 0 {
+		return timer_line_value(at)
 	}
-	return u32(v)
+	return u32(timer_shows(&timers[n], timer_ticks_at(n, at), timer_period(n)))
 }
 
 // Schedule counter n's next fire from cycle `now`.
@@ -378,7 +592,19 @@ timer_reschedule :: proc(n: int, now: u64) {
 	t := &timers[n]
 	e := Event(int(Event.Timer0) + n)
 	unschedule(e)
-	if t.mode & 0x30 == 0 {
+	if t.mode & 0x30 == 0 || t.paused || t.fired && t.mode & 0x40 == 0 {
+		return
+	}
+	if timer_line_mode(n) != 0 {
+		// Once a line, where the line shows the target.
+		if t.mode & 0x10 == 0 || t.target == 0 || timer_line_peak(n) < u64(t.target) {
+			return
+		}
+		into, _ := line_units(now)
+		at := u128(t.target) * u128(t.step.num) * u128(clock_mul) * u128(video.line.den) / u128(t.step.den) + 1
+		if at <= into {at += u128(video.line.num) * u128(clock_mul)}
+		events[e] = now + u64((at - into) / u128(video.line.den)) + 1
+		cpu.next_event = min(cpu.next_event, events[e])
 		return
 	}
 	// Due on a tick boundary counted from base: the part of a tick already
@@ -389,15 +615,13 @@ timer_reschedule :: proc(n: int, now: u64) {
 	// target: a period of target+1) or counts on through 0xffff. Each IRQ
 	// is due when the counter shows its value; reset at a target below
 	// 0xffff, the counter never shows 0xffff and overflow never comes.
-	period := u64(0x10000)
-	if timer_resets_at_target(n) {
-		period = u64(t.target) + 1
-	}
+	period := timer_period(n)
 	ticks := max(u64)
 	if t.mode & 0x10 != 0 && t.target != 0 {
 		ticks = timer_ticks_to(cur, u64(t.target), period)
 	}
-	if t.mode & 0x20 != 0 && period == 0x10000 {
+	past := cur >= period
+	if t.mode & 0x20 != 0 && (period == 0x10000 || past && cur != 0xffff) {
 		ticks = min(ticks, timer_ticks_to(cur, 0xffff, period))
 	}
 	if ticks == max(u64) {
@@ -411,9 +635,10 @@ timer_reschedule :: proc(n: int, now: u64) {
 }
 
 // Ticks until a counter at `cur` next shows `v`, a whole period when it
-// shows it now.
+// shows it now. Past its period, it wraps at 0x10000 first.
 @(private)
 timer_ticks_to :: proc(cur, v, period: u64) -> u64 {
+	if cur >= period {return v - cur if v > cur else 0x10000 - cur + v}
 	return v - cur if cur < v else period - cur + v
 }
 
@@ -429,22 +654,31 @@ timer_fire :: proc(n: int) {
 	// behind by that lateness at every fire, more the more often code runs
 	// long between event checks.
 	t := &timers[n]
-	t.value = timer_value_at(n, event_due)
-	// On the tick boundary itself, which for the hblank clock falls between
-	// cycles: a base at event_due would gain that fraction at every fire.
-	units := timer_tick_units(n, timer_ticks_at(n, event_due))
-	t.base += u64(units / u128(t.step.den))
-	t.phase = u64(units % u128(t.step.den))
-	if t.target != 0 && t.value == t.target {
-		t.mode |= 0x800
-	}
-	if t.value == 0xffff {
-		t.mode |= 0x1000
+	timer_latch(n, event_due)
+	if timer_line_mode(n) == 0 {
+		// The base moves up whole ticks, onto the tick boundary itself, which
+		// for the hblank clock falls between cycles: a base at event_due would
+		// gain that fraction at every fire.
+		ticks := timer_ticks_at(n, event_due)
+		value := timer_value_at(n, event_due)
+		units := timer_tick_units(n, ticks)
+		t.value = value
+		t.base += u64(units / u128(t.step.den))
+		t.phase = u64(units % u128(t.step.den))
+		t.latched = 0
 	}
 	if .Timer in core.trace.active {
 		core.tracef(.Timer, "timer%d fire mode=%x target=%x", n, t.mode, t.target)
 	}
-	irq_raise(Irq(u32(Irq.Timer0) + u32(n)))
+	// Toggle mode turns bit 10 over at each hit and interrupts when it goes
+	// to 0; pulse mode always does.
+	raise := true
+	if t.mode & 0x80 != 0 {
+		t.mode ~= 0x400
+		raise = t.mode & 0x400 == 0
+	}
+	t.fired = true
+	if raise {irq_raise(Irq(u32(Irq.Timer0) + u32(n)))}
 	// From the due cycle too: a fire already over runs in the same
 	// run_events, so a long run between checks misses none.
 	timer_reschedule(n, event_due)
@@ -465,6 +699,7 @@ timer_read :: proc(n: int, reg: u32) -> u32 {
 	case 0:
 		return timer_value(n)
 	case 4:
+		timer_latch(n, cpu.state.cycles)
 		m := timers[n].mode
 		timers[n].mode &= ~u32(0x1800)
 		return m
@@ -481,17 +716,38 @@ timer_write :: proc(n: int, reg, v: u32) {
 	}
 	switch reg {
 	case 0:
+		timer_rebase(n, cpu.state.cycles)
 		t.value = v & 0xffff
-		t.base, t.phase = cpu.state.cycles, 0
 	case 4:
 		t.mode = (v & 0x3ff) | 0x400
 		t.value = 0
-		t.base, t.phase = cpu.state.cycles, 0
+		t.base, t.phase, t.latched = cpu.state.cycles, 0, 0
 		t.step = timer_rate(n)
+		t.fired = false
+		timer_sync_start(n, cpu.state.cycles)
 	case 8:
+		// From here on: the count so far went by the old target.
+		if timer_line_mode(n) == 0 {timer_retarget(n)}
 		t.target = v & 0xffff
 	}
 	timer_reschedule(n, cpu.state.cycles)
+}
+
+// Move counter n's base to its last tick boundary, keeping the part tick, for
+// a change of target.
+@(private)
+timer_retarget :: proc(n: int) {
+	t := &timers[n]
+	now := cpu.state.cycles
+	if t.paused || now < t.base {return}
+	timer_latch(n, now)
+	ticks := timer_ticks_at(n, now)
+	value := timer_value_at(n, now)
+	units := timer_tick_units(n, ticks)
+	t.value = value
+	t.base += u64(units / u128(t.step.den))
+	t.phase = u64(units % u128(t.step.den))
+	t.latched = 0
 }
 
 // ---------------------------------------------------------------- DMA
@@ -577,21 +833,35 @@ dma_write :: proc(off, v: u32) {
 		case 4:
 			c.bcr = v
 		case 8:
-			c.chcr = v
-			if v & 0x01000000 != 0 && dma.dpcr & (8 << (n * 4)) != 0 {
-				dma_run(n)
-			}
+			// Only an ordering table's start, trigger and one more bit can be
+			// written, and it always steps backwards.
+			c.chcr = v & 0x51000000 | 2 if n == 6 else v & 0x71770703
+			dma_start(n)
 		}
 		return
 	}
 	switch off {
 	case 0x70:
+		// Turning a channel on starts the transfer its CHCR waits with.
+		was := dma.dpcr
 		dma.dpcr = v
+		for n in u32(0) ..< 7 {
+			if v &~ was & (8 << (n * 4)) != 0 {dma_start(n)}
+		}
 	case 0x74:
 		// Bits 24-30 acknowledge by writing 1.
 		dma.dicr = (dma.dicr & 0x7f000000 & ~(v & 0x7f000000)) | (v & 0x00ff803f)
 		dma_update_master()
 	}
+}
+
+// Run channel n if it is on and asked to. The ordering table's has no device
+// to request it, so it waits for its trigger bit.
+@(private)
+dma_start :: proc(n: u32) {
+	c := dma.ch[n].chcr
+	if dma.dpcr & (8 << (n * 4)) == 0 || c & 0x01000000 == 0 || n == 6 && c & 0x10000000 == 0 {return}
+	dma_run(n)
 }
 
 @(private)
@@ -615,7 +885,15 @@ dma_finish :: proc(n: u32) {
 	if .Dma in core.trace.active {
 		core.tracef(.Dma, "ch%d finish", n)
 	}
-	dma.ch[n].chcr &= ~u32(0x11000000)
+	c := &dma.ch[n]
+	c.chcr &= ~u32(0x11000000)
+	if c.chcr >> 9 & 3 == 1 {
+		// In blocks, the registers count along: the address ends past the
+		// data and no blocks are left.
+		words := (c.bcr & 0xffff) * (c.bcr >> 16) * 4
+		c.madr = (c.madr - words if c.chcr & 2 != 0 else c.madr + words) & 0xffffff
+		c.bcr &= 0xffff
+	}
 	dma.pending |= 1 << n
 	schedule(.Dma, 64)
 }
