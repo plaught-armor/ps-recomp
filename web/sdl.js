@@ -403,6 +403,10 @@ export class Sdl {
 				if (w) dv.setInt32(w, this.logical ? this.logical.w : 0, true);
 				if (h) dv.setInt32(h, this.logical ? this.logical.h : 0, true);
 			},
+			// Only for the pad the host draws itself (core.touch_ui); here the
+			// page draws it and lays the canvas out.
+			RenderSetScale: () => this.fail("SDL_RenderSetScale: not in the browser host"),
+			RenderSetViewport: () => this.fail("SDL_RenderSetViewport: not in the browser host"),
 			RenderSetIntegerScale: (_r, on) => {
 				this.integer = on ? 1 : 0;
 				return 0;
