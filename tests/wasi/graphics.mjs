@@ -211,7 +211,7 @@ const CASES = {
 		await page.close();
 		page = await library();
 		await pick(page, "auto");
-		await play(page, "Windward_Light_PS1.bin");
+		await play(page, "Windward_Light_PS1.cue");
 		await page.waitForTimeout(3000);
 		check(!(await log(page)).includes("WebGPU") && /a PS1 disc/.test(await draws(page)), "off: a PS1 disc is the processor's", await draws(page));
 		return page;

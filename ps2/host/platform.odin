@@ -480,10 +480,11 @@ vblank_work :: proc() {
 	if vblog[1] > 0 && frame >= vblog[0] && frame <= vblog[1] {vblog_line(w, h)}
 	core.state_host_frame(u64(frame))
 	when ODIN_ARCH == .wasm32 {
-		// The host's GPU became ready: it draws from the next frame on.
-		if gpu_later && gs.gss_live_ready() {
-			gpu_later = false
-			fmt.eprintfln("ps2: frame %d: %s", frame, gs.gss_live_start(gpu_bands) ? "the host's GPU draws the GS stream" : "the host's GPU did not answer: the software GS draws on")
+		// The host's GPU became ready, or is back after a loss: it draws from
+		// the next frame on.
+		if gpu_later && !gs.gss_live && gs.gss_live_ready() {
+			gpu_later = gs.gss_live_start(gpu_bands)
+			fmt.eprintfln("ps2: frame %d: %s", frame, gpu_later ? "the host's GPU draws the GS stream" : "the host's GPU did not answer: the software GS draws on")
 		}
 	}
 	if w > 0 && h > 0 {
