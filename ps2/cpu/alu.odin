@@ -258,7 +258,6 @@ fspecial :: #force_inline proc "contextless" (x: f32) -> bool {
 	return t != 0 && t - 0x00800000 >= 0x7f000000
 }
 
-@(private)
 to_f64 :: proc "contextless" (x: f32) -> f64 {
 	u := transmute(u32)x
 	switch u & 0x7f800000 {
@@ -324,7 +323,6 @@ fpu_slow :: proc "contextless" (op: Fpu_Op, a, b: f32) -> f32 {
 
 // The f64 value d cut to an EE float, every exponent a number: rounded
 // toward zero, past the largest value that, below 2^-126 a zero.
-@(private)
 rtz_ee :: proc "contextless" (d: f64) -> f32 {
 	b := transmute(u64)d
 	sign, e := u32(b >> 32) & 0x80000000, i32(b >> 52 & 0x7ff) - 1023 + 127
@@ -333,14 +331,17 @@ rtz_ee :: proc "contextless" (d: f64) -> f32 {
 	return transmute(f32)(sign | u32(e) << 23 | u32(b >> 29) & 0x7fffff)
 }
 
-// a + b as the EE adds: the operand with the smaller exponent loses the bits
-// below the other's last (all of them 24 or more exponents down), then the
-// sum, which f64 holds exactly, rounds toward zero.
+// a + b as the EE adds: the operand with the smaller exponent keeps one bit
+// below the other's last and loses the rest (all of them 25 or more
+// exponents down), then the sum, which f64 holds exactly, rounds toward
+// zero. The one bit shows in a difference: the EFU's sums (vu/lower/efu)
+// need it, and PCSX2 keeps it too; cpu/ee_fpu's results fit with and
+// without it.
 exact_add :: proc "contextless" (a, b: f32) -> f32 {
 	big, small := transmute(u32)a, transmute(u32)b
 	if small & 0x7f800000 > big & 0x7f800000 {big, small = small, big}
 	d := (big >> 23 & 0xff) - (small >> 23 & 0xff)
-	if d >= 24 {small &= 0x80000000} else if small & 0x7f800000 != 0 {small &~= (u32(1) << d) - 1}
+	if d >= 25 {small &= 0x80000000} else if d > 1 && small & 0x7f800000 != 0 {small &~= (u32(1) << (d - 1)) - 1}
 	return rtz_ee(to_f64(transmute(f32)big) + to_f64(transmute(f32)small))
 }
 

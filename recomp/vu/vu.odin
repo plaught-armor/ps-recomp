@@ -431,9 +431,6 @@ emit_lower :: proc(sb: ^strings.Builder, lw, pc: u32, mem: string, q := "v.q_nex
 		}
 		end_block(sb)
 	}
-	efu :: proc(sb: ^strings.Builder, fs: u32, p: string) {
-		fmt.sbprintfln(sb, "\t\t\t{{s := clamp4(vf[%d].f); v.p_next = %s}", fs, p)
-	}
 	interp :: proc(sb: ^strings.Builder, lw, pc: u32) -> bool {
 		fmt.sbprintfln(sb, "\t\t\tvu.vu%d_lower(0x%08x, 0x%04x)", lower_unit, lw, pc)
 		return true
@@ -560,28 +557,17 @@ emit_lower :: proc(sb: ^strings.Builder, lw, pc: u32, mem: string, q := "v.q_nex
 		case 0x3e: ilw(sb, L, it, fmt.tprintf("vi[%d]", is), mem) // ILWR
 		case 0x3f: isw(sb, L, it, fmt.tprintf("vi[%d]", is), mem) // ISWR
 		case 0x6c: fmt.sbprintfln(sb, "\t\t\tvu.vu1_xgkick(vi[%d])", is) // XGKICK
-		case 0x64: // MFP: no flags, clamped as the interpreter's put_raw
+		case 0x64: // MFP: no flags, P's word as it is
 			if ft == 0 || dest == 0 {return}
-			fmt.sbprint(sb, "\t\t\t{p := fclamp(v.p); ")
+			fmt.sbprint(sb, "\t\t\t{p := transmute(u32)v.p; ")
 			for on, k in L {
-				if on {fmt.sbprintf(sb, "vf[%d].f[%d] = p; ", ft, k)}
+				if on {fmt.sbprintf(sb, "vf[%d].u[%d] = p; ", ft, k)}
 			}
 			end_block(sb)
 		// The EFU, as the interpreter: the pending P, its wait set by
-		// emit_wait_pair, the operand clamped, the sums in the same order.
-		case 0x70: efu(sb, fs, "fclamp(s.x * s.x + s.y * s.y + s.z * s.z)") // ESADD
-		case 0x71: efu(sb, fs, "fdiv(1, s.x * s.x + s.y * s.y + s.z * s.z)") // ERSADD
-		case 0x72: efu(sb, fs, "math.sqrt(s.x * s.x + s.y * s.y + s.z * s.z)") // ELENG
-		case 0x73: efu(sb, fs, "frsqrt(1, s.x * s.x + s.y * s.y + s.z * s.z)") // ERLENG
-		case 0x74: efu(sb, fs, "math.atan(fdiv(s.y, s.x))") // EATANxy
-		case 0x75: efu(sb, fs, "math.atan(fdiv(s.z, s.x))") // EATANxz
-		case 0x76: efu(sb, fs, "fclamp(s.x + s.y + s.z + s.w)") // ESUM
-		case 0x78: efu(sb, fs, fmt.tprintf("math.sqrt(abs(s[%d]))", fsf)) // ESQRT
-		case 0x79: efu(sb, fs, fmt.tprintf("frsqrt(1, s[%d])", fsf)) // ERSQRT
-		case 0x7a: efu(sb, fs, fmt.tprintf("fdiv(1, s[%d])", fsf)) // ERCPR
-		case 0x7c: efu(sb, fs, fmt.tprintf("math.sin(s[%d])", fsf)) // ESIN
-		case 0x7d: efu(sb, fs, fmt.tprintf("math.atan(s[%d])", fsf)) // EATAN
-		case 0x7e: efu(sb, fs, fmt.tprintf("fclamp(math.exp(-s[%d]))", fsf)) // EEXP
+		// emit_wait_pair.
+		case 0x70 ..= 0x76, 0x78 ..= 0x7a, 0x7c ..= 0x7e:
+			fmt.sbprintfln(sb, "\t\t\tv.p_next = vu.vu_efu(0x%02x, vf[%d].u, %d)", (lw >> 4) & 0x7c | lw & 3, fs, fsf)
 		case: return interp(sb, lw, pc)
 		}
 	case: return interp(sb, lw, pc)

@@ -257,37 +257,6 @@ vu_clip :: #force_inline proc "contextless" (s: [4]u32, w: u32) -> (f: u32) {
 	return
 }
 
-// The EFU's sine (key 0x7c), arctangent (0x7d) and exp(-x) (0x7e) of the
-// clamped x: the series and coefficients the VU User's Manual gives, summed
-// with the VU's rounding. They are far from the functions outside the
-// ranges the manual allows, as on the console. Within them these agree with
-// ps2autotests vu/lower/efu in all but the last bits: the hardware's inner
-// steps are not known.
-vu_series :: proc (key: u32, x: f32) -> f32 {
-	ATAN :: [8]f32{0.999999344348907, -0.333298563957214, 0.199465364217758, -0.139085337519646, 0.096420042216778, -0.055909886956215, 0.021861229091883, -0.004054057877511}
-	SIN :: [5]f32{1, -0.166666567325592, 0.008333025500178, -0.000198074136279, 0.000002601886990}
-	EXP :: [6]f32{0.249998688697815, 0.031257584691048, 0.002591371303424, 0.000171562001924, 0.000005430199963, 0.000000690600018}
-	// x, x * step, x * step^2 ... times each coefficient, first to last.
-	sum :: proc(x, step: f32, c: [$N]f32) -> f32 {
-		s, p := ps2_mul(x, c[0]), x
-		for k in 1 ..< N {
-			p = cpu.fclamp(ps2_mul(p, step))
-			s = cpu.fclamp(ps2_add(s, cpu.fclamp(ps2_mul(p, c[k]))))
-		}
-		return s
-	}
-	switch key {
-	case 0x7c: return sum(x, cpu.fclamp(ps2_mul(x, x)), SIN)
-	case 0x7e:
-		s := cpu.fclamp(ps2_add(sum(x, x, EXP), 1))
-		s = cpu.fclamp(ps2_mul(s, s))
-		return cpu.fdiv(1, cpu.fclamp(ps2_mul(s, s)))
-	}
-	y := cpu.fdiv(ps2_add(x, -1), ps2_add(x, 1))
-	PI_4 :: 0h3f490fda // pi / 4, cut
-	return cpu.fclamp(ps2_add(sum(y, cpu.fclamp(ps2_mul(y, y)), ATAN), PI_4))
-}
-
 // VU0 macro instruction (COP2 with CO set).
 vu0_macro :: proc(w: u32) {
 	cpu.spin_dirty |= cpu.SPIN_SIDE // the spin skip's probe (ps2/spin.odin)
@@ -495,7 +464,7 @@ vu_op :: proc(v: ^Vu, w: u32, pc: u32 = VU_PC_MACRO) #no_bounds_check {
 	case 0x42: v.r = v.vf[fs].u[fsf] & 0x7fffff // VRINIT
 	case 0x43: v.r = (v.r ~ v.vf[fs].u[fsf]) & 0x7fffff // VRXOR
 	// Micro mode only from here on.
-	case 0x64: put_raw(v, ft, dest, splat(v.p)) // MFP
+	case 0x64: put_bits(v, ft, dest, transmute([4]u32)splat(v.p)) // MFP: P's word as it is
 	case 0x68: // XTOP (VU1 only)
 		if v != &vu1 {cpu.fatal("vu0: XTOP %08x does not exist on VU0", w)}
 		if it != 0 {v.vi[it] = u16(vifs[1].top)}
@@ -503,20 +472,10 @@ vu_op :: proc(v: ^Vu, w: u32, pc: u32 = VU_PC_MACRO) #no_bounds_check {
 	case 0x6c: // XGKICK (VU1 only)
 		if v != &vu1 {cpu.fatal("vu0: XGKICK %08x does not exist on VU0", w)}
 		vu1_xgkick(v.vi[is])
-	case 0x70: vu_p_issue(v, vclamp(cs.x * cs.x + cs.y * cs.y + cs.z * cs.z), 0x0) // ESADD
-	case 0x71: vu_p_issue(v, cpu.fdiv(1, cs.x * cs.x + cs.y * cs.y + cs.z * cs.z), 0x1) // ERSADD
-	case 0x72: vu_p_issue(v, math.sqrt(cs.x * cs.x + cs.y * cs.y + cs.z * cs.z), 0x2) // ELENG
-	case 0x73: vu_p_issue(v, cpu.frsqrt(1, cs.x * cs.x + cs.y * cs.y + cs.z * cs.z), 0x3) // ERLENG
-	case 0x74: vu_p_issue(v, vu_series(0x7d, cpu.fdiv(cs.y, cs.x)), 0x4) // EATANxy
-	case 0x75: vu_p_issue(v, vu_series(0x7d, cpu.fdiv(cs.z, cs.x)), 0x5) // EATANxz
-	case 0x76: vu_p_issue(v, vclamp(cs.x + cs.y + cs.z + cs.w), 0x6) // ESUM
-	case 0x78: vu_p_issue(v, math.sqrt(abs(cs[fsf])), 0x8) // ESQRT
-	case 0x79: vu_p_issue(v, cpu.frsqrt(1, cs[fsf]), 0x9) // ERSQRT
-	case 0x7a: vu_p_issue(v, cpu.fdiv(1, cs[fsf]), 0xa) // ERCPR
 	case 0x7b: // WAITP
-	case 0x7c: vu_p_issue(v, vu_series(0x7c, cs[fsf]), 0xc) // ESIN
-	case 0x7d: vu_p_issue(v, vu_series(0x7d, cs[fsf]), 0xd) // EATAN
-	case 0x7e: vu_p_issue(v, vu_series(0x7e, cs[fsf]), 0xe) // EEXP
+	case 0x70 ..= 0x76, 0x78 ..= 0x7a, 0x7c ..= 0x7e: // the EFU
+		key := (w >> 4) & 0x7c | w & 3
+		vu_p_issue(v, vu_efu(key, su, fsf), key - 0x70)
 	case:
 		cpu.fatal("vu%d: unknown op %08x", v == &vu1 ? 1 : 0, w)
 	}

@@ -413,6 +413,8 @@ exact :: proc() -> (fails: int) {
 	MACC :: [?]Macc {
 		{false, 0, 0x3f800000, 0x3fffffff, 0x3ffffffe, false},
 		{true, 0, 0x3f800000, 0x3fffffff, 0xbffffffe, false},
+		{true, 0x3f800000, 0x33800000, 0x3f800000, 0x3f7fffff, false}, // 1 - 2^-24: the one bit kept
+		{true, 0x3f800000, 0x33000000, 0x3f800000, 0x3f800000, false}, // 1 - 2^-25
 		{false, 0xffffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff, true},
 		{false, 0x7fffffff, 0x7fffffff, 0xffffffff, 0xffffffff, true},
 		{true, 0x7fffffff, 0x7fffffff, 0x7fffffff, 0xffffffff, true},

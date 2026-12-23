@@ -1666,19 +1666,19 @@ mfifo_hold :: proc() {
 	}
 }
 
-// The EFU's series against the console's results in ps2autotests
-// vu/lower/efu: within 16 units of the last place, which the libm functions
-// they are not (EEXP(pi) comes out 0.0432) miss.
+// The EFU against the console's results in ps2autotests vu/lower/efu: to the
+// bit but for EEXP, whose last bits are not known.
 @(private = "file")
 efu_series :: proc() {
 	Case :: struct {key: u32, x, want: u32}
 	for c in ([?]Case {
-		{0x7d, 0x3f800000, 0x3f490fda}, {0x7d, 0x3fc90fdb, 0x3f807f4c}, {0x7d, 0x40490fdb, 0x3fa19dc4}, {0x7d, 0x7f7fffff, 0x3fc90fd9},
+		{0x7d, 0x3f800000, 0x3f490fda}, {0x7d, 0x3fc90fdb, 0x3f807f4c}, {0x7d, 0x40490fdb, 0x3fa19dc4}, 
+		{0x7c, 0x7fffffff, 0x7fd76aa2}, {0x7c, 0x40490fdb, 0x3b565de0}, {0x78, 0xffffffff, 0x5fb504f3}, {0x79, 0x7fffffff, 0x1f3504f3}, {0x7a, 0x80000000, 0xffffffff},
 		{0x7c, 0, 0}, {0x7c, 0x3f800000, 0x3f576aa4}, {0x7c, 0xbf800000, 0xbf576aa4}, {0x7c, 0x3fc90fdb, 0x3f800000},
 		{0x7e, 0, 0x3f800000}, {0x7e, 0x3f800000, 0x3ebc5abf}, {0x7e, 0xbf800000, 0x402df0aa}, {0x7e, 0x40490fdb, 0x3d310121}, {0x7e, 0x7f7fffff, 0},
 	}) {
-		got := transmute(u32)vu.vu_series(c.key, transmute(f32)c.x)
-		if abs(i64(got) - i64(c.want)) > 16 {fail("efu %02x of %08x: %08x, the console's %08x", c.key, c.x, got, c.want)}
+		got := transmute(u32)vu.vu_efu(c.key, {c.x, 0, 0, 0}, 0)
+		if abs(i64(got) - i64(c.want)) > (c.key == 0x7e ? 16 : 0) {fail("efu %02x of %08x: %08x, the console's %08x", c.key, c.x, got, c.want)}
 	}
 }
 

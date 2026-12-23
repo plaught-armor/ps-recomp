@@ -995,63 +995,20 @@ quotient :: proc(a: ^native.Asm, key: u32) {
 	native.bind(a, store)
 }
 
-// The import of the EFU's sin, atan and exp, shared by both units:
-// proc(key, x: u32) -> u32.
+// The import of the EFU, shared by both units: proc(unit, lw: u32) -> u32.
 @(private = "file")
 EFU :: "vu.efu"
 
-// EFU op key (0x70-0x7e, not WAITP) of lw, as vu.vu_op runs it: P from the
-// clamped fs lanes, written at once, no flags. The arithmetic is inline, in
-// the interpreter's order; sin, atan and exp come from import vu.efu. Uses
-// A, B, C and LD, and keeps T.
+// EFU op lw (keys 0x70-0x7e, not WAITP), as vu.vu_op runs it: P from import
+// vu.efu (vu.vu_efu), written at once, no flags. Uses A, B, C and LD, and
+// keeps T.
 @(private = "file")
-efu :: proc(a: ^native.Asm, u: Unit, lw, key: u32) {
+efu :: proc(a: ^native.Asm, u: Unit, lw: u32) {
 	native.near_begin(a) // rounded to nearest, as the host's
 	defer native.near_end(a)
-	fs, fsf := (lw >> 11) & 31, (lw >> 21) & 3
-	lane :: proc(a: ^native.Asm, u: Unit, r: native.Reg, fs, k: u32) {
-		native.imp_load(a, r, IMPORTS[u][.Vf], 16 * fs + 4 * k)
-		native.fclamp_gpr(a, r, .C)
-	}
-	switch key {
-	case 0x70 ..= 0x73: // s.x * s.x + s.y * s.y + s.z * s.z
-		lane(a, u, .A, fs, 0)
-		native.float_op(a, .Fmul, .A, .A)
-		for k in u32(1) ..< 3 {
-			lane(a, u, .B, fs, k)
-			native.float_op(a, .Fmul, .B, .B)
-			native.float_op(a, .Fadd, .A, .B)
-		}
-	case 0x76: // s.x + s.y + s.z + s.w
-		lane(a, u, .A, fs, 0)
-		for k in u32(1) ..< 4 {
-			lane(a, u, .B, fs, k)
-			native.float_op(a, .Fadd, .A, .B)
-		}
-	case 0x74, 0x75: // EATANxy, EATANxz: fdiv(s.y or s.z, s.x)
-		lane(a, u, .A, fs, key == 0x74 ? 1 : 2)
-		lane(a, u, .B, fs, 0)
-		quotient(a, 0x38)
-	case:
-		lane(a, u, .A, fs, fsf)
-	}
-	switch key {
-	case 0x70, 0x76: // ESADD, ESUM
-		native.fclamp_gpr(a, .A, .C)
-	case 0x71, 0x73, 0x79, 0x7a: // ERSADD, ERLENG, ERSQRT, ERCPR: of 1
-		native.mov(a, .B, .A)
-		native.mov_imm(a, .A, 0x3f800000)
-		quotient(a, key == 0x71 || key == 0x7a ? 0x38 : 0x3a)
-	case 0x72: // ELENG: no abs, the sum is not negative
-		native.float_sqrt(a, .A)
-	case 0x78: // ESQRT
-		native.alu_imm(a, .And, .A, 0x7fffffff)
-		native.float_sqrt(a, .A)
-	case 0x74, 0x75, 0x7c ..= 0x7e: // EATANxy, EATANxz, ESIN, EATAN, EEXP
-		native.mov(a, .B, .A)
-		native.mov_imm(a, .A, key)
-		native.call(a, EFU, .A, .B)
-	}
+	native.mov_imm(a, .A, u32(u))
+	native.mov_imm(a, .B, lw)
+	native.call(a, EFU, .A, .B)
 	native.imp_store(a, IMPORTS[u][.Vf], .A, VU_P_NEXT) // P lands after the op's latency
 }
 
@@ -1977,11 +1934,10 @@ micro_lower :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int,
 			win := quad_addr(a, u, is, 0)
 			ilw_isw(a, u, key == 0x3f, dest, it)
 			window_end(a, win, lw, pc)
-		case 0x64: // MFP: no flags, clamped
+		case 0x64: // MFP: no flags, P's word as it is
 			if ft == 0 || dest == 0 {return}
 			land_pending(a, u, false)
 			native.imp_load(a, .A, vf, VU_P)
-			native.fclamp_gpr(a, .A, .C)
 			vf_put_gpr(a, u, ft, dest)
 		case 0x68, 0x69: // XTOP (VU1 only), XITOP: as emit_lower
 			if u == .VU0 && key == 0x68 {
@@ -2001,7 +1957,7 @@ micro_lower :: proc(a: ^native.Asm, u: Unit, lw, pc: u32, slow: ^map[string]int,
 			if t != nil {t.same = {}} // the lanes stay: the kick writes no VF
 			native.call(a, IMPORTS[u][.Xgkick], .A)
 		case 0x70 ..= 0x76, 0x78 ..= 0x7a, 0x7c ..= 0x7e: // the EFU
-			efu(a, u, lw, key)
+			efu(a, u, lw)
 		case: interp(a, u, lw, pc, slow, t)
 		}
 	case: interp(a, u, lw, pc, slow, t)
