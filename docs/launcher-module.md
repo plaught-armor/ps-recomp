@@ -195,11 +195,11 @@ itself is `1 / 1.16` of it.
 | 14, 15 | Select, Start, their words over them |
 | 16 | the hollow behind the d-pad or the face buttons |
 | 17, 18 | a stick's ring, its knob |
-| 19 | the Menu light, its word over it |
+| 19 | the Menu light, its word under it |
 | 20 | the pad's body, behind everything |
 
 `skin` 0 is black (a PS2 disc), 1 light grey (a PS1 disc); add 2 when it lies
-over the picture. `held` 1 is pressed.
+over the picture, and 4 to have the word of kinds 14 and 15 under them. `held` 1 is pressed.
 
 ## The same picture everywhere
 

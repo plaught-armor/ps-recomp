@@ -13,7 +13,7 @@ Room :: struct {
 	note:     string,
 	progress: f32, // 0 to 1, below 0 when it is not known
 	buttons:  [2]Room_Button,
-	chosen:   int, // of those buttons
+	chosen:   int, // of those buttons, -1 none until one is moved to
 	still:    bool, // the cubes stand
 	ms:       u64, // the time they are drawn at
 	at:       int, // the words' top, as last drawn
@@ -56,7 +56,7 @@ room_show :: proc(l: ^State, r: Room) {
 	l.room.back, l.room.w, l.room.h, l.room.box = was.back, was.w, was.h, was.box
 	l.room.key = 0
 	if was.on && r.on {
-		l.room.chosen = clamp(was.chosen, 0, max(room_count(r) - 1, 0))
+		l.room.chosen = min(was.chosen, max(room_count(r) - 1, 0))
 	}
 	l.view.onto = nil
 }
@@ -95,6 +95,9 @@ room_step :: proc(l: ^State, a: Action) -> Command {
 	case .Right, .Down:
 		l.room.chosen, l.room.key = (l.room.chosen + 1) % n, 0
 	case .Ok:
+		if l.room.chosen < 0 {
+			break
+		}
 		l.picked, l.turn = l.room.buttons[l.room.chosen].id, 0
 		return .Row
 	}
@@ -214,7 +217,7 @@ room_words :: proc(l: ^State, cv: Canvas) {
 	}
 	buf: [2]Rect
 	for b, i in room_buttons(l, buf[:]) {
-		draw_panel(lo, cv, b)
+		paint_button(cv, b, 3 * lo.u, lo.u, .Button)
 		if i == r.chosen {
 			paint_fill(cv, b, .White, 0.12)
 			paint_fill(cv, {b.x, b.y, max(pt(lo, 3), 2), b.h}, .Title)

@@ -29,8 +29,8 @@ Color :: enum u32 {
 	Grey_2       = 0x3a3a3a,
 	Grey_3       = 0x282828,
 	// A panel, top to bottom, and a caption's pill.
-	Panel        = 0x1c1c1f,
-	Panel_Low    = 0x121214,
+	Panel        = 0x19191b,
+	Panel_Low    = 0x151517,
 	Pill         = 0x1c1c1e,
 	// Cases.
 	Band_PS2     = 0x101c50,
@@ -39,11 +39,10 @@ Color :: enum u32 {
 	Strip_PS1    = 0x26272b,
 	Hinge        = 0x3a3b40,
 	Side_PS1     = 0xcfd2da,
-	Card         = 0x34363e,
-	Card_Low     = 0x1c1d22,
+	Card         = 0x2b2c32,
+	Card_Low     = 0x222328,
 	// Buttons.
-	Knob         = 0x4a4b50,
-	Knob_Low     = 0x17181b,
+	Button       = 0x26272a,
 	Cross        = 0x86a8f2,
 	Circle       = 0xf0626a,
 	Square       = 0xe58fc4,
@@ -59,13 +58,20 @@ Color :: enum u32 {
 	Pad_0_PS1    = 0xd2d1cd,
 	Pad_1_PS1    = 0xbdbcb8,
 	Pad_2_PS1    = 0xa3a29e,
-	Key_0        = 0x55565c,
-	Key_1        = 0x232428,
-	Key_2        = 0x151619,
-	Key_0_PS1    = 0x6b6b70,
-	Key_1_PS1    = 0x3d3d42,
-	Key_2_PS1    = 0x2c2c30,
-	Pad_Word     = 0xc6c8cf,
+	Key          = 0x303135,
+	Key_Low      = 0x2a2b2e,
+	Key_Held     = 0x141416,
+	Key_PS1      = 0x4b4b4f,
+	Key_Low_PS1  = 0x444448,
+	Key_Held_PS1 = 0x232326,
+	Key_Grey     = 0xcac9c5, // a PS1 disc's over the picture
+	Key_Low_Grey = 0xc0bfbb,
+	Key_Held_Grey = 0x4a4a47,
+	Stick        = 0x2b2c2f,
+	Stick_Dish   = 0x35363a,
+	Red          = 0xe23b34,
+	Pad_Mark     = 0xd2d3d9, // on a button
+	Pad_Word     = 0xc6c8cf, // on the body
 	Pad_Word_PS1 = 0x34343a,
 	// The loading room.
 	Glow         = 0x4f88e8,
@@ -671,7 +677,7 @@ draw_card :: proc(cv: Canvas, title: string, ps2_disc: bool, k: f32) {
 		paint_fill(cv, {0, 0, cv.w, top}, .Band_PS2)
 	}
 	if left > 0 {
-		paint_fill(cv, {left, 0, max(int(k), 1), cv.h}, .White, 0.16)
+		paint_fill(cv, {left, 0, max(int(k), 1), cv.h}, .White, 0.07)
 	}
 	size, pad := 11 * k, 5 * k
 	w := f32(cv.w - left) - 2 * pad
@@ -716,7 +722,7 @@ draw_case_edge :: proc(cv: Canvas, k: f32) {
 // one.
 draw_panel :: proc(lo: Layout, cv: Canvas, r: Rect, bad := false) {
 	paint_box_shadow(cv, r, 3 * lo.u, 14 * lo.u, 0.5, pt(lo, 4))
-	paint_box(cv, r, 3 * lo.u, .Panel, .Panel_Low, 0.95, 0 if bad else 0.25, max(lo.u, 1))
+	paint_box(cv, r, 3 * lo.u, .Panel, .Panel_Low, 0.95, 0 if bad else 0.18, max(lo.u, 1))
 	if bad {
 		// A bar down its left.
 		paint_fill(cv, {r.x, r.y, max(pt(lo, 3), 2), r.h}, .Bad)

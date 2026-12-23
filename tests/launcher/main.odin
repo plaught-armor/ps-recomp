@@ -317,7 +317,7 @@ main :: proc() {
 		rows("room", "step\tReading the disc\nstill\t1", wasm.room)
 		draw(ms)
 		rows("room", "", wasm.room)
-		for skin in 0 ..< 4 {
+		for skin in 0 ..< 8 {
 			for part in 0 ..< 21 {
 				for held in 0 ..< 2 {
 					pw, ph := 90 + si * 13 + part % 3 * 20, 90 + si * 7
