@@ -740,6 +740,12 @@ PLAYWRIGHT=<playwright's directory> node tests/wasi/save.mjs <page dir> out-save
 PLAYWRIGHT=<playwright's directory> node tests/wasi/kill.mjs <page dir> 120
 ```
 
+`tests/wasi/leave.mjs` leaves the phone's page in the middle of a disc four
+ways (hidden, pagehide, hidden from the open menu, hidden while the state
+before is written), ends the process once the run is held, and continues it
+from the start screen: `node tests/wasi/leave.mjs <page dir> out-leave
+<free disc that draws>...`.
+
 `tests/wasi/state.mjs` checks the states Continue goes on from: a run that
 went on from one is the same machine, byte for byte on a PS1 disc, as one
 that never stopped. In the page, `play.html?keep=<seconds>` keeps one that

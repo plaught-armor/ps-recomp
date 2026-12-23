@@ -48,7 +48,11 @@ The play page has a page of its own for a touch screen.
 
 - **Add a disc**, then **Play**. The disc is copied into the browser and made
   ready once, each with its progress; keep the page open. Later it is a tile
-  on the start screen, and **Continue** starts the last one played.
+  on the start screen. A tap goes on from where you were, if that is kept;
+  **Start over** starts the game anew. **Continue** (or **Play again**) at the
+  top is the last one played.
+- The menu, another app or the lock button pauses the game, which first
+  keeps your place: the browser may close the page while you are away.
 - On Android, **Install** adds the page as an app, with the discs you already
   added. On an iPhone or iPad, tap Share, then **Add to Home Screen**, before
   you add discs: the app there keeps its own.
