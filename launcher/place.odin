@@ -3,11 +3,13 @@
 // pad out with this, and answers touches where it says.
 //
 // Upright, from the top: the game's picture, L2 L1 and R1 R2 under it, the d-pad
-// and the four buttons, Select and Start between and below them, and the two
-// sticks at the bottom. Sideways: the shoulders in the upper corners, the d-pad
-// and the buttons under them, then the sticks; Select and Start low in the
-// middle. Beside a 4:3 picture the parts keep off it where the strips have room.
+// and the four buttons, the two sticks right under them, and a row of Select,
+// Menu and Start. Sideways: the shoulders in the upper corners, the d-pad and the
+// buttons under them, the sticks right under those; Select and Start low in the
+// middle. A thumb goes from a button to its stick without the hand moving. Beside a 4:3 picture the parts keep off it where the strips have room.
 package launcher
+
+import "core:math"
 
 // A part's middle and half its size, in the screen's pixels.
 Pad_Place :: struct {
@@ -43,6 +45,8 @@ STICK :: 52
 STICK_LEAST :: 36
 @(private = "file")
 THUMB :: 20 // L3, R3
+@(private = "file")
+NEAR :: 8 // from the d-pad's or the buttons' edge to the stick's ring
 
 // The places on a screen of w by h pixels, `inset` (top, right, bottom, left) of
 // them under a cutout or the system's bars. `density` is the pixels in a point
@@ -74,9 +78,9 @@ upright :: proc(p: ^Pad_Places, w, h: f32, inset: [4]f32, pt, size: f32, sticks:
 	u := min(size, w / 2 / (2 * FACE + 8))
 	top, bottom := inset[0], h - max(inset[2], 12 * pt)
 	high := w * 3 / 4
-	// Everything under the picture with the least between, but for the sticks.
-	NEED :: 10 + 2 * SHOULDER.y + 10 + 2 * FACE + 12 + 2 * SMALL.y
-	need: f32 = NEED + (12 + 2 * STICK_LEAST if sticks else 12 + 2 * SMALL.y)
+	// Everything under the picture with the least between.
+	NEED :: 10 + 2 * SHOULDER.y + 10 + 2 * FACE + 10 + 2 * SMALL.y
+	need: f32 = NEED + (NEAR + 2 * STICK_LEAST if sticks else 12 + 2 * SMALL.y)
 	room := bottom - top - high
 	if need * u > room {
 		u = room / need
@@ -92,48 +96,54 @@ upright :: proc(p: ^Pad_Places, w, h: f32, inset: [4]f32, pt, size: f32, sticks:
 	p.u = u
 	p.picture = {w / 2, top + high / 2, pw / 2, high / 2}
 
-	// What is left goes to the sticks first, then between the rows.
+	// What is left goes to the sticks first, then above and below the whole, so
+	// that the thumbs' parts stay together.
 	r: f32 = STICK_LEAST
 	free := max(room / u - need, 0)
 	if sticks {
-		r += min(free * 0.6, STICK - STICK_LEAST)
+		r += min(free / 2, STICK - STICK_LEAST)
 		free -= 2 * (r - STICK_LEAST)
-		if free < 0 {
-			r += free / 2
-			free = 0
-		}
 	}
 	half := w / 2 / u
 	// Each side's row of two, clear of the other's.
 	sw := min(SHOULDER.x, (half - 14 - 8 - 6) / 4)
-	y := top / u + high / u + 10 + min(free * 0.12, 12)
+	y := top / u + high / u + 10 + min(free * 0.35, 90)
 	shoulders(p, u, w, 14 + sw, 14 + 3 * sw + 8, y + SHOULDER.y, {sw, SHOULDER.y})
-	y += 2 * SHOULDER.y + 10 + min(free * 0.25, 40 if sticks else 90) + FACE
+	y += 2 * SHOULDER.y + 10 + min(free * 0.12, 24) + FACE
 	x := min(94, half - FACE - 3)
 	hands(p, u, w, x, x, y, CROSS, FACE)
-	y += FACE + 12 + min(free * 0.12, 16) + SMALL.y
-	put(p, .Select, w / 2 - 38 * u, y * u, SMALL * u)
-	put(p, .Start, w / 2 + 38 * u, y * u, SMALL * u)
+	y += FACE
 	if !sticks {
+		y += 12 + min(free * 0.12, 16) + SMALL.y
+		put(p, .Select, w / 2 - 38 * u, y * u, SMALL * u)
+		put(p, .Start, w / 2 + 38 * u, y * u, SMALL * u)
 		put(p, .Menu, w / 2, bottom - SMALL.y * u, {30, SMALL.y} * u)
 		return
 	}
-	// The sticks at the bottom, no lower than a thumb holds them well.
-	last := bottom / u - r - min(free * 0.2, 20)
-	// L3 and R3 beside them, over the menu's button.
-	inner := min(80 + r + 10 + THUMB, half - THUMB - 4)
-	at := inner - THUMB - 10 - r
-	p.sticks[0] = {at * u, last * u, r * u, r * u}
-	p.sticks[1] = {w - at * u, last * u, r * u, r * u}
-	put(p, .L3, inner * u, (last - r + THUMB) * u, THUMB * u)
-	put(p, .R3, w - inner * u, (last - r + THUMB) * u, THUMB * u)
-	put(p, .Menu, w / 2, (last + r - SMALL.y) * u, {30, SMALL.y} * u)
+	y += NEAR + r
+	at := x + 6
+	p.sticks[0] = {at * u, y * u, r * u, r * u}
+	p.sticks[1] = {w - at * u, y * u, r * u, r * u}
+	row := y + r + 10 + min(free * 0.08, 12) + SMALL.y
+	// Far enough that Menu has its whole target, the others' slack beside it,
+	target := PAD_TARGET / 2 * pt / u
+	// and clear of L3 and R3 where the player made them all larger.
+	across := max(min(86, half - 2 * THUMB - 4 - SMALL.x - 6), target + max(10, 10 * pt / u, target - SMALL.y) + SMALL.x + 1)
+	put(p, .Select, w / 2 - across * u, row * u, SMALL * u)
+	put(p, .Menu, w / 2, row * u, {30, SMALL.y} * u)
+	put(p, .Start, w / 2 + across * u, row * u, SMALL * u)
+	// L3 and R3 outside the sticks, low, by the edge.
+	out: f32 = THUMB + 4
+	apart := r + THUMB + 9
+	down := min(math.sqrt(max(apart * apart - (at - out) * (at - out), 0)), bottom / u - THUMB - y)
+	put(p, .L3, out * u, (y + down) * u, THUMB * u)
+	put(p, .R3, w - out * u, (y + down) * u, THUMB * u)
 }
 
 @(private = "file")
 sideways :: proc(p: ^Pad_Places, w, h: f32, inset: [4]f32, pt, size: f32, sticks: bool) {
-	// From the top: 12, a shoulder, 10 at least, the buttons, 31, a stick, 38.
-	u := min(size, (h - inset[0] - inset[2]) / (346 if sticks else 256))
+	// From the top: 12, a shoulder, 10 at least, the buttons, 8, a stick, 38.
+	u := min(size, (h - inset[0] - inset[2]) / (323 if sticks else 256))
 	p.u = u
 	high := min(h, w * 3 / 4)
 	p.picture = {w / 2, h / 2, high * 2 / 3, high / 2}
@@ -151,7 +161,7 @@ sideways :: proc(p: ^Pad_Places, w, h: f32, inset: [4]f32, pt, size: f32, sticks
 		x = edge / u + min(room / 2, 16 + c)
 		sw = min(sw, (room - 8) / 4)
 	}
-	cy := bottom / u - (221 if sticks else 130)
+	cy := bottom / u - (198 if sticks else 130)
 	// In the corners; on a tablet not out of a hand's reach.
 	sy := max(inset[0] / u + 31, cy - c - (60 if sticks else 160) - 19)
 	sx := max(x, edge / u + 2 * sw + 3)
