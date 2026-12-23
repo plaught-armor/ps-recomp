@@ -18,6 +18,12 @@
 // code once a blob compiled mid-run has it, else the interpreter. The entry
 // is the hook before a load, during and after, so a swap never unhooks.
 //
+// A mod's hooks (mod.odin) go over a port's: both are in the same tables,
+// and mod_install wraps what it finds there. They are not made of mod
+// chains, whose hooks are guest functions a mod brings, and whose keys hold
+// the hooked function's first words, which a page with none of the game's
+// code cannot: a port's hooks are procedures of the build itself.
+//
 // Only calls are hooked, and jumps to a hooked function from another, as in
 // recompiled code; a jump back to a function's own first word stays inside
 // it (interp_flat.odin flat_fn_target).
@@ -130,6 +136,19 @@ hook_adopt :: proc(addr: u32) -> ^Ovl_Entry {
 		return &list[len(list) - 1]
 	}
 	return nil
+}
+
+// The entry of the overlay site at addr, slot and id, for code that starts
+// with the words sig, made now rather than at its first call (mod_install).
+@(private)
+hook_sign :: proc(addr, slot, id: u32, sig: [4]u32) {
+	for k := hook_first[addr]; k != 0; k = hook_sites[k - 1].next {
+		s := &hook_sites[k - 1]
+		if s.adopted || s.slot != slot || s.id != id {continue}
+		register_overlay_funcs({{addr = addr, slot = slot, id = id, sig = sig, fn = s.fn}})
+		s.adopted = true
+		return
+	}
 }
 
 @(private = "file")
