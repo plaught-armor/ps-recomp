@@ -94,19 +94,22 @@ foot_device :: proc() -> core.Input_Device {
 	return dev
 }
 
-// The list's hints for a game with `discs` discs, or for the blank disc, and
-// with more rows than show, `paged`, what moves a page.
-list_hints :: proc(inserting: bool, discs: int, paged: bool, buf: []Hint) -> []Hint {
+// The list's hints for a game with `discs` discs, whose chosen one is there or
+// `missing` and cannot play, or for the blank disc, and with more rows than
+// show, `paged`, what moves a page.
+list_hints :: proc(inserting, missing: bool, discs: int, paged: bool, buf: []Hint) -> []Hint {
 	page := Hint{{.Page_Up, .Page_Down}, {.Pad_L2, .Pad_R2}, "Page", .Page_Down}
 	if inserting {
 		buf[0] = {{.Enter, .None}, {.Pad_A, .None}, "Insert a disc", .Ok}
 		buf[1] = page
 		return buf[:2 if paged else 1]
 	}
-	buf[0] = {{.Enter, .None}, {.Pad_A, .None}, "Play", .Ok}
-	buf[1] = {{.Key_S, .None}, {.Pad_Y, .None}, "Options", .Actions}
-	buf[2] = {{.Key_A, .None}, {.Pad_X, .None}, "Saves", .Saves}
-	n := 3
+	n := 0
+	if !missing {
+		buf[n], n = {{.Enter, .None}, {.Pad_A, .None}, "Play", .Ok}, n + 1
+	}
+	buf[n], n = {{.Key_S, .None}, {.Pad_Y, .None}, "Options", .Actions}, n + 1
+	buf[n], n = {{.Key_A, .None}, {.Pad_X, .None}, "Saves", .Saves}, n + 1
 	if discs > 1 {
 		buf[n], n = {{.Key_Bracket_L, .Key_Bracket_R}, {.Pad_L1, .Pad_R1}, "Disc", .Next_Disc}, n + 1
 	}
@@ -119,8 +122,8 @@ list_hints :: proc(inserting: bool, discs: int, paged: bool, buf: []Hint) -> []H
 // The settings screen's hints; `other` names the scope Tab and X switch to.
 settings_hints :: proc(other: string, buf: []Hint) -> []Hint {
 	buf[0] = {{.Enter, .None}, {.Pad_A, .None}, "Change", .Ok}
-	buf[1] = {{.Del, .None}, {.Pad_Y, .None}, "Clear", .Remove}
-	buf[2] = {{.Tab, .None}, {.Pad_X, .None}, other, .Menu}
+	buf[1] = {{.Tab, .None}, {.Pad_X, .None}, other, .Menu}
+	buf[2] = {{.Del, .None}, {.Pad_Y, .None}, "Clear", .Remove}
 	buf[3] = {{.Esc, .None}, {.Pad_B, .None}, "Back", .Back}
 	return buf[:4]
 }
@@ -145,7 +148,8 @@ Foot_Button :: struct {
 }
 
 // Where the foot's buttons are, in buf, and their words' size. The words shrink
-// until all fit; what still does not is left out from the end, whole.
+// until all fit; what still does not is left out from the end, whole, Back the
+// last to go.
 foot_buttons :: proc(l: ^Launcher, dev: core.Input_Device, buf: []Foot_Button) -> (out: []Foot_Button, size: f32) {
 	lo := l.layout
 	hb: [8]Hint
@@ -155,7 +159,7 @@ foot_buttons :: proc(l: ^Launcher, dev: core.Input_Device, buf: []Foot_Button) -
 	} else {
 		// A finger drags the grid, and needs no button to page.
 		paged := grid_lines(l) > lo.grid_rows && !(ODIN_PLATFORM_SUBTARGET == .Android && core.input_device() == .Keyboard)
-		hints = list_hints(launcher_inserting(l), len(l.games[l.game].discs) if len(l.games) > 0 else 0, paged, hb[:])
+		hints = list_hints(launcher_inserting(l), len(l.discs) > 0 && l.discs[l.sel].missing, len(l.games[l.game].discs) if len(l.games) > 0 else 0, paged, hb[:])
 	}
 	pad := 6 * lo.u // round each, for a finger
 	gap := 42 * lo.u - 2 * pad if lo.large else 10 * lo.u
@@ -183,6 +187,10 @@ foot_buttons :: proc(l: ^Launcher, dev: core.Input_Device, buf: []Foot_Button) -
 		} else if size > lo.foot * 0.72 {
 			size *= 0.94
 		} else {
+			// The way out stays.
+			if hints[n - 1].action == .Back {
+				hints[n - 2] = hints[n - 1]
+			}
 			n -= 1
 		}
 	}

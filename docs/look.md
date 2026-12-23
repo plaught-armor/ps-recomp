@@ -64,9 +64,9 @@ Text is at least 4.5 to 1 against what is behind it, its shadow not counted.
 
 ## The library
 
-**Background.** One smooth gradient at 170 degrees, with no bands: `#5a5a55` at
-0, `#4d4d4a` at 34 %, `#3a3a3a` at 72 %, `#282828` at the end. Over it a soft
-light: white at 6 %, 75 % by 36 % of the picture, at 34 %, 52 %. Dithered. It is
+**Background.** One smooth gradient at 170 degrees, with no bands: `#575752` at
+0, `#4c4c49` at 34 %, `#3a3a3a` at 72 %, `#282828` at the end. Over it a soft
+light: white at 5 %, 75 % by 32 % of the picture, at 34 %, 52 %. Dithered. It is
 dark enough for every word on it (4.5 to 1), so nothing is laid behind the
 header or the foot.
 
@@ -187,7 +187,8 @@ there is one, then each memory card: `Memory card 1` and `3 saves`, `1 save` or
 **Settings** (heading `Settings`, then the game's title or `All discs`). A row
 is the name at the left, the value at the right, and beside the value, small,
 where it comes from (under it on a narrow picture). Its foot: `Change` (cross),
-`Clear` (triangle), `This disc` or `All discs` (square), `Back` (circle).
+`This disc` or `All discs` (square), `Clear` (triangle), `Back` (circle). With
+no room for all, Clear goes first; it is in the action list too.
 
 **Leaving a game.** Heading `Back to the library?`, `Play since your last save
 is lost.`, then `Keep playing` and `Library`. On the web, where the place is

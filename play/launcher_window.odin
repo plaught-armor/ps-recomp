@@ -32,7 +32,8 @@ REPEAT_NEXT :: 80
 LONG_PRESS :: 500
 
 // Nothing pressed for this long, in ms, and the selected item stops turning,
-// the next time it faces front: an open launcher then draws nothing.
+// the next time it faces front, and the icons with it: an open launcher then
+// draws nothing.
 @(private = "file")
 REST_AFTER :: 60_000
 
@@ -46,7 +47,6 @@ WINDOW_W :: 960
 @(private = "file")
 WINDOW_H :: 720
 
-@(private = "file")
 Window :: struct {
 	win:      ^sdl.Window,
 	renderer: ^sdl.Renderer,
@@ -261,6 +261,12 @@ window_wait :: proc(w: ^Window, l: ^Launcher) -> Action {
 	if !sdl.WaitEventTimeout(&e, timeout) {
 		return .None
 	}
+	return window_event(w, l, e)
+}
+
+// What event e does. With no window (w.win nil, a test) a point of the mouse
+// is the picture's.
+window_event :: proc(w: ^Window, l: ^Launcher, e: sdl.Event) -> Action {
 	core.input_event(e) // controller hotplug
 	#partial switch e.type {
 	case .KEYDOWN, .CONTROLLERBUTTONDOWN, .CONTROLLERAXISMOTION, .MOUSEBUTTONDOWN, .MOUSEMOTION, .MOUSEWHEEL, .DROPFILE, .WINDOWEVENT:
@@ -491,6 +497,9 @@ release :: proc(w: ^Window, a: Action) {
 // A window point as a picture point (they differ on a high-density display).
 @(private = "file")
 mouse_x :: proc(w: ^Window, x: i32) -> int {
+	if w.win == nil {
+		return int(x)
+	}
 	ww, wh: i32
 	sdl.GetWindowSize(w.win, &ww, &wh)
 	return int(x) * w.w / max(int(ww), 1)
@@ -498,6 +507,9 @@ mouse_x :: proc(w: ^Window, x: i32) -> int {
 
 @(private = "file")
 mouse_y :: proc(w: ^Window, y: i32) -> int {
+	if w.win == nil {
+		return int(y)
+	}
 	ww, wh: i32
 	sdl.GetWindowSize(w.win, &ww, &wh)
 	return int(y) * w.h / max(int(wh), 1)

@@ -34,8 +34,8 @@ Color :: enum u32 {
 	Shadow       = 0x18181a,
 	// The grey: from the upper left to the lower right. Its lightest is what
 	// the words on it can stand (4.5 to 1).
-	Grey_0       = 0x5a5a55,
-	Grey_1       = 0x4d4d4a,
+	Grey_0       = 0x575752,
+	Grey_1       = 0x4c4c49,
 	Grey_2       = 0x3a3a3a,
 	Grey_3       = 0x282828,
 	// A panel, top to bottom, and a caption's pill.
@@ -195,7 +195,7 @@ view_size :: proc(v: ^View, w, h: int) {
 	}
 	fw, fh := f32(w), f32(h)
 	// A soft light in the middle of the games, clear of the words above.
-	paint_light(cv, 0.34 * fw, 0.52 * fh, 0.75 * fw, 0.36 * fh, .White, 0.06)
+	paint_light(cv, 0.34 * fw, 0.52 * fh, 0.75 * fw, 0.32 * fh, .White, 0.05)
 }
 
 // Everything but the moving items' place in their motion, as one number.
@@ -226,7 +226,7 @@ draw_all :: proc(l: ^Launcher, cv: Canvas, still: bool) {
 	if l.screen == .List {
 		b := strings.builder_make(context.temp_allocator)
 		discs := len(l.games[l.game].discs) if len(l.games) > 0 else 0
-		fmt.sbprint(&b, l.view.age, int(foot_device()), int(core.input_device()), launcher_inserting(l), min(discs, 2), grid_lines(l) > lo.grid_rows, lo.u)
+		fmt.sbprint(&b, l.view.age, int(foot_device()), int(core.input_device()), launcher_inserting(l), len(l.discs) > 0 && l.discs[l.sel].missing, min(discs, 2), grid_lines(l) > lo.grid_rows, lo.u)
 		if key := hash.fnv64a(b.buf[:]) | 1; key != l.view.base_key {
 			base := Canvas{l.view.base, lo.w, lo.h}
 			copy(base.px, l.view.back)

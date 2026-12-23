@@ -407,7 +407,7 @@ launcher_resize :: proc(l: ^Launcher, w, h: int, dpi: f32 = 0) {
 	if lo.large {
 		base, gap = 1.5, 32
 	}
-	base = min(base, pitch / 118)
+	base = min(base, pitch / CASE_BLOCK)
 	k := base
 	room := foot - 10 - list + gap
 	rows := max(int(room / (CELL * k + gap)), 1)
@@ -998,10 +998,10 @@ grid_cell :: proc(l: ^Launcher, i: int) -> (x, y: int) {
 
 // Whether item i moves: the selected one turns, a PS1 icon plays its frames.
 launcher_moves :: proc(l: ^Launcher, i: int) -> bool {
-	if i >= len(l.icons) || l.icons[i].kind == .None {
+	if i >= len(l.icons) || l.icons[i].kind == .None || l.rest {
 		return false
 	}
-	if i == l.game && !l.insert && !l.rest {
+	if i == l.game && !l.insert {
 		return true
 	}
 	return icon_pace(l.icons[i].frames) > 0 && l.icons[i].kind == .PS1
@@ -1020,7 +1020,10 @@ launcher_next_frame :: proc(l: ^Launcher) -> int {
 	next := -1
 	for i in first ..< min(first + lo.cols * lo.grid_rows, len(l.icons)) {
 		per := icon_pace(l.icons[i].frames) if l.icons[i].kind == .PS1 else 0
-		if l.icons[i].kind != .None && i == l.game && !l.insert && !l.rest {
+		if l.rest {
+			break
+		}
+		if l.icons[i].kind != .None && i == l.game && !l.insert {
 			// Every frame pace is a multiple of the spin's.
 			per = SPIN_VBLANKS
 		}
