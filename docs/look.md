@@ -1,14 +1,45 @@
 # The look
 
 One design for everything people see: the native launcher (desktop and the
-Android app, one code), its touch controls, and the web page. The launcher is
-its source. The console's memory card browser and a glass room are the idea;
-every shape is drawn by this project. No maker's logo, sound, font or startup
-sequence. Say **PS1 disc** and **PS2 disc**.
+Android app, one code), its touch controls, and the web page, which runs the
+same launcher as [a module](launcher-module.md). `launcher/` is its source.
+
+It is drawn as a console of the time drew its own menu: a real scene of few
+polygons, lit at their corners, with small soft textures, in a small picture
+shown as large as the screen. The console's memory card browser and a glass room
+are the idea; every shape is drawn by this project. No maker's logo, sound, font
+or startup sequence. Say **PS1 disc** and **PS2 disc**.
 
 Desktop, Android and web differ only in the number of columns, the size, the
 touch controls, and what a platform cannot do. What a platform cannot do is
 left out, never shown disabled or faked.
+
+## The renderer
+
+`launcher/scene.odin` draws everything that is not a letter or a flat panel:
+triangles with a colour at each corner, a texture of 64 to 128 on a side, and
+perspective. No image files: grain, fog, smoke and glass are made by code.
+
+| | PS2 | PS1 |
+|---|---|---|
+| Where | the menu, the loading room, a PS2 disc's touch controls | a PS1 disc's touch controls |
+| Corners | where they are | on whole pixels |
+| Textures | smoothed | not smoothed, and bent (no perspective) |
+| Colours | 24 bits | 15 bits, dithered 4 by 4 |
+| A round thing | 20 to 28 sides | 12 sides |
+
+Edges are not smoothed: faint steps are part of it. Open seams are not.
+
+**The picture** is about as large as a console's, not the screen's: 512 across
+on a phone upright, 854 or so when wide, more where the smallest letters would
+need it (`picture_size`). The host shows it over the whole window, smoothed.
+Letters are drawn into the same picture.
+
+**Cost.** The menu's ground, its words, each case and the disc are drawn once and
+kept; a frame redraws the rectangle that changed, and at rest nothing. One
+desktop core took 0.3 to 0.7 ms a frame while a case swings, 0.6 to 1.2 ms after
+a key, and 0.7 to 3.8 ms a frame in the loading room (`-o:speed`). It has not
+been timed on a phone.
 
 ## Sizes
 
@@ -43,11 +74,11 @@ neither has is an empty box, never nothing.
 Files: `core/fonts/Inter-Regular.ttf`, `core/fonts/Inter-Bold.ttf`,
 `core/fonts/MPLUS1p-Regular.ttf`.
 
-On the grey, letters have a hard shadow `#18181a` 2 down (1 under 16 points)
-and a soft one, black at half, 6 wide. A title too long is cut with an
-ellipsis, on its second line.
+Letters have one hard shadow, `#18181a`, 2 pixels of the small picture right and
+down, and nothing soft. A title too long is cut with an ellipsis, on its second
+line.
 
-Text is at least 4.5 to 1 against what is behind it, its shadow not counted.
+Text is at least 4.5 to 1 against what is behind it, its shadow not counted; a button's coloured shape 3 to 1.
 
 ## Colours
 
@@ -58,48 +89,42 @@ Text is at least 4.5 to 1 against what is behind it, its shadow not counted.
 | Title | `#f0d048` | the selected title, panel headings, the chosen row's edge |
 | Bad | `#ffc4c4` | a missing disc, Remove, an error |
 | Cross | `#86a8f2` | |
-| Circle | `#f0626a` | |
+| Circle | `#f26d73` | |
 | Square | `#e58fc4` | |
 | Triangle | `#4fc9a4` | |
 
 ## The library
 
-**Background.** One smooth gradient at 170 degrees, with no bands: `#575752` at
-0, `#4c4c49` at 34 %, `#3a3a3a` at 72 %, `#282828` at the end. Over it a soft
-light: white at 5 %, 75 % by 32 % of the picture, at 34 %, 52 %. Dithered. It is
-dark enough for every word on it (4.5 to 1), so nothing is laid behind the
-header or the foot.
+**Background.** Fog on a sheet of 8 by 12 squares, lit at their corners from the
+upper left, darker to the lower right. It is as light as the words on it can
+stand (4.5 to 1), so nothing is laid behind the header or the foot. It does not
+move.
 
 **Header.** Left: `Your games`, then the count: `4 PS2, 3 PS1`, or with one
 kind `7 PS2 discs`, and `0 discs`. A set of discs is one. Right: the selected
 game's title in yellow, up to 2 lines (one that needs more is written at 78 %
-first), then `PS2 disc` or `PS1 disc`, the serial, `disc 1 of 2`, the check's
-result (`compat: not run`, `compat: ...`; not on the web, which has no check),
-`missing`. Two spaces and no comma between them; on a narrow picture 2 lines.
+first), then `PS2 disc` or `PS1 disc`, the serial, `disc 1 of 2`, how its
+[check](compat.md) ended in plain words (`Not tried yet`, `Ran in the automatic
+check`, `Froze in the automatic check`; nothing for a game that was played but
+never checked, nor on the web, which has no check), `missing`. Two spaces and no comma between them; on a narrow picture 2 lines.
 
 **Grid.** Cells share the width inside the margin (10 on a phone, 192 a cell at
 most in a window, centred on the picture). A cell is 138 high on a phone with
 12 between rows; 200 with 32 between in large text. When the games need more
 rows than fit, a wide window makes the cells smaller until 3 rows fit.
 
-**Case.** PS2: 82 by 117, blue. PS1: 104 by 104, a black left edge. Times 1.5
-in large text. Depth 12.
+**Case.** A box with a front, four sides and a back. PS2: 84 by 120 and 13 deep,
+blue. PS1: 104 by 104 and 9 deep, light grey, a black strip with ridges down the
+front's left. Times 1.5 in large text.
 
-- PS2 front: a band `#101c50` 9 high on top, the cover under it. Its sides
-  `#3558d0` to `#1e3c9c`, top to bottom.
-- PS1 front: a strip `#26272b` 12 wide on the left. Left side `#3a3b40`, right
-  side `#cfd2da`.
-- An inner shadow 14 wide, black at 30 %, and a line of white at 14 % round the
-  front.
-- A PS2 cover is shown whole and brings its own top strip, so the launcher draws
-  the band only on a front without a cover. (The web page may keep it.)
-- No cover: a dark front, `#2b2c32` to `#222328`, the title in Bold in the
-  middle.
+- The front is the cover, whole. A PS2 front without one has a band `#14235e`
+  on top; a front without a cover is dark, `#2b2c32` to `#222328`, with the title
+  in Bold in the middle.
+- A thin line of the case's colour is round the front.
 
-**Swing.** The selected case only: seen from a little above (4 degrees), 30
-degrees each way and back in 6 s, easing at the ends, in perspective from 620
-away. Save icons turn a full turn in 6 s. The others face front and do not
-move.
+**Swing.** The selected case only: 26 degrees each way and back in 6 s, easing at
+the ends, in perspective from 900 away. Save icons turn a full turn in 6 s. The
+others stand turned 14 degrees, so that a side shows, and do not move.
 
 **Glow.** Behind the selected item: white, 69 % in the middle, 23 % at 45 % of
 the way, none at the edge; 24 higher and lower than the cell, 14 wider.
@@ -116,8 +141,8 @@ are. A finger drags the rows.
 **At rest.** After a minute with nothing pressed the case stops when it next
 faces front, and nothing is drawn until something is pressed.
 
-**Insert a disc.** Always the last item: a blank disc 100 across (times 1.5),
-light blue sectors, a grey hub, a hole. Its caption `Insert a disc` is under
+**Insert a disc.** Always the last item: a blank disc of 28 sides,
+leaning a little, two fans of colours on it, a hub, a hole. Its caption `Insert a disc` is under
 it on a dark pill, `#1c1c1e` at 88 %. It opens the file picker. A desktop
 window has none, and says:
 `Drop a disc image (.cue, .iso or .bin), or a folder of them, on this window.`
@@ -145,24 +170,24 @@ rows than fit add Page where there is room and no finger to drag with.
 | `Page` | L2 R2 | LT RT | ZL ZR | PgUp PgDn |
 | `Back` | circle | B | its letter | Esc |
 
-Every button is matte plastic: one flat colour, a thin dark edge (1 point of
-black at half), and a small soft shadow (2 down, 3 soft, black at a third). No
-bright spot and no light rim; an earlier build had both and looked glossy.
+Every button is a piece of black plastic: a low solid with cut corners, a grain,
+lit softly from the upper left, never glossy (an earlier build had bright spots
+and a rim, and looked it). It goes down while a finger holds it.
 
-A button of the foot is a disc 30 across, `#26272a`, and the shape in its
-colour with round ends, 2.6 of 24 thick. A letter is in the pad's colour. A
-keyboard key is the same material with a corner of 6. The buttons are those of
-the device used last. Each is a button for a finger and the mouse as well.
+A button of the foot is 30 across, 20 sides, the shape on it in its colour with
+round ends. A letter is in the pad's colour. A keyboard key is a slab of the same
+plastic. The buttons are those of the device used last. Each is a button for a
+finger and the mouse as well.
 
 A phone puts them across the width; a window from the left margin, 42 apart.
 
 ## Panels
 
 Options, Saves, settings, the action list, questions, errors and notices are
-one panel: `#19191b` to `#151517`, 95 % opaque, a line of white at 18 % round
-it, corners of 3, a soft shadow; everything behind it under black at 65 %. 18
-inside. At most 480 wide. The heading is yellow; the line under it, soft, is the
-game. A row is 48 high; the chosen one is white at 12 % with a yellow bar 3
+one panel of dark smoke, 93 % opaque, square corners, a light line along its top
+and left and a faint one along the others, a hard shadow; everything behind it
+under black at 65 %. 18 inside. At most 480 wide. The heading is yellow; the line
+under it, soft, is the game. A row is 48 high; the chosen one is white at 12 % with a yellow bar 3
 wide on its left. Rows that remove something are in the Bad colour.
 
 **Options** (heading `Options`, then the game's title). Rows, each where the
@@ -197,8 +222,8 @@ no room for all, Clear goes first; it is in the action list too.
 is lost.`, then `Keep playing` and `Library`. On the web, where the place is
 kept, the pause panel stands for it.
 
-**A notice** is a small panel above the foot, one or two lines, until the next
-press.
+**A notice** is a small panel above the foot, or on a phone above the version
+notice, one or two lines, until the next press.
 
 **An error** is a notice with the Bad colour on its line: what happened, then
 what to do. A game that stopped: `The game stopped: ` and the last line it
@@ -206,15 +231,14 @@ printed.
 
 ## The loading room
 
-Shown while a disc is read or made ready, and only then. Dark blue, a light in
-the middle: `#2a5fd0` at 0, `#12307c` at 30 %, `#060f33` at 62 %, `#01030d` at
-the end, 60 % by 34 % of the picture, at 50 %, 46 %; on a picture wider than
-high, 34 % by 60 %. Seven cubes of glass, one large in the middle, turn slowly,
-a turn in 14 to 32 s. A face is `#dff1ff` at 40 % to `#7fb2ff` at 13 % to
-`#1c4bb0` at 33 %, corner to corner, with a line `#cfe6ff` at 40 %.
+Shown while a disc is read or made ready, and only then. Smoke in a dark blue
+light. Seven cubes of glass, one large in the middle, turn slowly, a turn in 14
+to 32 s. They are light added to light: each side a cloudy texture that slides as
+the cube turns, brighter the more it faces the light, with a bright strip along
+its edges.
 
-Under them, on a phone or in a window: the step at 19 points in `#dcebff` with
-a blue glow, and the title at 14 in `#8fb2e8`.
+Under them, on a phone or in a window: the step at 20 points in `#dcebff`, and
+the title at 14 in `#8fb2e8`, with a hard shadow.
 
 | Step | When |
 |---|---|
@@ -223,41 +247,47 @@ a blue glow, and the title at 14 in `#8fb2e8`.
 | `Starting the game` | the game's own window is next |
 
 A progress line only where the progress is known. The work comes first: the
-room takes at most 3 % of one processor core, by drawing less often.
+room takes at most 3 % of one processor core, by drawing less often. Natively
+`play/loading.odin` shows it while a game is converted (its **Stop** and Esc go
+back to the list).
 
-## The controllers
+## The touch controls
 
-Where the buttons are, and where they answer, is each platform's own (natively
-`core/touch.odin`, on the web `web/pad.js`). Only this is shared.
+`launcher/place.odin` says where they are and `launcher/pad.odin` draws them, for
+the Android app and the page alike. The page's editor moves them from there. A
+finger's rules are each platform's own (`core/touch.odin`, `web/pad.js`).
 
-| | PS2 disc | PS1 disc |
-|---|---|---|
-| Body (upright) | `#2a2b2f` to `#17181b` at 40 % to `#0e0f11` | `#d2d1cd` to `#bdbcb8` at 45 % to `#a3a29e` |
-| Button, top to bottom | `#303135` to `#2a2b2e` | `#4b4b4f` to `#444448` |
-| Button held | `#141416` | `#232326` |
-| Words and arrows on a button | `#d2d3d9` | `#d2d3d9` |
-| Words on the body | `#c6c8cf` | `#34343a` |
+**Upright**, from the top: the game's picture, clear of a cutout; L2 L1 and R1
+R2; the d-pad and the four buttons; Select and Start in the middle under them; the
+two sticks, with L3 and R3 beside them. A short phone has smaller sticks first,
+then smaller parts, and only then a smaller picture.
 
-- The d-pad is four keys, each pointing at the middle, with a small full arrow;
-  they and the face buttons, with the shapes in their colours, are each in a
-  shallow round well: black at 11 %, and the shadow of its upper edge.
-- A stick's knob is `#2b2c2f` on both, all but flat: a faint ring of `#35363a`
-  at 80 % of the way out is its dish.
-- Menu is a small red bar, `#e23b34`, with little of its light round it.
-- L1, L2, R1, R2 have corners of 9. Select is a small bar, Start a small
-  triangle pointing right. L3 and R3 are round.
-- **Pressed**: the button is darker and a point lower, its shadow is gone, and
-  its shape is larger and stronger, its word white.
-- **Over the picture** (a phone on its side, or a picture that leaves the pad no
-  room): no body, and the game shows through the buttons: a black one is at
-  74 %, a grey one at 60 %, a pressed one at 88 %. Shapes and words are at 92 %:
-  on the black beside a 4:3 picture they could not be made out. A PS1 disc's
-  buttons there are light grey (`#cac9c5` to `#c0bfbb`, held `#4a4a47`), their
-  shapes with a black edge and their words black, as there is no grey body to
-  tell them by.
-- **Upright**, where the picture leaves room above and below, the body is all
-  round it. Where Select stands over Start, their words are under them, and
-  there are no wells: they would meet.
+**On its side**: L2 L1 and R1 R2 in the upper corners, the d-pad and the buttons
+under them, then the sticks, L3 and R3 in the lower corners, Select and Start low
+in the middle. Where the strips beside a 4:3 picture have room (108 points and
+the edge), everything but Select and Start is off the picture.
+
+- No part is over another, and a finger has at least 44 points for each.
+- The sticks are always there. A finger anywhere on a side's half that is on no
+  button takes that side's stick from where it lands: nothing leans until it
+  moves. Near the stick it leans where it stands; far from it, it is drawn under
+  the finger until lifted. A pad without sticks has none, nor L3 and R3.
+- A port's own buttons ([porting](porting.md)) keep the d-pad and the picture
+  where they were laid out for.
+
+**The parts** are the buttons and sticks of a controller, without its body: small
+models in plastic with a grain, black for a PS2 disc, grey for a PS1 disc, lit from
+the upper left. They are drawn once for each state, 560 pixels to the screen's
+short side (400 for PS1), and shown larger.
+
+- **Pressed**, a part goes down and its shadow shrinks. A stick's cap moves over
+  its ring.
+- **Beside or under the picture** they are solid on a plain dark ground, `#0b0b0c`.
+- **Over the picture** the game shows through: a black part is at 74 %, a grey one
+  at 60 %, a pressed one at 88 %, what is written on it at 92 %. On a grey one
+  the words there are light with a dark edge, as what is behind may be black or
+  bright; else they are dark.
+- L1, L2, R1, R2, Select, Start and Menu are slabs with their word on them.
 
 ## Decided
 
@@ -269,11 +299,16 @@ Where the first drawing and the launcher disagreed:
   keyboard key the launcher had still works.
 - **Buttons follow the device.** The drawing had coloured shapes always. A
   player with an Xbox pad or a keyboard has no cross to press.
+- **Models, not flat shapes.** Flat drawings of the pad, first with shine and then
+  matte, looked like a cartoon beside a real controller.
+- **No controller's body** round the touch controls. A whole one, at an angle, was
+  drawn; its real proportions do not fit thumbs on a screen.
+- **Sticks that show.** They were drawn only under a finger, and nobody could
+  know they were there.
 - **A darker grey.** White on the drawing's light grey is 2.4 to 1. A dark band
   behind the header was tried and showed as a stripe; the whole gradient is
   darker instead.
-- **Swing 30 degrees**, as the launcher had, not the drawing's 38, which hides a
-  PS1 cover.
+- **Swing 26 degrees**, not the drawing's 38, which hides a PS1 cover.
 - **Cases smaller when there are many games**, so a large library is not two
   rows at a time.
 - **Inter**, which the drawing was set in, not the visitor's own font, so that
@@ -293,7 +328,7 @@ does what it did:
 | page | `Page` in the foot when there is more than fits | Page Up, Page Down, L2, R2 |
 | disc | `Disc` in the foot of a set | [ ], L1, R1 |
 | `Library: 7 games`, `4 PS2, 3 PS1` | `Your games`, `4 PS2, 3 PS1` | |
-| `compat: not run` | the same, under the title | |
+| `compat: not run` | `Not tried yet`, under the title | |
 
 `S` (Options) and `A` (Saves) had no use before. An Xbox pad's `A` is a round
 button and the key a square cap, and only one device's are shown at a time. On a

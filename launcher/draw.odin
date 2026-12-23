@@ -322,7 +322,7 @@ header_words :: proc(l: ^State) -> (h: Header) {
 			parts[n], n = text("disc ", number(g.disc + 1), " of ", number(len(g.discs))), n + 1
 		}
 		if d.check != "" {
-			parts[n], n = text("compat: ", d.check), n + 1
+			parts[n], n = d.check, n + 1
 		}
 		if d.missing {
 			parts[n], n, h.color = "missing", n + 1, .Bad

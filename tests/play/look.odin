@@ -92,12 +92,26 @@ test_look :: proc() {
 			os.set_env(core.env_name(n), was[i])
 		}
 	}
+	test_check_words()
 	test_letters()
 	test_look_pictures()
 	test_look_contrast()
 	test_look_moving()
 	test_look_walk()
 	test_look_monkey()
+}
+
+// Whatever a check of a game ended with is said in words, not in its own terms.
+@(private = "file")
+test_check_words :: proc() {
+	name :: "check_words"
+	check(name, play.compat_text({}, true) == "" && play.compat_text({}, false) == "Not tried yet", "a game with no check")
+	for r in ([?]string{"ok", "fallback", "stalled", "hang", "spawn", "watch", "crash", "fatal", "exit"}) {
+		row: play.Row
+		row[.Result], row[.Frames] = r, "3600"
+		says := play.compat_text(row, false)
+		check(name, strings.contains(says, "utomatic check") && !strings.contains(says, "3600") && (r == "ok" || !strings.contains(says, r)), fmt.tprintf("%s: %s", r, says))
+	}
 }
 
 // Every width cuts a string to at most that width, whole characters and an

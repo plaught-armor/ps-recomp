@@ -688,6 +688,24 @@ Save states made by the wasm build (FLAT) do not load on a desktop build,
 nor the other way round: a snapshot records which model saved it, and a
 mismatched load is fatal.
 
+### The launcher's look
+
+`tests/play/look.odin` draws the launcher at a window's and a phone's size with 0,
+1, 7 and 60 games and compares it with small pictures kept in `tests/play/look`;
+after a change that is meant, `PS_LOOK_WRITE=<directory>` writes them again. It
+also checks that words are 4.5 to 1 against what is behind them, that a frame
+drawn over the last is the frame drawn whole, that nothing is drawn at rest, and
+takes a keyboard, a controller and a finger through every screen.
+`tests/play/pad.odin` checks the touch controls' places on 13 screens held both
+ways, and what a finger there does. `tests/launcher` checks that the page's module
+and the native launcher draw the same bytes; it is not in the block above:
+
+```sh
+sh launcher/wasm/build.sh launcher.wasm
+odin run tests/launcher -collection:ps=. -- <directory>
+node tests/launcher/run.mjs launcher.wasm <directory>
+```
+
 ### The phone's page
 
 `tests/wasi/pad.mjs` checks the touch pad's layout on 16 screens (every

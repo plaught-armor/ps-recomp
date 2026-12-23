@@ -39,8 +39,9 @@ make the views on `memory.buffer` again after each.
 | `input(n)` | Room for `n` bytes. Returns the address. |
 | `font(n)` | The font for characters Inter lacks. 1 when it reads. |
 | `needs_font()` | 1 once something to draw had such a character and `font` was not called. Ask after `library`. |
-| `inset(top, right, bottom, left)` | Pixels a phone's notch and bars take. Both sides keep the larger of left and right, so the picture stays in the middle. |
-| `size(w, h, dpi: f32)` | The picture, in device pixels, and for a phone or tablet its density: `160 * devicePixelRatio`. 0 for a desktop window. |
+| `inset(top, right, bottom, left)` | Device pixels a phone's notch and bars take. Both sides keep the larger of left and right, so the picture stays in the middle. |
+| `size(w, h, dpi: f32)` | The canvas on the screen, in device pixels, and for a phone or tablet its density: `160 * devicePixelRatio`. 0 for a desktop window. The module then chooses its picture's size, smaller. |
+| `width()`, `height()` | The picture's size: a canvas's `width` and `height`. Its style stays the size on the screen, and the browser stretches it, smoothed. **Every other place, of the pointer, `rects` and `words`, is in this picture's pixels.** |
 | `device(d)` | Whose buttons to show: 0 keyboard, 1 PlayStation pad, 2 Xbox, 3 Nintendo, 4 touch. |
 | `library(n)` | The games, as below. The game chosen before stays chosen, by its key. |
 | `choose(game, disc)` | Select a game, and a disc of its set; game -1 is the Continue row. |
@@ -69,6 +70,7 @@ make the views on `memory.buffer` again after each.
 | `words()`, `words_len()` | What can be read and pressed now, as below: the address, and then how many bytes. |
 | `words_rev()` | Another number when that list has changed. |
 | `press(id)` | Does what a tap on that word does. A game already chosen plays, and a setting changes. Returns a command. |
+| `place(w, h, top, right, bottom, left, density, size, sticks)` | Where the touch controls are when the player has not moved them, as below. All `f32` but `sticks`. |
 | `pad(kind, w, h, skin, held)` | One part of the touch controls, as below. Returns its address: `w * h * 4` bytes of red, green, blue, opacity, not multiplied. |
 | `fault()` | After a call trapped: the address of a line, ended by a 0, that says why. |
 
@@ -182,9 +184,19 @@ size. Flags are a sum: 1 chosen, 2 cannot be chosen, 4 on, 8 the Bad colour.
 
 ### The touch controls
 
-Where a button is, and what answers, stays the host's. This gives its picture,
-in the size asked, which must leave room for its shadow and ring: the button
-itself is `1 / 1.16` of it.
+`place` gives their places on a screen of `w` by `h` with a safe area's insets,
+in any one unit; `density` is how many of it are in a CSS pixel (1 when it is
+the CSS pixel), `size` the player's own size of the controls, `sticks` 0 for a
+pad that has none. It returns the address of 22 rows of four `f32`: a middle x
+and y, half the width, half the height. The rows are by the kinds below, but 16 is
+the whole d-pad, 17 the left stick's ring and 18 the right's, and 20 the game's
+picture. No size: not shown. Row 21 is the pixels of one of the look's sizes, and
+how far outside a part a finger still has it.
+
+`pad` gives a part's picture, in the size asked, which must leave room for its
+shadow: the part itself is `1 / 1.4` of it. Ask for it small, at `560 / (the
+screen's short side)` of the device pixels it covers (400 for a PS1 disc, never
+more than 1), and let the page stretch it. That is the look, and quick.
 
 | Kind | |
 |---|---|
@@ -192,14 +204,14 @@ itself is `1 / 1.16` of it.
 | 4 to 7 | the d-pad's up, right, down, left |
 | 8 to 11 | L1, R1, L2, R2 |
 | 12, 13 | L3, R3 |
-| 14, 15 | Select, Start, their words over them |
-| 16 | the hollow behind the d-pad or the face buttons |
-| 17, 18 | a stick's ring, its knob |
-| 19 | the Menu light, its word under it |
-| 20 | the pad's body, behind everything |
+| 14, 15 | Select, Start |
+| 16 | nothing |
+| 17, 18 | a stick's ring, its cap (0.62 of the ring's radius) |
+| 19 | the Menu button |
+| 20 | the ground beside or under the picture, one colour |
 
-`skin` 0 is black (a PS2 disc), 1 light grey (a PS1 disc); add 2 when it lies
-over the picture, and 4 to have the word of kinds 14 and 15 under them. `held` 1 is pressed.
+`skin` 0 is black (a PS2 disc), 1 light grey (a PS1 disc); add 2 when it
+touches the picture. `held` 1 is pressed.
 
 ## The same picture everywhere
 

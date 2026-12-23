@@ -199,8 +199,11 @@ launcher_pick :: proc(l: ^Launcher, i: int) -> bool {
 launcher_tell :: proc(l: ^Launcher) {
 	alloc := virtual.arena_allocator(&l.lib_arena)
 	l.about = make([]ui.Disc, len(l.discs), alloc)
+	data, _ := core.data_dir(context.temp_allocator)
 	for d, i in l.discs {
-		l.about[i] = {serial = d.info[.Serial], check = strings.clone(compat_text(d.compat), alloc), missing = d.missing, removable = launcher_removable(d)}
+		dir, _ := filepath.join({data, "discs", d.id}, context.temp_allocator)
+		played := os.exists(core.disc_path(dir, .Cards, context.temp_allocator))
+		l.about[i] = {serial = d.info[.Serial], check = strings.clone(compat_text(d.compat, played), alloc), missing = d.missing, removable = launcher_removable(d)}
 	}
 	launcher_rows(l)
 }
@@ -218,16 +221,25 @@ launcher_rows :: proc(l: ^Launcher) {
 	ui.set_rows(l, rows)
 }
 
-// How far a check of the game got (docs/compat.md).
-@(private = "file")
-compat_text :: proc(r: Row) -> string {
-	if r[.Result] == "" {
-		return "not run"
+// What is known of a disc, in a player's words: how its automatic check
+// (docs/compat.md) ended, and with none whether anybody played it. Empty for
+// one that was played, as its memory cards tell: it needs no word.
+compat_text :: proc(r: Row, played: bool) -> string {
+	switch r[.Result] {
+	case "":
+		return "" if played else "Not tried yet"
+	case "ok":
+		return "Ran in the automatic check"
+	case "fallback":
+		return "Ran in the automatic check, but slower than it can"
+	case "stalled":
+		return "Showed nothing new in the automatic check"
+	case "hang":
+		return "Froze in the automatic check"
+	case "spawn", "watch":
+		return "The automatic check could not be made"
 	}
-	if r[.Frames] == "" {
-		return r[.Result]
-	}
-	return fmt.tprintf("%s at frame %s", r[.Result], r[.Frames])
+	return "Stopped with an error in the automatic check"
 }
 
 // Set the picture size the launcher draws, at the display's dpi (0: a desktop).
