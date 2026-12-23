@@ -14,14 +14,15 @@ export const at = (list, share) => {
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function makeRig(canvas, shaders) {
-	const g = await GsGpu.make({ timestamps: true, canvas, shaders, specialize: "off", feedback: "exact" });
+	const g = await GsGpu.make({ timestamps: true, canvas, shaders, specialize: "sync" });
 	const i = g.info ?? {};
 	const done = () => g.device.queue.onSubmittedWorkDone();
 	const check = () => {
 		if (g.error) throw g.error;
 		if (g.lost) throw new Error("the graphics chip stopped answering");
 	};
-	const mode = (specialize, feedback) => Object.assign(g.opts, { specialize, feedback });
+	// A way of drawing: gs-gpu.js's tile, quads, late and part.
+	const mode = (way) => Object.assign(g.opts, { tile: 16, quads: false, late: true, part: 0 }, way);
 	const frame = (scene, k) => {
 		const [from, to] = scene.frames[k % scene.frames.length];
 		const t = performance.now();
@@ -57,13 +58,14 @@ export async function makeRig(canvas, shaders) {
 		clock: g.times !== undefined,
 		end: () => g.device.destroy(),
 
-		// Every frame of a scene once from its start, sent back to back:
-		// {gpuMs, method, cpuMs, wrong}. gpuMs is the chip's own clock's
+		// Every frame of a scene once from its start, sent back to back, drawn
+		// this way: {gpuMs, method, cpuMs, wrong}. gpuMs is the chip's own clock's
 		// ("clock") or, without one, the time from frame to frame until it said
 		// it was done ("done"). wrong: null when the last picture, and for a
-		// whole scene local memory, is the software GS's, else what is not.
-		async once(scene, specialize, feedback) {
-			mode(specialize, feedback);
+		// whole scene local memory, is the software GS's, else what is not; null
+		// too when check is false.
+		async once(scene, way, look = true) {
+			mode(way);
 			g.writeVram(scene.before);
 			await done();
 			const cpu = [], under = [], n = scene.frames.length, before = { ...g.stats };
@@ -78,34 +80,28 @@ export async function makeRig(canvas, shaders) {
 			const wall = (performance.now() - t) / n;
 			const gpuMs = await stamps(n);
 			check();
-			const work = ["batches", "dispatches", "serial", "snaps", "own", "special"].map((k) => [k, (g.stats[k] - before[k]) / n]);
+			const work = Object.fromEntries(["batches", "dispatches", "pairs", "ordered"].map((k) => [k, (g.stats[k] - before[k]) / n]));
+			const out = { gpuMs: gpuMs ?? wall, method: gpuMs === null ? "done" : "clock", cpuMs: at(cpu, 0.5), wrong: null, work };
+			if (!look) return out;
 			const screen = await g.readScreen();
 			let wrong = screen.w === scene.w && screen.h === scene.h && hash(screen.data) === scene.pictures[n - 1] ? null : "picture";
 			if (!wrong && scene.whole && hash(await g.readVram()) !== scene.memory) wrong = "memory";
 			check();
-			return { gpuMs: gpuMs ?? wall, method: gpuMs === null ? "done" : "clock", cpuMs: at(cpu, 0.5), wrong, work: Object.fromEntries(work) };
+			return { ...out, wrong };
 		},
 
-		// Plays a scene until every batch has a shader of its own, or for most ms:
-		// {seconds, share of batches that have one}.
-		async warm(scene, feedback, most) {
-			mode("async", feedback);
+		// Plays a scene once, untimed, so that its shaders for this way of
+		// drawing are made: how many seconds it took.
+		async warm(scene, way) {
+			mode(way);
+			g.writeVram(scene.before);
 			const t = performance.now();
-			let share = 0;
-			for (let k = 0; performance.now() - t < most; k++) {
-				const { batches, special } = g.stats;
-				for (let i = 0; i < scene.frames.length; i++) {
-					frame(scene, i);
-					await done();
-					await g.settled();
-					if (performance.now() - t > most) break;
-				}
-				check();
-				const now = (g.stats.special - special) / Math.max(1, g.stats.batches - batches);
-				if (now === 1 || (k >= 4 && now === share)) return { seconds: (performance.now() - t) / 1000, share: now };
-				share = now;
+			for (let k = 0; k < scene.frames.length; k++) {
+				frame(scene, k);
+				await done();
 			}
-			return { seconds: (performance.now() - t) / 1000, share };
+			check();
+			return (performance.now() - t) / 1000;
 		},
 
 		// Draws a scene round and round, a frame a 60th of a second from the
@@ -113,8 +109,8 @@ export async function makeRig(canvas, shaders) {
 		// whole slot late or AHEAD frames are still being drawn, so a frame may
 		// take longer than a slot while the ones around it make up for it.
 		// taken() gives and clears {done, dropped, away, cpu, wall}.
-		pace(scene, specialize, feedback) {
-			mode(specialize, feedback);
+		pace(scene, way) {
+			mode(way);
 			const fresh = () => ({ done: 0, dropped: 0, away: 0, cpu: [], wall: [] });
 			let t = fresh(), next = performance.now() + SLOT, under = 0, k = 0, stopped = false, id = 0;
 			reset();
@@ -180,9 +176,9 @@ export async function makeRig(canvas, shaders) {
 		// Where a wrong picture starts: the first frame that is not the software
 		// GS's, and what the reference (tests/gs_stream/gs.mjs) makes of that
 		// frame from the memory the GPU had before it: {frame, pixels, most}.
-		async diagnose(scene, specialize) {
+		async diagnose(scene, way) {
 			const { Gs } = await import("./gs-ref.js");
-			mode(specialize, "exact");
+			mode(way);
 			g.writeVram(scene.before);
 			const seen = [];
 			for (let k = 0; k < scene.frames.length; k++) {

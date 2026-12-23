@@ -13,12 +13,12 @@ fn ordered(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_inde
 	let y = (at >> 11u) & 2047u;
 	live_taps = at >> 22u;
 	gS = 0xffffffffu;
-	set_state(p);
+	set_state(arena[p + 1u]);
 	let f = place(S(3u), S(1u), S(2u), x, y);
 	let z = place(S(7u), S(6u), S(2u), x, y);
 	fraw = (vram[f.w] >> f.sh) & f.m;
 	zraw = (vram[z.w] >> z.sh) & z.m;
-	draw_prim(p, arena[p], x, y);
+	draw_prim(p >> 2u, arena[p], x, y);
 	if (zdirty && z.m != 0u) {vram[z.w] = (vram[z.w] & ~(z.m << z.sh)) | ((zraw & z.m) << z.sh);}
 	if (fdirty && f.m != 0u) {vram[f.w] = (vram[f.w] & ~(f.m << f.sh)) | ((fraw & f.m) << f.sh);}
 }

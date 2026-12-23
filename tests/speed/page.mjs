@@ -75,13 +75,13 @@ const wide = (p) => p.f.evaluate(() => document.documentElement.scrollWidth - in
 	await p.context.close();
 }
 {
-	const p = await open(`frames=${frames}&secs=2&part=6&warm=300${scenes && `&scenes=${scenes}`}`);
+	const p = await open(`frames=${frames}&secs=2&part=6${scenes && `&scenes=${scenes}`}`);
 	await p.page.screenshot({ path: path.join(shots, "start.png") });
 	await run(p);
 	const text = await p.f.textContent("#text");
 	console.log(text.replace(/^/gm, "     | "));
 	check(!/WRONG|stopped:/.test(text) && /all of them right|every picture was right/.test(text), "every picture is the software GS's");
-	check(!/make, for (?!100%)/.test(text), "with every batch's own shader too");
+	check((text.match(/chip ms: 16 rows [\d.]+, 16 squares [\d.]+, 8 rows [\d.]+, 8 squares [\d.]+, 16 all colours [\d.]+$/gm) ?? []).length === (scenes ? scenes.split(",").length : 6), "every way to draw has its time in every scene");
 	check((await wide(p)) <= 0, "no sideways scroll");
 	await p.page.screenshot({ path: path.join(shots, "result.png") });
 	await p.f.evaluate(() => (navigator.clipboard.writeText = async (t) => void (window.copied = t)));
@@ -101,7 +101,7 @@ const wide = (p) => p.f.evaluate(() => document.documentElement.scrollWidth - in
 }
 {
 	spoil = true;
-	const p = await open("frames=1&secs=1&warm=1&scenes=heavy");
+	const p = await open("frames=1&secs=1&scenes=heavy");
 	await run(p);
 	const verdict = await p.f.textContent("#verdict"), text = await p.f.textContent("#text");
 	console.log(`     ${verdict} ${await p.f.textContent("#why")}`);
