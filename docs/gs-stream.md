@@ -13,8 +13,8 @@ It asks for pages back (READBACK) only when the CPU needs them: a
 local-to-host transfer, a CLUT load from drawn memory, a local-to-local
 copy that COPY cannot say, a snapshot, a screenshot. It waits for the
 answer. It also waits when the consumer is more than two frames behind.
-A consumer that says it is lost, or answers nothing for 20 seconds, is
-given up: the software GS goes on from the shadow. What was drawn since
+A consumer that says it is lost, or takes and answers nothing for 20
+seconds, is given up: the software GS goes on from the shadow. What was drawn since
 the last READBACK is lost with the consumer, so a frame or more can show
 wrong until the game draws it again.
 

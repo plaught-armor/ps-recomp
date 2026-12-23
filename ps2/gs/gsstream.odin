@@ -217,10 +217,16 @@ gss_wait :: proc(p: ^u32, v: u32) -> bool {
 	c := gss.ctl
 	intrinsics.atomic_store(&c.waiting, 1)
 	defer intrinsics.atomic_store(&c.waiting, 0)
-	for _ in 0 ..< GSS_PATIENCE {
+	progress :: proc(c: ^Gss_Ctl) -> [3]u32 {
+		return {intrinsics.atomic_load(&c.tail), intrinsics.atomic_load(&c.rb_done), intrinsics.atomic_load(&c.frame_done)}
+	}
+	at := progress(c)
+	for still := 0; still < GSS_PATIENCE; still += 1 {
 		if intrinsics.atomic_load(&c.consumer) != 1 {return false}
 		if intrinsics.atomic_load(p) != v {return true}
 		gss_sleep(p, v)
+		// Slow is not lost: only seconds in which it did nothing count.
+		if now := progress(c); now != at {at, still = now, -1}
 	}
 	if intrinsics.atomic_load(p) != v {return true}
 	intrinsics.atomic_store(&c.consumer, 2)

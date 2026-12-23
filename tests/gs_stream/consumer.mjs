@@ -1,6 +1,7 @@
 // The consumer of run.mjs's ring test on a worker_thread, as a page's
 // WebGPU GS would be a Worker: gs.mjs draws the records of the ring at the
 // control block its first message names (docs/gs-stream.md).
+import { writeSync } from "node:fs";
 import { parentPort, workerData } from "node:worker_threads";
 import { Gs, VRAM_WORDS } from "./gs.mjs";
 
@@ -68,6 +69,8 @@ try {
 	}
 	parentPort.postMessage({ count: gs.count, words: tail, pads, frames: lastFrame, ahead, pics: gs.pics.length });
 } catch (e) {
+	// Written here too: under play.mjs nothing hears the message.
+	writeSync(2, `consumer: ${e.stack ?? e}\n`);
 	parentPort.postMessage({ error: String(e.stack ?? e) });
 }
 lose();

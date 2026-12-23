@@ -194,7 +194,11 @@ test_regs :: proc(e: ^Env) {
 	}
 	put(0x47 + n, test)
 	bl := e.kind == .Blend || e.kind == .Mix || e.kind == .Tests && one_in(2)
-	put(0x42 + n, bl ? rnd() & 0xff | rndn(256) << 32 : 0x44 | 0x80 << 32) // else Cs As + Cd (1 - As)
+	alpha := bl ? rnd() & 0xff | rndn(256) << 32 : 0x44 | 0x80 << 32 // else Cs As + Cd (1 - As)
+	// A, B, C and D all 3 is colour 0 to `pixel`, but pxfast.odin's px_pick
+	// takes it for no blending (its 0xff). D = 2 is colour 0 to both.
+	if alpha & 0xff == 0xff {alpha &~= 0x40}
+	put(0x42 + n, alpha)
 	put(0x49, u64(bl && one_in(4)))
 	put(0x4a + n, u64(one_in(8)))
 	put(0x46, u64(!(bl && one_in(3))))
