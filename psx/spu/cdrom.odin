@@ -109,6 +109,8 @@ cd: struct {
 	data:     []u8,
 	data_pos: int,
 	// A sector arrived since the data FIFO was last loaded.
+	// Cycles a sector has waited for the CPU to take the one before.
+	untaken: u64,
 	fresh:    bool,
 	// The last movie (STR) video sector read: its LBA and frame number.
 	movie_lba:   u32,
@@ -356,6 +358,10 @@ pause_cycles :: proc() -> u64 {
 	return cd.mode & 0x80 != 0 ? 0x10bd93 : 0x21181c
 }
 
+// How long a read that plays XA audio waits for the CPU to take a sector.
+@(private)
+UNTAKEN_MAX :: io.CPU_HZ / 5
+
 cdrom_read_event :: proc() {
 	if cd.playing {
 		play_sector()
@@ -398,9 +404,18 @@ cdrom_read_event :: proc() {
 		}
 	}
 	if cd.int_flag != 0 || len(cd.queue) != 0 {
+		// The drive waits for the CPU here, so that no sector is lost to a
+		// slow host. One that plays XA audio between sectors nobody takes
+		// goes on past them, as the console's does past all.
+		cd.untaken += READ_RETRY
+		if cd.mode & 0x40 != 0 && cd.untaken >= UNTAKEN_MAX {
+			next_sector()
+			return
+		}
 		io.schedule(.Cdrom_Read, READ_RETRY)
 		return
 	}
+	cd.untaken = 0
 	cd.sector = raw
 	if .Cdrom in core.trace.active {
 		core.tracef(.Cdrom, "sector lba %d", cd.lba)
