@@ -1,6 +1,6 @@
 # The test version for phones
 
-On gh-pages since 92769b0, 23 December 2026; since b6115de, 24 December, it is 2a57944: PS2 discs go to the graphics chip by themselves once a picture check passes, and the sticks stand by the buttons; since 9e9c57d, the same day, 2593175: a first start waits for that check; since 218ef43, 26f5d9a: a newer free disc replaces the stored one; since 87230e0, 00fea74: PS1 drawing on threads; since 6dcafd5, 3591775: PS1 sticks and ANALOG as in the app, and try/bof4 rebuilt on the same code (39c2599 on claude/browser-join there; opened, not played with the game's disc). What is written below was for e41bda7. The branches are pushed. Folders named here were on the cloud session.
+Now 0cea757 on gh-pages 30a8b49 (HANDOFF.md has what changed). On gh-pages since 92769b0, 23 December 2026; since b6115de, 24 December, it is 2a57944: PS2 discs go to the graphics chip by themselves once a picture check passes, and the sticks stand by the buttons; since 9e9c57d, the same day, 2593175: a first start waits for that check; since 218ef43, 26f5d9a: a newer free disc replaces the stored one; since 87230e0, 00fea74: PS1 drawing on threads; since 6dcafd5, 3591775: PS1 sticks and ANALOG as in the app, and try/bof4 rebuilt on the same code (39c2599 on claude/browser-join there; opened, not played with the game's disc). What is written below was for e41bda7. The branches are pushed. Folders named here were on the cloud session.
 
 ## What is here
 
