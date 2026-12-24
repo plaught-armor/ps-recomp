@@ -289,7 +289,8 @@ async function drive(name, b) {
 		const says = (t) => `return [...document.querySelectorAll('#ph-list > *')].some((e) => e.textContent.includes('${t}'))`;
 		await until("the launcher draws the phone's page", () => b.js(says("Insert a disc")));
 		await b.pick(OTHER, "#ph-disc");
-		await until("a picked disc can be played there", () => b.js("return [...document.querySelectorAll('#ph-list button')].some((e) => e.textContent === 'Play') && !document.getElementById('ph-chosen').hidden"));
+		// Its own Play, by its Cancel: the library has one until it is drawn.
+		await until("a picked disc can be played there", () => b.js("return [...document.querySelectorAll('#ph-list button')].some((e) => e.textContent === 'Cancel') && !document.getElementById('ph-chosen').hidden"));
 		await b.js("[...document.querySelectorAll('#ph-list button')].find((e) => e.textContent === 'Play').click()");
 		await until("the wrong disc is refused there", () => b.js(says("TEST-00002")));
 		await sleep(2000);
