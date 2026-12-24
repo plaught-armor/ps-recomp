@@ -55,6 +55,17 @@ const MOD_OF_SCANCODE = new Map([
 const utf8 = new TextEncoder();
 const text = new TextDecoder();
 
+// The area of texture t copy command c shows, [x0, y0, x1, y1], joined with
+// area when it shows some already: a texel more on each side, which linear
+// filtering mixes in at the edge.
+function shownArea(area, t, c) {
+	if (!t) return area;
+	const [x, y, w, h] = [c[4], c[5], c[6], c[7]];
+	const x0 = Math.max(0, Math.min(t.w, Math.min(x, x + w) - 1)), x1 = Math.max(x0, Math.min(t.w, Math.max(x, x + w) + 1));
+	const y0 = Math.max(0, Math.min(t.h, Math.min(y, y + h) - 1)), y1 = Math.max(y0, Math.min(t.h, Math.max(y, y + h) + 1));
+	return area ? [Math.min(area[0], x0), Math.min(area[1], y0), Math.max(area[2], x1), Math.max(area[3], y1)] : [x0, y0, x1, y1];
+}
+
 export class Sdl {
 	// control, audio, present: the page's SharedArrayBuffers. post(message)
 	// sends to the page: {log}, {title}, {audio: rate}, {fullscreen}.
@@ -293,24 +304,34 @@ export class Sdl {
 			this.warnOnce(`more than ${PRESENT.CMDS_MAX} draw commands in a frame; the rest are dropped`);
 			cmds = cmds.slice(0, PRESENT.CMDS_MAX);
 		}
-		const used = new Set();
+		// Each texture the frame shows, and the area of it shown: the PS1's
+		// is all of VRAM, the picture in one corner.
+		const used = new Map();
 		cmds.forEach((c, i) => {
 			words.fill(0, (PRESENT.CMDS / 4) + i * PRESENT.CMD_WORDS, (PRESENT.CMDS / 4) + (i + 1) * PRESENT.CMD_WORDS);
 			words.set(c, (PRESENT.CMDS / 4) + i * PRESENT.CMD_WORDS);
-			if (c[0] === CMD.COPY) used.add(c[1]);
+			if (c[0] === CMD.COPY) used.set(c[1], shownArea(used.get(c[1]), this.textures.get(c[1]), c));
 		});
 		let at = PRESENT.TEXTURES, ntex = 0, copied = 0, image = false;
-		for (const id of used) {
+		for (const [id, area] of used) {
 			const t = this.textures.get(id);
 			if (!t) continue;
-			if (at + PRESENT.TEX_HEADER + t.pixels.length > PRESENT.SLOT_SIZE) {
+			const [x, y, w, h] = [area[0], area[1], area[2] - area[0], area[3] - area[1]], size = w * h * 4;
+			if (at + PRESENT.TEX_HEADER + size > PRESENT.SLOT_SIZE) {
 				this.warnOnce("a frame's textures overflow the present slot; some are not shown");
 				break;
 			}
-			new Int32Array(this.presentBuf, base + at, PRESENT.TEX_HEADER / 4).set([id, t.kind, t.w, t.h, t.version, t.scale, 0, 0]);
-			bytes.set(t.pixels, at + PRESENT.TEX_HEADER);
-			at += PRESENT.TEX_HEADER + t.pixels.length;
-			copied += t.pixels.length;
+			new Int32Array(this.presentBuf, base + at, PRESENT.TEX_HEADER / 4).set([id, t.kind, t.w, t.h, t.version, t.scale, x, y, w, h, 0, 0]);
+			const to = at + PRESENT.TEX_HEADER;
+			if (w === t.w) bytes.set(t.pixels.subarray(y * w * 4, (y + h) * w * 4), to);
+			else {
+				for (let row = 0; row < h; row++) {
+					const from = ((y + row) * t.w + x) * 4;
+					bytes.set(t.pixels.subarray(from, from + w * 4), to + row * w * 4);
+				}
+			}
+			at = to + size;
+			copied += size;
 			if (t.published !== t.version) image = true;
 			t.published = t.version;
 			ntex++;
