@@ -17,6 +17,27 @@
 // A chain goes this way when nothing in it or around it could stall or
 // interrupt: no i-bit, no unknown or cut code, the VIF and the GIF at rest,
 // SIGNAL's interrupt masked. Any other runs in place, as all do with this off.
+//
+// Set aside: exact in every check it had, but too little gained. Work, ms a
+// frame, without and with it, one run each on a shared x86-64 machine, -o:speed,
+// GS drawing left out (tests/homebrew's discs; the last two are tris with
+// made-up EE work added):
+//
+//	tris      4.69  4.68   the EE only waits for the picture: nothing overlaps
+//	windward  1.95  1.70
+//	tris + 8  5.76  5.40
+//	tris + 24 4.59  4.39
+//
+// Whole runs went from 9% slower to 5% faster, mostly slower with software
+// drawing. The chain's end or a FINISH may interrupt, so the EE never passes
+// the cycle VU1 has reached: it waits some 400 times a frame and only its work
+// inside VU1's busy time overlaps. To gain more the EE would have to run on
+// while neither interrupt is enabled and learn what is due when it reads a
+// register. That changes when things happen on every platform, for a gain
+// guessed at 20 to 40% on the last two and none on tris: judged not worth it.
+//
+// Not checked: pictures under random delays, save states, rollback, the
+// compute GS, arm64, a race detector.
 package ps2_dma
 
 import "base:intrinsics"
