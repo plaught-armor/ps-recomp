@@ -156,6 +156,10 @@ async function storeWorker(init) {
 // no store and no window; /data holds only seed (path -> bytes), and done
 // carries what the module wrote there as files.
 //
+// carry: the /data directory of an earlier version of the disc, whose memory
+// cards this one takes when it has none (web/wasi.js); {carried: its own}
+// says that it did.
+//
 // disc: the name the disc's states are kept under, with keepState: whether
 // the run keeps states to continue from (web/state.js), every stateMs (a
 // test's; else its own time). resume: the run to continue (web/store.js
@@ -181,7 +185,7 @@ async function storeWorker(init) {
 // failing, with error: the guest function a conversion was compiling when it
 // ended so, 0 for none (conversion in web/play.js).
 onmessage = async ({ data }) => {
-	const { wasm, args, env = {}, test = false, useStore = false, failSaves = true, control, audio, present, net: netBuffer, out = false, seed, disc: discName, stateMs, page, memoryMax, gpu = null, gpuLater = false, gpuUntil = 0 } = data;
+	const { wasm, args, env = {}, test = false, useStore = false, failSaves = true, control, audio, present, net: netBuffer, out = false, seed, disc: discName, stateMs, page, memoryMax, gpu = null, gpuLater = false, gpuUntil = 0, carry = null } = data;
 	const { keepState = false, resume = null } = data;
 	const gpuReady = gpu && new Promise((resolve) => {
 		gpu.onmessage = ({ data: m }) => resolve(m.ready === true);
@@ -372,6 +376,8 @@ onmessage = async ({ data }) => {
 				const files = await dataLoad();
 				stored = files.map(([path]) => path);
 				wasi.seed(files, true);
+				wasi.carry = carry;
+				wasi.carried = (dir) => postMessage({ carried: dir });
 				// A conversion that fails stores nothing (failSaves): its
 				// changes wait for its end. A run's go as they are made.
 				if (failSaves) {

@@ -95,7 +95,7 @@ export async function fetchGame(game, said, signal) {
 	const files = [];
 	let at = 0;
 	for (const f of game.files) {
-		const res = await fetch(`free/${encodeURIComponent(f.name)}`, { signal });
+		const res = await fetch(`free/${encodeURIComponent(f.name)}`, { signal, cache: "no-cache" }); // not an earlier version
 		if (!res.ok) throw new Error(`${f.name}: ${res.status}`);
 		const parts = [];
 		for (const r = res.body.getReader();;) {

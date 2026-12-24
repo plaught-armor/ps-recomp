@@ -57,7 +57,9 @@
 # on one site need two names. index.html is the play page, with no converter
 # page. WEB_FREE=<dir> then offers free games: <dir>/free.json is a list of
 # {name, disc, system, serial, cover, files: [names]} (web/try.js), and the
-# files are beside it. sw.js caches the covers, not the discs; a game is
+# files are beside it. was: [hashes] there names its earlier versions, the
+# first 16 digits of the SHA-256 of all their files in that order: a stored
+# one is replaced when it is next played (web/phone.js renew). sw.js caches the covers, not the discs; a game is
 # stored once played.
 set -eu
 out=${1:?usage: web/build.sh <out dir> [<port web dir>]}

@@ -454,9 +454,10 @@ const leftNote = (left) => left.length === 0 ? "" : `${left.length} function${le
 // A port's page (web/port.js) does the same for a disc just picked, whose
 // files are given: they are stored as the conversion reads them. A port's
 // first run is so converted too, its patches in it.
-function playStored(name, resume = null, files = null) {
+// carry: play-worker.js's.
+function playStored(name, resume = null, files = null, carry = null) {
 	let from = files ? { files, store: name } : { stored: name };
-	const play = () => start({ wasm: "play.wasm", args: [`/disc/${name}`], ...from, disc: name, keepState: true, resume });
+	const play = () => start({ wasm: "play.wasm", args: [`/disc/${name}`], ...from, disc: name, keepState: true, resume, carry });
 	if (commit === null) return play();
 	$("start").disabled = true;
 	for (const b of $("stored").querySelectorAll("button")) b.disabled = true;
@@ -730,6 +731,7 @@ function onMessage({ data }) {
 	}
 	if (data.audio !== undefined) return startAudio(data.audio);
 	if (data.saved !== undefined) return phone?.saved(data.saved);
+	if (data.carried !== undefined) return phone?.carried(data.carried);
 	if (data.bands !== undefined) return void (how.bands = data.bands);
 	if (data.compiled !== undefined) return void (how.compiled += data.compiled);
 	if (data.gamedata !== undefined) {

@@ -866,6 +866,12 @@ worker of the other as it was, also after Remove, Forget and an update of
 either. It ends without a network. `node tests/wasi/try.mjs <normal dir>
 <test dir> out-try [<port dir>]`, with save.mjs's disc as out-try/save.iso.
 
+`tests/wasi/renew.mjs` plays an earlier version of a free game, then has the
+site give a newer one: it takes the old one's place with the saves on its
+memory card, asks first when a place in the game would be lost, and plays the
+old one while the new cannot be fetched. `node tests/wasi/renew.mjs <test dir>
+<old disc> out-renew`.
+
 `tests/wasi/launcher.mjs` uses the page as the launcher draws it (launcher.wasm,
 [launcher-module.md](launcher-module.md)) on a phone's screen both ways up and
 in a desktop window. It writes down each call the page makes of the module, has
