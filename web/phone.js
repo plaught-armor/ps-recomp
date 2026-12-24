@@ -1117,7 +1117,7 @@ export class Phone {
 			this.playFree(game, old);
 		};
 		if (!this.states.has(game.disc)) return get();
-		this.home().then(() => this.problem(`${game.name} has a new version`,
+		this.home().then(() => this.problem("There is a new version",
 			"Your saves on its memory card come along. The place you left the game at belongs to the old version, and is lost with it.",
 			["Get it and start over", get], ["Play the old one for now", old], null));
 	}

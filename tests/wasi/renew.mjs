@@ -101,7 +101,7 @@ fetched = 0;
 await page.close();
 page = await library();
 await page.click(`li[data-key="${game.disc}"]:not(.on) .ph-tile`, { timeout: 1000 }).catch(() => {});
-const ask = () => page.waitForFunction(() => /has a new version/.test(document.getElementById("ph-problem").textContent) && !document.getElementById("ph-problem").hidden, null, { timeout: 20000 }).then(() => true, () => false);
+const ask = () => page.waitForFunction(() => /There is a new version/.test(document.getElementById("ph-problem").textContent) && !document.getElementById("ph-problem").hidden, null, { timeout: 20000 }).then(() => true, () => false);
 await page.click("#ph-go");
 check(await ask(), "a place in the game: the player is asked");
 await page.screenshot({ path: join(out, "asked.png") });
