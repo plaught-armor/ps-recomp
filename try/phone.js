@@ -1133,7 +1133,7 @@ export class Phone {
 		this.system = system ?? null;
 		$("stage").classList.toggle("ps1", system === "ps1");
 		this.pad.setSkin(system === "ps1");
-		this.pad.setHas(true, false); // until the game says (tick)
+		this.pad.setHas(system !== "ps1", false); // until the game says (tick)
 	}
 
 	// The run wrote one of its disc's memory cards, in dir of /data.
