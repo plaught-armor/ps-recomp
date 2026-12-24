@@ -51,6 +51,7 @@ Gst_Kind :: enum u8 {
 	Temp, // free the back thread's temp arena
 	Packed, // a: kind | reg << 16 | (nreg & 15) << 20 | n << 32, b: REGS; n qwords follow
 	Q_Reset, // a GIFtag: Q = 1.0
+	Frame, // the GS stream's consumer runs what is there, a frame's end
 }
 
 GST_SPAN :: 4096 // the most qwords in one Packed entry
@@ -148,6 +149,14 @@ gst_reset :: proc() {
 
 gst_temp :: proc() {
 	gst_push(u64(Gst_Kind.Temp) << 8, 0)
+	gst_flush()
+}
+
+// The compute GS ends its batch, records and submits: work for this thread, not
+// the EE's, which has a whole frame of its own to do next.
+@(private)
+gst_frame :: proc() {
+	gst_push(u64(Gst_Kind.Frame) << 8, 0)
 	gst_flush()
 }
 
@@ -304,6 +313,9 @@ gst_run :: proc() {
 				t += n + 1
 			case .Q_Reset:
 				state.q = 1
+				t += 1
+			case .Frame:
+				gss.consume()
 				t += 1
 			}
 			if t - last >= GST_PUB {

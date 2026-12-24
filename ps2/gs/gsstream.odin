@@ -127,6 +127,9 @@ gss: ^struct {
 	// at each READBACK and FRAME, and once `chunk` words are there, 0 never.
 	consume:      proc(),
 	chunk:        int,
+	// Whether the GS's thread may run the frame's end (gst_frame), the EE's
+	// not waiting for it. nil never.
+	later:        proc() -> bool,
 	gone:         bool, // it says its device is lost
 	bands:        int, // workers the software GS starts with if the consumer goes
 	quiesce:      bool,
@@ -702,6 +705,7 @@ gss_replaced :: proc() {
 // consumer is GSS_AHEAD frames behind.
 @(private)
 gss_frame :: proc(on: bool, r: Scan_Rect) {
+	later := gss_live && gss.later != nil && gss.later()
 	if gss.any_dirty {gss_uploads()}
 	if !skip_present {
 		p := gss_rec(.Scanout, 26)
@@ -726,6 +730,13 @@ gss_frame :: proc(on: bool, r: Scan_Rect) {
 	p := gss_rec(.Frame, 2)
 	p[1] = gss.frame_seq
 	if gss.ctl == nil {
+		when ODIN_ARCH != .wasm32 {
+			// A device lost there is noticed here a frame later.
+			if later && !gss.gone {
+				gst_frame()
+				return
+			}
+		}
 		if gss_live {gss.consume()}
 		if gss.gone {gss_lost()}
 		return
@@ -747,6 +758,7 @@ gss_no_screen :: proc() -> bool {return gss_live && !core.headless}
 // `screen` as the last scanout's picture, for a host about to read it.
 gss_screen :: proc() {
 	if !gss_live || !gss.scan_on {return}
+	when ODIN_ARCH != .wasm32 {gst_join(.Vblank)} // the frame's end may be running (gst_frame)
 	r := gss.scan
 	gss_need_rect(r.psm, r.fbp, r.fbw, r.dbx, r.dby, u32(r.w), u32(r.h), .Screen)
 	scan_fill(r)

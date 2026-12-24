@@ -103,6 +103,7 @@ gv: struct {
 	at:         int, // the slot to submit next
 	times:      vk.QueryPool,
 	tick:       f64, // ns, 0 when the queue has no clock
+	ended:      u64, // the last submission's end, on that clock
 	pipes:      map[Gsc_Key]^Pipe,
 	// The compiling thread's queue: pipes wait in it in order.
 	compiler:   ^thread.Thread,
@@ -549,7 +550,11 @@ done :: proc(g: ^Gsc, s: ^Slot, patience: u64) -> bool {
 		t: [2]u64
 		i := u32(uintptr(s) - uintptr(&gv.slots[0])) / size_of(Slot) * 2
 		if vk.GetQueryPoolResults(core.vkc.device, gv.times, i, 2, size_of(t), &t, 8, {._64}) == .SUCCESS {
-			sync.atomic_add(&gsc_gpu_ns, u64(f64(t[1] - t[0]) * gv.tick))
+			// One that was sent while another ran starts its clock at once:
+			// that time is the other's.
+			from := max(t[0], gv.ended)
+			gv.ended = max(gv.ended, t[1])
+			sync.atomic_add(&gsc_gpu_ns, u64(f64(t[1] - min(from, t[1])) * gv.tick))
 			sync.atomic_add(&gsc_gpu_n, 1)
 		}
 	}
@@ -682,12 +687,12 @@ readback :: proc(g: ^Gsc, pages: [^]u32, shadow: []u32) {
 	clear(&gv.runs_back)
 }
 
-// Waits until the picture `behind` frames before the last is drawn; false
-// when the device is lost.
-gsc_drawn :: proc(g: ^Gsc, behind: u64) -> bool {
+// Waits until the picture `behind` frames before the last is drawn, for
+// `patience` ns; false when it is not or the device is lost.
+gsc_drawn :: proc(g: ^Gsc, behind: u64, patience := WAIT) -> bool {
 	for i in 0 ..< SLOTS {
 		s := &gv.slots[(gv.at + i) % SLOTS]
-		if s.frame + behind <= g.frames {done(g, s, WAIT) or_return}
+		if s.frame + behind <= g.frames {done(g, s, patience) or_return}
 	}
 	return !g.lost
 }

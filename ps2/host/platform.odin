@@ -552,7 +552,8 @@ vblank_work :: proc() {
 		}
 		// A screen scanout kept as it was is in the texture already, unless
 		// a frame since (a rerun) filled it without an upload.
-		if drawn || gs.scan_fresh || tex_stale {sdl.UpdateTexture(tex, &{0, 0, gs.DISP_W, tex_h}, px, gs.DISP_W * 4)}
+		// The row past the picture goes too: scaling blends the last one with it.
+		if drawn || gs.scan_fresh || tex_stale {sdl.UpdateTexture(tex, &{0, 0, gs.DISP_W, min(src.h + 1, tex_h)}, px, gs.DISP_W * 4)}
 		tex_stale = drawn
 		shown_mark(.UPLOAD, &mark)
 		sdl.RenderClear(ren)
