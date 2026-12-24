@@ -161,6 +161,7 @@ export class Phone {
 		this.host = null; // attach's
 		this.state = "home"; // home, busy, play or ended
 		this.paused = false;
+		this.oldKept = new Set(); // free games played on in an earlier version
 		this.pauses = []; // [from, to] of each, to null while it lasts
 		this.quitting = false;
 		this.busy = null; // the work shown: {stop}
@@ -913,11 +914,14 @@ export class Phone {
 		}
 	}
 
+	// buttons: [label, f] each, then OK, unless null is the last.
 	problem(head, text, ...buttons) {
+		if (buttons.at(-1) === null) buttons.pop();
+		else buttons.push(["OK", () => {}]);
 		const box = $("problem");
 		box.querySelector("h2").textContent = head;
 		box.querySelector("p").textContent = text;
-		box.querySelector(".ph-row").replaceChildren(...[...buttons, ["OK", () => {}]].map(([label, f]) => {
+		box.querySelector(".ph-row").replaceChildren(...buttons.map(([label, f]) => {
 			const b = Object.assign(document.createElement("button"), { type: "button", textContent: label });
 			b.addEventListener("click", () => {
 				box.hidden = true;
@@ -953,7 +957,8 @@ export class Phone {
 	}
 
 	// A free game that is not stored: fetched, then stored as a picked disc.
-	async playFree(game) {
+	// old: plays the earlier version that is, when this one does not come.
+	async playFree(game, old = null) {
 		this.tapped();
 		const cut = new AbortController();
 		const say = (at, total) => this.working({
@@ -967,9 +972,11 @@ export class Phone {
 			this.files = null;
 			this.home();
 			this.wake(false);
+			if (!cut.signal.aborted && old) return old();
 			if (!cut.signal.aborted) this.problem("The game was not fetched", "Check the connection, then try again.");
 			return;
 		}
+		if (old) await this.host.loadStates([game.disc]); // whose program they hold
 		this.playPicked(null);
 	}
 
@@ -1051,7 +1058,7 @@ export class Phone {
 		w.onmessage = ({ data }) => {
 			if (data.stored) {
 				w.terminate();
-				this.note(name, { size, system: undefined }); // read anew by playDisc
+				this.note(name, { size, system: undefined, version: undefined }); // read anew by playDisc
 				this.copied = true;
 				this.playDisc(name, resume);
 			} else if (data.error !== undefined) failed(`${data.error}: ${data.message}`);
@@ -1063,6 +1070,8 @@ export class Phone {
 
 	async playDisc(name, resume = null) {
 		this.tapped();
+		const free = freeGame(name);
+		if (free?.was && !this.oldKept.has(name) && await this.older(free)) return this.renew(free, resume);
 		this.disc = name;
 		this.working({ title: title(name), step: "Reading the disc" });
 		let { system, serial } = this.about(name);
@@ -1072,7 +1081,50 @@ export class Phone {
 		}
 		this.note(name, { system, serial, played: Date.now() });
 		this.console(system);
-		this.host.playStored(name, resume);
+		// Its memory cards too, had an earlier version other ones.
+		this.host.playStored(name, resume, null, free ? this.about(name).dir : undefined);
+	}
+
+	// Whether the stored copy of a free game is one of its earlier versions,
+	// by game.was, their hashes (web/build.sh): never a disc
+	// of the player's own that has its name.
+	async older(game) {
+		try {
+			let { version } = this.about(game.disc);
+			if (version === undefined) {
+				const files = await storedFiles(game.disc);
+				const all = new Blob(game.files.map((f) => files.find((g) => g.name === f.name) ?? ""));
+				const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", await all.arrayBuffer()));
+				version = [...sum.subarray(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+				this.note(game.disc, { version });
+			}
+			return game.was.includes(version);
+		} catch {
+			return false;
+		}
+	}
+
+	// A newer version of a stored free game takes the old one's place. The
+	// memory cards come along (web/wasi.js carryCards). A place in the game
+	// cannot: it holds the old version's program, so the player is asked.
+	renew(game, resume) {
+		const old = () => {
+			this.oldKept.add(game.disc); // asked once
+			this.playDisc(game.disc, resume);
+		};
+		const get = () => {
+			this.oldKept.add(game.disc); // once, whatever comes
+			this.playFree(game, old);
+		};
+		if (!this.states.has(game.disc)) return get();
+		this.home().then(() => this.problem("There is a new version",
+			"Your saves on its memory card come along. The place you left the game at belongs to the old version, and is lost with it.",
+			["Get it and start over", get], ["Play the old one for now", old], null));
+	}
+
+	// The run took the memory cards of its disc's earlier version, into dir.
+	carried(dir) {
+		if (this.disc) this.note(this.disc, { dir });
 	}
 
 	// The running disc's console: the controller drawn is that one's.

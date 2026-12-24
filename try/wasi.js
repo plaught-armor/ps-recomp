@@ -162,6 +162,8 @@ export class Wasi {
 		this.fds = new Map([[3, { node: this.out, pos: 0, preopen: "." }]]);
 		this.next = 4;
 		this.discDir = ""; // the run's disc's directory in /data, "discs/<id>": the one it last named a path in
+		this.carry = null; // carryCards's
+		this.carried = null;
 		this.sleeper = null; // an Int32Array on a SharedArrayBuffer, for Atomics.wait
 		this.memory = null;
 		this.view = null;
@@ -296,7 +298,10 @@ export class Wasi {
 	// (node undefined when the last component is missing) or an errno.
 	resolve(fd, path) {
 		const disc = /^\/?data\/(discs\/[^/]+)(\/|$)/.exec(path);
-		if (disc !== null) this.discDir = disc[1];
+		if (disc !== null) {
+			this.discDir = disc[1];
+			if (this.carry !== null) this.carryCards();
+		}
 		const f = this.fds.get(fd);
 		if (!f) return ERR.BADF;
 		if (!isDir(f.node)) return ERR.NOTDIR;
@@ -311,6 +316,36 @@ export class Wasi {
 		}
 		const name = parts[parts.length - 1];
 		return { parent, name, node: parent.entries.get(name) };
+	}
+
+	// The memory cards of carry, the /data directory ("discs/<id>") of an
+	// earlier version of the run's disc, copied for this one, before it looks
+	// for its own, when it has none; carried(dir) then says so. Another
+	// version is another disc, with a directory of its own.
+	carryCards() {
+		const from = this.carry, to = this.discDir;
+		if (from === to) return;
+		this.carry = null;
+		const discs = this.data.entries.get("discs");
+		const cards = discs?.entries.get(from.slice("discs/".length))?.entries.get("cards");
+		if (!cards || !isDir(cards) || cards.entries.size === 0) return;
+		const name = to.slice("discs/".length);
+		if (!discs.entries.has(name)) discs.entries.set(name, dir(true));
+		const own = discs.entries.get(name);
+		if (own.entries.get("cards")?.entries?.size > 0) return;
+		const copy = (n) => {
+			if (isDir(n)) {
+				const d = dir(true);
+				for (const [k, v] of n.entries) d.entries.set(k, copy(v));
+				return d;
+			}
+			const f = new Mem();
+			f.write(0, n.buf.subarray(0, n.size));
+			return f;
+		};
+		own.entries.set("cards", copy(cards));
+		this.notify(own, "cards", own.entries.get("cards"));
+		this.carried?.(to);
 	}
 
 	// Nanoseconds on clock `id`, or null for an unknown clock. The CPU-time
