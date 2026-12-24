@@ -24,10 +24,11 @@ const AGAIN = 5;
 // later: the control buffer, for a game that does not wait. trust: a Trust
 // (web/gs-gpu-trust.js) that says whether the GPU may draw, with later.
 // onState(state, why): "making", "checking", "drawing", or "off" and why.
-// Returns {port, picture, stop, lose, capture, ready, stats}: the play Worker's port,
+// Returns {port, picture, stop, lose, capture, ready, stats, shown}: the play Worker's port,
 // the element to show full screen, a call for the run's end and one that
 // loses the GPU, for tests, one that resolves to the picture it shows, {w, h,
-// pixels: RGBA bytes}, or null when it shows none, and what the Worker last said; null when this browser lacks a
+// pixels: RGBA bytes}, or null when it shows none, what the Worker last said,
+// and whether it draws, shown; null when this browser lacks a
 // part of it.
 export function gsGpuStart({ screen, opts = {}, later = null, trust = null, waitMs = later ? LATER_MS : WAIT_MS, log, onLost = () => {}, onState = () => {} }) {
 	if (!navigator.gpu || typeof HTMLCanvasElement.prototype.transferControlToOffscreen !== "function") {
@@ -41,17 +42,17 @@ export function gsGpuStart({ screen, opts = {}, later = null, trust = null, wait
 	picture.append(screen);
 	const word = later && new Int32Array(later);
 	const { port1, port2 } = new MessageChannel();
-	let worker = null, shown = false, stopped = false, again = 0;
+	let worker = null, stopped = false, again = 0;
 	port1.onmessage = ({ data }) => worker?.postMessage({ run: data });
 	const state = {
-		picture, port: port2, stats: null, ready: null,
+		picture, port: port2, stats: null, ready: null, shown: false,
 		stop: () => {
 			stopped = true;
 			trust?.left();
 			worker?.postMessage({ stop: true });
 		},
 		lose: () => worker?.postMessage({ lose: true }),
-		capture: () => shown ? new Promise((resolve) => {
+		capture: () => state.shown ? new Promise((resolve) => {
 			const { port1, port2 } = new MessageChannel();
 			port1.onmessage = ({ data }) => resolve(data && data.w > 0 ? { w: data.w, h: data.h, pixels: new Uint8Array(data.data.buffer) } : null);
 			worker.postMessage({ capture: port2 }, [port2]);
@@ -81,7 +82,7 @@ export function gsGpuStart({ screen, opts = {}, later = null, trust = null, wait
 		const lose = (why) => {
 			if (gone) return;
 			gone = true;
-			shown = false;
+			state.shown = false;
 			clearTimeout(slow);
 			canvas.remove();
 			watch.disconnect();
@@ -114,7 +115,7 @@ export function gsGpuStart({ screen, opts = {}, later = null, trust = null, wait
 				log(`gs: WebGPU: ${data.ready.info || "ready"}${data.ready.soft ? ", exact arithmetic in integers" : ""}\n`);
 			} else if (data.shown && !gone) {
 				canvas.style.visibility = "";
-				shown = true;
+				state.shown = true;
 				onState("drawing", "");
 			} else if (data.attached) log("gs: WebGPU draws this run\n");
 			else if (data.stats) state.stats = data.stats;

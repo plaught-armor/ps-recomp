@@ -30,6 +30,7 @@ import { own, TRY } from "./own.js";
 import { DEVICE, line, loadLauncher, PAD_ROOM } from "./launcher.js";
 import { B, FACE, shape, TouchPad } from "./pad.js";
 import { PORT } from "./port.js";
+import { Rate } from "./rate.js";
 import { cardSaves, forget, storedFiles, storedNames, storeRoom } from "./readers.js";
 import { fetchGame } from "./try.js";
 
@@ -156,13 +157,14 @@ export class Phone {
 		$("home").parentNode.classList.add("wait");
 		this.facing = new URLSearchParams(location.search).get("launcher") === "0" || sessionStorage.getItem(PLAIN) ? Promise.resolve(null) :
 			loadLauncher({ touch, used: (d) => this.used(d), command: (c) => this.asked(c), stepped: (open) => this.stepped(open), failed: (e) => this.plain(e) });
-		this.settings = load(SETTINGS, { full: ANDROID, turn: "auto", loud: false, noHint: false });
+		this.settings = load(SETTINGS, { full: ANDROID, turn: "auto", loud: false, speed: false, noHint: false });
 		this.host = null; // attach's
 		this.state = "home"; // home, busy, play or ended
 		this.paused = false;
 		this.quitting = false;
 		this.busy = null; // the work shown: {stop}
 		this.disc = null; // the running stored disc's name
+		this.rate = new Rate();
 		this.system = null; // the running disc's console: "ps1", "ps2" or null
 		this.items = []; // the library: {key, name (null: Insert a disc), free}
 		this.sel = null; // the selected one's key, or CONTINUE
@@ -421,6 +423,7 @@ export class Phone {
 			this.set("loud", v);
 			this.applyLoud();
 		});
+		input("speed", () => this.settings.speed, (v) => this.set("speed", v));
 		$("opt-vibrate").hidden = !pad.canVibrate;
 		$("opt-full").hidden = !document.fullscreenEnabled || installed();
 		$("opt-turn").hidden = typeof screen.orientation?.lock !== "function";
@@ -1155,6 +1158,13 @@ export class Phone {
 		}
 		if (this.state !== "play") return;
 		this.pad.tick(now);
+		if (this.paused || !this.settings.speed) {
+			this.rate.pause();
+			if (!this.settings.speed) $("rate").hidden = true;
+		} else if (this.rate.tick(now, this.host.frames())) {
+			$("rate").hidden = false;
+			$("rate").textContent = this.host.speedLine(this.rate);
+		}
 		if (this.paused || !this.context) return;
 		if (this.context.state === "running") {
 			if (this.quiet) this.toast("");

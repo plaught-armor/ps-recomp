@@ -727,6 +727,8 @@ function onMessage({ data }) {
 	}
 	if (data.audio !== undefined) return startAudio(data.audio);
 	if (data.saved !== undefined) return phone?.saved(data.saved);
+	if (data.bands !== undefined) return void (how.bands = data.bands);
+	if (data.compiled !== undefined) return void (how.compiled += data.compiled);
 	if (data.gamedata !== undefined) {
 		gamedata = data.gamedata;
 		$("send").disabled = false;
@@ -774,6 +776,15 @@ function onMessage({ data }) {
 	audioContext?.close();
 	audioContext = null;
 	phone?.ended(done, errors.at(-1));
+}
+
+const how = { bands: 0, compiled: 0 }; // what the play Worker said, for the speed line
+// The phone page's "Show speed" line: how the run keeps up, who draws, how
+// many threads the software GS has, and how much of the game's code is
+// compiled.
+function speedLine(rate) {
+	return `${Math.round(rate.fps)} fps, ${Math.round(rate.onTime)}% on time\n${gpu?.shown ? "graphics chip" : "processor"} draws, ` +
+		`threads: ${how.bands > 1 ? how.bands : "no"}, compiled: ${how.compiled > 0 ? how.compiled : "no"}`;
 }
 
 // The states the run has kept: how many, the last one's {frame, time, bytes,
@@ -1294,6 +1305,8 @@ async function main() {
 		hasGamedata: () => gamedata !== null,
 		log: () => $("log").textContent,
 		capture: async () => (await gpu?.capture()) ?? present?.capture(),
+		frames: () => Atomics.load(new Int32Array(shared.present, 0, 4), PRESENT.FRAMES_WORD),
+		speedLine,
 		redraw: () => (present = new Present($("screen"), shared.present)),
 	});
 	$("disc").addEventListener("change", (e) => pick(e.target.files));

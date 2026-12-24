@@ -171,6 +171,9 @@ async function storeWorker(init) {
 // useStore: a test run (test mode's convert=1) that loads and stores /data
 // as a normal run does, not one from an empty /data.
 //
+// bands: how many band workers can draw. compiled: so many functions of the
+// disc's own code run compiled from now on, more than before.
+//
 // saved: the run wrote one of its disc's memory cards, in this directory of
 // /data.
 //
@@ -341,7 +344,8 @@ onmessage = async ({ data }) => {
 		// Learned code, then the native blob, is compiled in the pace sleep
 		// before the run first calls it (web/native.js warm); PS_WARM=0
 		// turns that off.
-		const native = new Native({ log: (text) => postMessage({ log: text }) });
+		const native = new Native({ log: (text) => postMessage({ log: text }), made: (functions) => postMessage({ compiled: functions }) });
+		if (!out) postMessage({ bands: bands === null ? 0 : nBands });
 		// The runtime's own raster procs go first: ps2/gs/warm_wasm.odin.
 		let gsWarm = null;
 		const idle = env.PS_WARM === "0" ? null : (deadline) => {
