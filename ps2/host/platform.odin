@@ -14,6 +14,7 @@ import "core:time"
 import sdl "vendor:sdl2"
 import "ps:core"
 import cpu "../cpu"
+import dma "../dma"
 import gs "../gs"
 import iop "../iop"
 import kernel "../kernel"
@@ -421,6 +422,7 @@ perf_parts :: proc() {
 @(private)
 quit :: proc(code: int, reason := "") -> ! {
 	iop.mcraw_flush_all() // the card's last changes, before anything else can fail
+	cpu.par_sync()
 	core.perf_end() // before the work of ending is counted
 	when ODIN_ARCH != .wasm32 {
 		gs.gst_join(.Quit)
@@ -434,6 +436,7 @@ quit :: proc(code: int, reason := "") -> ! {
 	}
 	when cpu.FALLBACK_COUNT {cpu.fallback_print()}
 	vu.vu_stats_print()
+	dma.vu1_thread_print()
 	cpu.unmapped_print()
 	cpu.learned_print()
 	mem.mod_print()
@@ -463,6 +466,7 @@ vblank_work :: proc() {
 	// Nothing outlives a frame in the temp arena; without this it grows
 	// with every DMA transfer gathered into it.
 	free_all(context.temp_allocator)
+	dma.vu1_thread_vblank()
 	mark := time.tick_now()
 	when ODIN_ARCH != .wasm32 {
 		gs.gst_join(.Vblank)

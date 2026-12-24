@@ -259,6 +259,7 @@ args_write :: proc(args: u32) {
 // program's own libraries do that.
 @(private = "file")
 exec_reset :: proc(what: string) {
+	cpu.par_sync()
 	if cpu.in_interrupt {cpu.fatal("%s from an interrupt handler", what)}
 	if cpu.mod_depth > 0 {cpu.fatal("mod: %s in a mod's before or after hook", what)}
 	// The new program runs inside no replacement.

@@ -14,7 +14,11 @@ _ :: time // used on wasm only
 Prof :: enum {VU0, VU1, VIF, GIF, IPU, MIX, IOP, PRESENT}
 prof: [Prof]u64
 prof_top: u64
+// The thread's own: VU1's (dma/vu1_thread.odin) times its sections too.
+@(thread_local)
 prof_depth: int
+@(thread_local)
+prof_worker: bool
 
 // Natively TSC ticks. wasm has no cycle counter (read_cycle_counter is 0
 // there), so it reads the monotonic clock in ns: a host import, ~100 ns in a

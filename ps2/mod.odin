@@ -490,6 +490,7 @@ MOD_REGS :: int(offset_of(cpu.Cpu, cop0) - offset_of(cpu.Cpu, r))
 @(private = "file")
 mod_call :: proc(fn: u32, p: cpu.Func_Proc) {
 	regs := (^[MOD_REGS]u8)(&cpu.state.r)^
+	cpu.par_sync()
 	cycles, next, held := cpu.state.cycles, cpu.state.next_event, cpu.mod_held
 	base := cpu.state.cop0[9]
 	if cpu.mod_depth == 0 {cpu.reg(&cpu.state.r, 29).q = u128(mem.mod_sp)}

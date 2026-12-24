@@ -69,13 +69,14 @@ dma_addr :: #force_inline proc(a: u32) -> u32 {
 intc_raise :: proc(n: u32) {
 	intc_stat |= 1 << n
 	intc_pending |= 1 << n
-	if !cpu.in_interrupt {cpu.state.next_event = cpu.state.cycles}
+	cpu.event_now()
 }
 
 // Write GS IMR (the register or GsPutIMR). A CSR event that was masked
 // when it happened and that this write unmasks interrupts now: CSR still
 // holds it until the EE clears it.
 gs_imr_write :: proc(v: u32) {
+	cpu.par_sync()
 	if gs_csr & 0x1f & ((gs_imr &~ v) >> 8) != 0 {intc_raise(INTC_GS)}
 	gs_imr = v
 }
@@ -85,7 +86,7 @@ dma_finish :: proc(ch: u32) {
 	chcr := dma_reg(ch, 0)
 	chcr^ &~= 0x100
 	dmac_stat |= 1 << ch
-	if !cpu.in_interrupt {cpu.state.next_event = cpu.state.cycles}
+	cpu.event_now()
 }
 
 // The VU1-time hold (set by dma.dma_hold_init, nil when off): the EE
@@ -183,7 +184,7 @@ timer_schedule :: proc(n: u32, from: u64) {
 	}
 	if mode & T_OVFE != 0 {next = min(next, wrap)}
 	timer_next[n] = timer_origin[n] + next * div
-	if !cpu.in_interrupt {cpu.state.next_event = min(cpu.state.next_event, timer_next[n])}
+	cpu.event_at(timer_next[n])
 }
 
 // Run the timer events due by now: set the flags their T_MODE asks for,

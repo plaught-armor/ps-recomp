@@ -498,6 +498,7 @@ dma_vif :: proc(ch: u32) {
 		hold_fire(cpu.state.cycles, true)
 		hold.t0, hold.vu, hold.due = cpu.state.cycles, vu.vu1.cycle, 0
 	}
+	if ch == mem.DMA_VIF1 && vu1_thread_take() {return}
 	if vif_walk(ch) {vif_end(ch)}
 }
 
@@ -520,6 +521,7 @@ Hold :: struct {
 	due:   u64, // the EE cycle its end is due at once its walk has ended; 0 none
 	fin:   [16]u64, // the FINISHes held: the EE cycle each is due at
 	fin_n: int,
+	more:  bool, // more came than fin holds: raised at the chain's end
 	vu:    u32, // vu1.cycle at the chain start
 }
 
@@ -541,7 +543,7 @@ dma_hold_init :: proc() {
 }
 
 // The EE cycle the running VIF1 chain has reached by VU1 time.
-@(private = "file")
+@(private)
 hold_at :: proc() -> u64 {return hold.t0 + u64(vu.vu1.cycle - hold.vu)}
 
 // End a VIF chain whose walk has ended.
@@ -557,20 +559,30 @@ vif_end :: proc(ch: u32) {
 		return
 	}
 	hold.due = due
-	if !cpu.in_interrupt {cpu.state.next_event = min(cpu.state.next_event, due)}
+	cpu.event_at(due)
 }
 
 // A GS FINISH raised inside a VIF1 walk waits for the VU1 time reached
-// (mem.finish_hold_hook). True when held. With the hold list full it is
-// raised now.
+// (mem.finish_hold_hook). True when held. With the hold list full it waits
+// for the chain's end.
 @(private = "file")
 finish_hold :: proc() -> bool {
+	when cpu.PAR {
+		if cpu.par_on {
+			job_finish()
+			return true
+		}
+	}
 	if !vif_walking[mem.DMA_VIF1] {return false}
 	at := hold_at()
-	if at <= cpu.state.cycles || hold.fin_n == len(hold.fin) {return false}
+	if at <= cpu.state.cycles {return false}
+	if hold.fin_n == len(hold.fin) {
+		hold.more = true
+		return true
+	}
 	hold.fin[hold.fin_n] = at
 	hold.fin_n += 1
-	if !cpu.in_interrupt {cpu.state.next_event = min(cpu.state.next_event, at)}
+	cpu.event_at(at)
 	return true
 }
 
@@ -587,6 +599,10 @@ hold_fire :: proc(now: u64, all: bool) {
 		}
 	}
 	hold.fin_n = j
+	if all && hold.more {
+		hold.more = false
+		gs.finish_raise()
+	}
 }
 
 // The EE cycle the next held end or FINISH falls at, max(u64) for none
@@ -612,6 +628,7 @@ dma_hold_events :: proc(now: u64) {
 	if hold.fin_n != 0 {hold_fire(now, false)}
 	if hold.due == 0 || hold.due > now {return}
 	hold.due = 0
+	if hold.more {hold_fire(now, true)}
 	if mem.dma_reg(mem.DMA_VIF1, 0)^ & 0x100 != 0 {mem.dma_finish(mem.DMA_VIF1)}
 }
 

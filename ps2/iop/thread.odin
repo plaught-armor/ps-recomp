@@ -708,7 +708,7 @@ iop_sync :: proc(now: u64) {
 // handling events, which ends with update_next_event.
 iop_wake_set :: proc() {
 	iop_wake_ee = iop_next_ee()
-	if !cpu.in_interrupt {cpu.state.next_event = min(cpu.state.next_event, iop_wake_ee)}
+	cpu.event_at(iop_wake_ee)
 }
 
 // The EE cycle the IOP next has work at, as iop_wake_set takes it: at once

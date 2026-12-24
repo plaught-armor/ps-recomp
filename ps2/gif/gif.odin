@@ -212,6 +212,12 @@ gif_p2_alone :: proc() -> bool {
 	return len(gif_q1) == 0 && len(gif_q3) == gif_arb.q3_head && !gif_busy(&gif_paths[2])
 }
 
+// No path is in a packet and none waits.
+gif_at_rest :: proc() -> bool {
+	a := &gif_arb
+	return a.apath == 0 && !a.p2_wait && !a.draining && !a.dma_hold && gif_p2_alone() && !gif_busy(&gif_paths[0]) && !gif_busy(&gif_paths[1])
+}
+
 // Whether path (0-2) may put data into the GIF now.
 @(private)
 gif_can :: proc(path: int, hl: bool) -> bool {

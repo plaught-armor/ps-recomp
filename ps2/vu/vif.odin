@@ -271,7 +271,9 @@ vif_cmd :: #force_inline proc(v: ^Vif, code: u32, arg: []u32) -> bool #no_bounds
 	case 0x03: v.base = imm & 0x3ff
 	case 0x04: v.itops = imm & 0x3ff
 	case 0x05: v.mode = imm & 3
-	case 0x06: gif.gif_mskpath3(imm & 0x8000 != 0) // MSKPATH3
+	case 0x06: // MSKPATH3
+		if v.id == 0 {cpu.par_sync()}
+		gif.gif_mskpath3(imm & 0x8000 != 0)
 	case 0x07: // MARK
 		mem.hw_reg(VIF0_STAT + VIF_MARK + 0x400 * u32(v.id))^ = imm
 		mem.hw_reg(VIF0_STAT + 0x400 * u32(v.id))^ |= VIF_STAT_MRK
@@ -290,6 +292,7 @@ vif_cmd :: #force_inline proc(v: ^Vif, code: u32, arg: []u32) -> bool #no_bounds
 		copy(v.vu.micro, src[n:])
 		if v.vu == &vu1 {vu1_micro_touch()} else {vu0_micro_touch()}
 	case 0x50, 0x51: // DIRECT, DIRECTHL: stall before the code while another path holds the GIF
+		if v.id == 0 {cpu.par_sync()}
 		if !gif.gif_feed(1, ([^]u8)(&arg[0])[:len(arg) * 4], cmd == 0x51) {
 			v.gif_wait = true
 			return false
@@ -397,6 +400,7 @@ vif_mscal :: proc(v: ^Vif, addr: u32) {
 		v.dbf = !v.dbf
 		v.tops = (v.base + (v.dbf ? v.ofst : 0)) & 0x3ff // TOPS is 10 bits: the sum wraps
 		vu1_start(addr)
+		when cpu.PAR {if cpu.par_on {vif1_ran_hook()}}
 	} else {
 		vu0_call_micro(addr)
 	}
@@ -637,6 +641,48 @@ vif_unpack_fast :: proc(v: ^Vif, addr, num, qmask: u32, bytes: [^]u8, $VN, $VL: 
 		}
 	}
 	when MODE == 2 {v.row = row}
+}
+
+// ------------------------------------------------- a chain run elsewhere
+// (dma/vu1_thread.odin)
+
+// Called after each microprogram a job's chain starts.
+vif1_ran_hook: proc()
+
+// Whether VIF1 holds nothing from before: the next word it gets is a code.
+vif1_at_rest :: proc() -> bool {
+	v := &vifs[1]
+	return !vif_busy(v) && len(v.hold) == 0 && v.direct_left == 0
+}
+
+// The microprograms w starts, a whole chain's words from a code on; -1 when
+// VIF1 might not run it to its end in one go: an i-bit that would stall or
+// interrupt, a code it does not know, or a last one cut short.
+vif1_scan :: proc(w: []u32) -> (starts: int) #no_bounds_check {
+	v := Vif{cl = vifs[1].cl, wl = vifs[1].wl}
+	ibits := mem.hw_reg(VIF0_ERR + 0x400)^ & VIF_ERR_MII != 0
+	i := 0
+	for i < len(w) {
+		code := w[i]
+		if code & 0x80000000 != 0 && !ibits {return -1}
+		switch code >> 24 & 0x7f {
+		case 0x00, 0x02 ..= 0x07, 0x10, 0x11, 0x13, 0x20, 0x30, 0x31, 0x4a, 0x50, 0x51, 0x60 ..= 0x7f:
+		case 0x01:
+			v.cl, v.wl = code & 0xff, code >> 8 & 0xff
+			if v.wl == 0 {v.wl = 256}
+		case 0x14, 0x15, 0x17: starts += 1
+		case: return -1
+		}
+		i += vif_need(&v, code)
+	}
+	return i == len(w) ? starts : -1
+}
+
+// Run a chain vif1_scan passed.
+vif1_run :: proc(w: []u32) {
+	t := cpu.prof_start()
+	defer cpu.prof_end(.VIF, t)
+	if n := vif_run(&vifs[1], w); n != len(w) {cpu.fatal("vif1: a chain of %d words stopped at %d on its thread", len(w), n)}
 }
 
 // Emulated state, saved and restored by snapshots (snap.odin).

@@ -31,6 +31,7 @@ package core
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
+import "core:sync"
 
 Snapshot :: struct {
 	id:   int, // names this snapshot's GPU-side copies
@@ -259,6 +260,15 @@ snap_init :: proc(heap: int) {
 	}
 }
 
+// The emulated heap serves another thread from now on, besides the
+// console's (ps2/dma/vu1_thread.odin).
+emu_heap_share :: proc() {emu_shared = true}
+
+@(private = "file")
+emu_shared: bool
+@(private = "file")
+emu_lock: sync.Mutex
+
 emu_allocator :: proc() -> runtime.Allocator {
 	return {emu_alloc, &emu_heap}
 }
@@ -279,6 +289,8 @@ emu_alloc :: proc(
 	[]byte,
 	runtime.Allocator_Error,
 ) {
+	if emu_shared {sync.lock(&emu_lock)}
+	defer if emu_shared {sync.unlock(&emu_lock)}
 	b, err := mem.buddy_allocator_proc(data, mode, size, alignment, old, old_size, loc)
 	if heap_sites_on && err == nil {heap_site_note(mode, raw_data(b), old, loc)}
 	if err == .Out_Of_Memory {

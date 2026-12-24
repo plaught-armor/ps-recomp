@@ -74,6 +74,7 @@ init :: proc() {
 	vu.vu_init()
 	vu.vif_dma_hook = dma.vif_dma
 	dma.dma_hold_init()
+	dma.vu1_thread_start()
 	iop.sif_init()
 	iop.mcserv_init()
 	iop.mcraw_init()

@@ -153,9 +153,12 @@ vu_mem_addr :: proc(a: u32) -> rawptr {
 		return &vu0_micro[o]
 	case 1: if o < VU0_MEM {return &vu0_mem[o]}
 	case 2:
+		cpu.par_sync()
 		vu1_micro_touch()
 		return &vu1_micro[o]
-	case 3: return &vu1_mem[o]
+	case 3:
+		cpu.par_sync()
+		return &vu1_mem[o]
 	}
 	return nil
 }
@@ -201,7 +204,9 @@ vu0_ctrl_write :: proc(n: u8, v: u32) {
 	case 21: vu0.i = transmute(f32)v
 	case 22: vu0.q = transmute(f32)v
 	case 27: vu0.cmsar = v & 0xffff
-	case 31: vu1_start(v)
+	case 31:
+		cpu.par_sync()
+		vu1_start(v)
 	}
 }
 
@@ -566,6 +571,7 @@ VU0_WINDOW :: 0x400
 
 // The quadword of window slot n & 0x3f, loaded by the op at pc (vu_op's).
 vu0_window_load :: proc(n: u16, pc: u32) -> (q: [4]u32) {
+	cpu.par_sync()
 	s := n & 0x3f
 	if s == 48 || s == 49 {vu_settle(&vu1)}
 	switch s {
@@ -593,6 +599,7 @@ vu0_window_load :: proc(n: u16, pc: u32) -> (q: [4]u32) {
 // problem in its own ToDo. Lanes y, z and w of the one-word registers are
 // padding and also dropped.
 vu0_window_store :: proc(n: u16, x: [4]u32, dest: u32) {
+	cpu.par_sync()
 	s := n & 0x3f
 	if s < 32 {
 		if s == 0 {return}
@@ -760,21 +767,22 @@ vu0_status_read :: proc(reader: Vu_Status_Reader, pc: u32, bits: u32) {
 // moves.
 vu0_micro_gen: u32 = 1
 vu1_micro_gen: u32 = 1
-// The last generation handed out, to either VU. Not snapshotted: a
+// The last generation handed out to each VU, one apiece as VU1 may run on a
+// thread of its own (dma/vu1_thread.odin). Not snapshotted: a
 // generation is never reused, even after a rollback restores an older one,
 // so every cache keyed by one stays true to the micro memory it was taken
 // from.
 @(private)
-vu_gen_last: u32 = 1
+vu_gen_last := [2]u32{1, 1}
 
 vu0_micro_touch :: #force_inline proc() {
-	vu_gen_last += 1
-	vu0_micro_gen = vu_gen_last
+	vu_gen_last[0] += 1
+	vu0_micro_gen = vu_gen_last[0]
 }
 
 vu1_micro_touch :: #force_inline proc() {
-	vu_gen_last += 1
-	vu1_micro_gen = vu_gen_last
+	vu_gen_last[1] += 1
+	vu1_micro_gen = vu_gen_last[1]
 }
 
 // A program compiled from micro memory starting at 0 (a .vutext program).

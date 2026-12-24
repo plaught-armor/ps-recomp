@@ -19,6 +19,7 @@ hw_read :: proc(addr: u32, size: int) -> u64 {
 	switch {
 	case a >= 0x10000000 && a < 0x10010000:
 		o := a & 0xffff
+		when cpu.PAR {if cpu.par_on {par_read(o)}}
 		switch o &~ 3 {
 		case 0x0000, 0x0800, 0x1000, 0x1800:
 			return u64(mem.timer_count(o >> 11))
@@ -50,9 +51,13 @@ hw_read :: proc(addr: u32, size: int) -> u64 {
 	case a >= 0x12000000 && a < 0x12002000:
 		o := a & 0x1fff
 		switch o &~ 7 {
-		case 0x1000: return u64(mem.gs_csr) | mem.GS_CSR_ID
+		case 0x1000:
+			cpu.par_sync()
+			return u64(mem.gs_csr) | mem.GS_CSR_ID
 		case 0x1010: return u64(mem.gs_imr)
-		case 0x1080: return gs.state.siglbl // SIGLBLID, set by SIGNAL and LABEL
+		case 0x1080: // SIGLBLID, set by SIGNAL and LABEL
+			cpu.par_sync()
+			return gs.state.siglbl
 		}
 		return (^u64)(&mem.gsregs[o &~ 7])^
 	}
@@ -66,6 +71,7 @@ hw_write :: proc(addr: u32, v: u64, size: int) {
 	case a >= 0x10000000 && a < 0x10010000:
 		o := a & 0xffff
 		w := u32(v)
+		when cpu.PAR {if cpu.par_on {par_write(o)}}
 		switch o &~ 3 {
 		case 0x0000 ..= 0x183c:
 			if o & 0x7cf == 0 { // T_COUNT, T_MODE, T_COMP, T_HOLD
@@ -161,6 +167,7 @@ hw_write :: proc(addr: u32, v: u64, size: int) {
 			case 3: kernel.video_set(true)
 			}
 		case 0x1000:
+			cpu.par_sync()
 			mem.gs_csr &~= u32(v) & 0x1f // write 1 clears interrupt bits
 			if v & 0x200 != 0 {gs.display_reset()} // RESET
 			return
@@ -168,6 +175,7 @@ hw_write :: proc(addr: u32, v: u64, size: int) {
 			mem.gs_imr_write(u32(v))
 			return
 		case 0x1080:
+			cpu.par_sync()
 			gs.state.siglbl = v
 			return
 		}
@@ -175,6 +183,24 @@ hw_write :: proc(addr: u32, v: u64, size: int) {
 		return
 	}
 	cpu.unmapped(a, true)
+}
+
+// A register access with VU1 on its thread (cpu/par.odin): wait for the job
+// where it may write what is read, or where a write starts what needs the
+// GIF or VIF1. VIF0's registers and the other channels' are the EE's alone.
+@(private)
+par_read :: proc(o: u32) {
+	switch o {
+	case 0x3000 ..= 0x37ff, 0x3c00 ..= 0x3fff: cpu.par_sync()
+	case 0x9000 ..= 0x9fff, 0xe000 ..= 0xffff: cpu.par_first()
+	}
+}
+@(private)
+par_write :: proc(o: u32) {
+	switch o {
+	case 0x3000 ..= 0x37ff, 0x3c00 ..= 0x3fff, 0x9000 ..= 0x9fff, 0xa000 ..= 0xafff, 0xe000 ..= 0xe00f: cpu.par_sync()
+	case 0xe010 ..= 0xffff: cpu.par_first()
+	}
 }
 
 hw_read128 :: proc(a: u32) -> u128 {
@@ -197,6 +223,7 @@ hw_write128 :: proc(addr: u32, v: u128) {
 // Start a DMA transfer. Channels without an implementation complete at once.
 dma_start :: proc(ch: u32) {
 	if cpu.debug == 2 {fmt.eprintfln("dma: start ch %d chcr %08x tadr %08x", ch, mem.dma_reg(ch, 0)^, mem.dma_reg(ch, 0x30)^)}
+	if (mem.hw_reg(dma.D_CTRL)^ >> 2) & 3 >= 2 {cpu.par_sync()} // a drain may go on
 	if dma.mfifo_owns(ch) {
 		if dma.mfifo_start(ch) {mem.dma_finish(ch)}
 		return
@@ -223,8 +250,12 @@ fifo_write :: proc(a: u32, v: u128) {
 	b := ([^]u8)(&v)[:16]
 	switch (a >> 12) & 0xf {
 	case 4: vu.vif_feed(&vu.vifs[0], b)
-	case 5: vu.vif_feed(&vu.vifs[1], b)
-	case 6: gif.gif_feed(2, b)
+	case 5:
+		cpu.par_sync()
+		vu.vif_feed(&vu.vifs[1], b)
+	case 6:
+		cpu.par_sync()
+		gif.gif_feed(2, b)
 	case 7: ipu.ipu_fifo_write(v)
 	}
 }

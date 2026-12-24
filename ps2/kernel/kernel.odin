@@ -967,6 +967,7 @@ idle :: proc() {
 // Skip to the next event.
 @(private)
 idle_skip :: proc() {
+	cpu.par_settle()
 	if cpu.state.next_event == max(u64) {cpu.fatal("deadlock: every thread waits and no event is pending")}
 	if cpu.state.cycles < cpu.state.next_event {
 		idle_cycles += cpu.state.next_event - cpu.state.cycles
@@ -1208,7 +1209,7 @@ update_next_event :: proc() {
 	// A reply still in flight from the IOP. One already due but held (the
 	// EE buffer busy or unset, interrupts masked) waits on what frees it.
 	if d := iop.sif_next_ee(); d > cpu.state.cycles {n = min(n, d)}
-	cpu.state.next_event = n
+	cpu.event_set(n)
 }
 
 // The host's vblank hook, on host memory.
@@ -1233,6 +1234,7 @@ run_events :: proc() {
 		return
 	}
 	if cpu.in_interrupt {return}
+	when cpu.PAR {if cpu.par_on && !cpu.par_due_hook(cpu.state.cycles) {return}}
 	cpu.in_interrupt = true
 	inner := cpu.mod_inner
 	cpu.mod_inner = nil
@@ -1244,6 +1246,7 @@ run_events :: proc() {
 	now := cpu.state.cycles
 	vblank := now >= k.vblank_start
 	if vblank {
+		cpu.par_sync()
 		k.vblank_start += cpu.video.frame
 		k.frame += 1
 		mem.gs_csr |= 0x8 // VSINT
@@ -1314,8 +1317,9 @@ run_events_rest :: proc(inner: ^cpu.Mod_Inner, dirty: u32, now: u64, vblank: boo
 ei :: proc() {
 	cpu.spin_dirty |= cpu.SPIN_SIDE
 	cpu.state.cop0[12] |= 0x10000
+	cpu.par_first()
 	if mem.intc_pending & mem.intc_mask != 0 || mem.dmac_stat & (mem.dmac_stat >> 16) & 0x3ff != 0 || iop.sif_next_ee() <= cpu.state.cycles {
-		cpu.state.next_event = cpu.state.cycles
+		if cpu.in_interrupt {cpu.state.next_event = cpu.state.cycles} else {cpu.event_now()}
 	}
 }
 
@@ -1326,6 +1330,7 @@ deliver_interrupts :: proc() {
 	if cpu.state.cop0[12] & 0x10001 != 0x10001 {return}
 	for {
 		iop.sif_pump()
+		cpu.par_first()
 		pending := mem.intc_pending & mem.intc_mask
 		dpending := mem.dmac_stat & (mem.dmac_stat >> 16) & 0x3ff
 		if pending == 0 && dpending == 0 {return}
@@ -1369,6 +1374,7 @@ vsync_flag_fire :: proc() {
 vblank_hook: proc() = proc() {}
 
 dump_threads :: proc() {
+	cpu.par_sync()
 	fmt.eprintfln("--- frame %d, current thread %d", k.frame, k.current.id)
 	for t in k.threads[:k.thread_end] {
 		if t == nil {continue}

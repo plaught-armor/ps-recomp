@@ -39,6 +39,7 @@ import "core:slice"
 import "ps:core/coldsort"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 
 COMPAT_COUNT :: #config(COMPAT_COUNT, true)
 
@@ -402,6 +403,9 @@ compat_entry :: proc(pc: u32, cpu := Learn_Cpu.Ee) {
 	}
 }
 
+@(private = "file")
+compat_calls_lock: sync.Mutex
+
 // Count a call the HLE does not implement, made at pc with ra (and, for a
 // SIF bind or RPC, client), which the first of each keeps. True under
 // COMPAT: the caller returns 0 to the game and goes on. The first of each
@@ -411,6 +415,8 @@ compat_unknown :: proc(kind: Compat_Call, id: u32, sub: u32 = 0, pc: u32 = 0, ra
 		if compat.probing {
 			return compat.on
 		}
+		// VU1 may count one from its own thread (ps2/dma/vu1_thread.odin).
+		sync.guard(&compat_calls_lock)
 		key := Compat_Key{kind, id, sub}
 		h := compat.calls[key]
 		if h.n == 0 {

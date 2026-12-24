@@ -454,6 +454,7 @@ bc_cond :: proc(w: u32) -> bool {
 		// Another channel's end or the guest's own write changes it: a loop
 		// on it is no pure function of its state.
 		cpu.spin_dirty |= cpu.SPIN_SIDE
+		cpu.par_first()
 		cond := (mem.dmac_stat | ~mem.hw_reg(0xe020)^) & 0x3ff == 0x3ff
 		return cond == ((w >> 16) & 1 == 1)
 	}
