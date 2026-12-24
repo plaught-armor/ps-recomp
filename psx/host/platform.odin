@@ -99,11 +99,15 @@ host: struct {
 	late_cycles: u64,
 	late_n:      int,
 	late:        bool,
+	late_paced:  bool, // the display kept the time all through it
 	unpaced:     bool,
 	// Whether RenderPresent waits for the display's vblank (see vsync_update),
 	// and how many display refreshes each emulated vblank is shown for.
 	vsync:       bool,
 	vsync_shows: int,
+	// The display did not keep the pace its rate promised (late_judge): the
+	// host keeps the time itself from then on.
+	vsync_wrong: bool,
 	shown_wait:  time.Duration, // the last frame's time in RenderPresent, with vsync the wait for the display
 	// Pacing is off while the disc loads (instant_loading) or the screen is
 	// black (skip_black).
@@ -493,6 +497,9 @@ VSYNC_SHOWS_MAX :: 4
 // rate (144 Hz: 2.4 refreshes a vblank) or speed, or no pacing at all (`paced`
 // false), keeps vsync off. SDL reports whole Hz and rounds 59.94 Hz timings
 // down, so a rate ending in 9 is taken as the 1000/1001 one above it.
+// Android's pace is the host's own always: a phone changes its display between
+// 60 and 120 Hz as it likes while SDL goes on giving the rate of the start, and
+// a game would run at twice its speed. Its compositor never tears.
 // SDL_RenderSetVSync came in SDL 2.0.18, and the SDL2.dll that ships with
 // Odin (the one Windows builds use) is 2.0.16, so it is looked up when the
 // renderer is made; without it vsync stays off.
@@ -518,7 +525,7 @@ render_set_vsync_load :: proc() {
 vsync_update :: proc(paced: bool) {
 	mode: sdl.DisplayMode
 	shows := 0
-	if paced && host.speed == 1 && sdl.GetWindowDisplayMode(host.window, &mode) == 0 {
+	if ODIN_PLATFORM_SUBTARGET != .Android && paced && !host.vsync_wrong && host.speed == 1 && sdl.GetWindowDisplayMode(host.window, &mode) == 0 {
 		hz := f64(mode.refresh_rate)
 		if mode.refresh_rate % 10 == 9 {
 			hz = f64(mode.refresh_rate + 1) * 1000 / 1001
@@ -1260,6 +1267,7 @@ vblank_work :: proc() {
 		}
 		// With vsync the wait for the display is no work, and a frame is late
 		// when it missed the refresh it was due on.
+		core.report_skipping = host.fast || host.unpaced
 		core.perf_frame(max(work - host.shown_wait, 0), field, work > field * 5 / 4 if host.vsync else work > field)
 		// The host is behind: the queue drains at its speed, not the clocks'.
 		if work > field * 5 / 4 {
@@ -1341,6 +1349,12 @@ late_judge :: proc(unpaced: bool) {
 	// Over 7% slow, but not by so much that it was a stall (a pause, a load,
 	// the app set aside), which says nothing of the pace.
 	host.late = !unpaced && real > due * 15 / 14 && real < due * 4
+	// Well ahead of it while the display was to hold it back: it does not.
+	if !unpaced && host.vsync && host.late_paced && real < due * 4 / 5 {
+		fmt.eprintfln("vsync: %d vblanks took %.0f ms of %.0f: the display does not keep the time, the host does", host.late_n, time.duration_milliseconds(real), time.duration_milliseconds(due))
+		host.vsync_wrong = true
+	}
+	host.late_paced = !unpaced && host.vsync
 	host.late_from, host.late_cycles, host.late_n = time.tick_now(), io.video.elapsed, 0
 }
 

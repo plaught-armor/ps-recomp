@@ -168,7 +168,7 @@ platform_init :: proc(title: cstring) -> bool {
 	core.learn_cpu(.Ee, &cpu.state.cycles, cpu.CYCLES_PER_INSN, proc(a: u32) -> u32 {return mem.rd32(a)}, mem.RAM_SIZE, false, mem.ram)
 	st := core.env("STATS")
 	stats, stats_each, stats_every = st == "1" || st == "2" || st == "3", st == "2" || st == "3", st == "3"
-	cpu.prof_on = stats || core.perf_recording()
+	cpu.prof_on = stats || core.perf_recording() || core.report_on
 	// PACE=<hz> paces a headless run too (netplay tests; a different
 	// rate on each peer stands in for clock drift).
 	if core.headless {
@@ -417,13 +417,31 @@ perf_parts :: proc() {
 	for p in Shown_Part {core.perf_part(fmt.tprint(p), f64(shown_ns[p]) / 1e6)}
 }
 
-// core.report_parts_hook: what the picture took, which costs little to time.
+// core.report_parts_hook: the frame's sections, and the picture's waits apart
+// (they are most of PRESENT). EE is the rest of the work, as in STATS.
 when ODIN_ARCH != .wasm32 {
+	@(private = "file", rodata)
+	REPORT_PROF := [?]cpu.Prof{.VU0, .VU1, .VIF, .GIF, .IPU, .MIX, .IOP}
+	@(private = "file", rodata)
+	PROF_NAMES := #partial [cpu.Prof]string{.VU0 = "VU0", .VU1 = "VU1", .VIF = "VIF", .GIF = "GIF", .IPU = "IPU", .MIX = "MIX", .IOP = "IOP"}
 	@(private = "file")
 	report_parts :: proc() -> (names: [core.REPORT_PARTS]string, ms: [core.REPORT_PARTS]f64) {
-		for p in Shown_Part {
-			names[int(p)], ms[int(p)] = SHOWN_NAMES[p], f64(shown_ns[p]) / 1e6
+		#assert(len(REPORT_PROF) + len(Shown_Part) + 3 == core.REPORT_PARTS)
+		wall := time.duration_milliseconds(time.tick_diff(prof_t0, time.tick_now()))
+		share := wall / f64(max(cpu.prof_now() - prof_c0, 1))
+		names[0], ms[0] = "EE", wall - time.duration_milliseconds(stats_pace) - f64(cpu.prof_top) * share
+		n := 1
+		for p in REPORT_PROF {
+			names[n], ms[n] = PROF_NAMES[p], f64(cpu.prof[p]) * share
+			n += 1
 		}
+		for p in Shown_Part {
+			names[n], ms[n] = SHOWN_NAMES[p], f64(shown_ns[p]) / 1e6
+			n += 1
+		}
+		// The GS's thread and the graphics chip, each at work beside the rest.
+		names[n], names[n + 1] = "GS_RECORD", "GPU"
+		ms[n], ms[n + 1], _ = gs.gsc_costs()
 		return
 	}
 }
@@ -668,7 +686,7 @@ vblank_work :: proc() {
 		if late > length {last = now}
 	}
 	core.perf_wait(last)
-	if stats || core.gamedata.on {stats_pace += time.tick_since(now)}
+	if cpu.prof_on || core.gamedata.on {stats_pace += time.tick_since(now)}
 }
 
 // STATS=1: every STATS_FRAMES presented frames, host frame rate and the

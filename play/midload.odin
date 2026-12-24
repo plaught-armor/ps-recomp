@@ -8,8 +8,11 @@
 // from it as it is, and at a later vblank, the job done, the run loads what
 // it made. A job with age (the EE's learned functions) also starts once
 // what it loads from has grown for MIDLOAD_AGE vblanks, still growing.
-// Counting vblanks, not time, keeps when a job starts the same from
-// run to run; when the load comes depends on the job, except when the run
+// A slow run has fewer vblanks a second, and the code the interpreter runs
+// till the load is what makes it slow, so neither wait is longer than its
+// vblanks are at the console's own speed (MIDLOAD_QUIET_TIME,
+// MIDLOAD_AGE_TIME). In a run that waits for its jobs only vblanks count, which
+// keeps when a job starts the same from run to run; when the load comes depends on the job, except when the run
 // waits for it at the vblank that starts it: with MIDLOAD_WAIT=1, and in a
 // run whose output is compared with another's (DUMP, SHOT), so its dumps
 // come out the same each time. Netplay and rollback runs (NET_PEER,
@@ -42,6 +45,14 @@ MIDLOAD_FRAMES :: 20 when core.NATIVE_ARCH == core.NATIVE_ARCH_WASM32 else 60
 // passing quiet until 2672, the interpreter running all the while; with
 // 120 the job that takes them starts at 2350.
 MIDLOAD_AGE :: 120
+
+// The longest both waits are on the clock. Okami on a Pixel 8 Pro ran a new scene
+// at 16% of its speed with its code and its VU's interpreted: 60 and 120 vblanks
+// were 13 s of it, with the jobs' own time.
+@(private = "file")
+MIDLOAD_QUIET_TIME :: time.Second
+@(private = "file")
+MIDLOAD_AGE_TIME :: 2 * time.Second
 
 // How long a job may take, as convert_store's would in a compat run
 // (several minutes for the largest disc's whole conversion; a VU-only one
@@ -99,6 +110,8 @@ Midload :: struct {
 	pending: bool, // grown since the last job started
 	since:   u64, // the vblank it first grew after the last job started (or one left part for another)
 	quiet:   int, // vblanks since it last grew
+	grew:    time.Tick, // when it last grew
+	from:    time.Tick, // since, on the clock
 	grow:    bool, // COMMIT=test, MIDLOAD_GROW=1: grown() counts each vblank too (tests/play)
 	again:   bool, // the last job left part for another: the next starts without waiting MIDLOAD_FRAMES
 	fails:   int, // jobs that failed or were stopped
@@ -172,7 +185,8 @@ midload_step :: proc(ml: ^Midload) {
 	when core.COMMIT == "test" {if ml.grow {n += ml_vblanks}}
 	if n != ml.count {
 		ml.count = n
-		if !ml.pending {ml.since = ml_vblanks}
+		ml.grew = time.tick_now()
+		if !ml.pending {ml.since, ml.from = ml_vblanks, ml.grew}
 		ml.pending = true
 		ml.quiet = 0
 	} else {
@@ -180,7 +194,12 @@ midload_step :: proc(ml: ^Midload) {
 	}
 	quiet := ml.quiet >= MIDLOAD_FRAMES || (ml.again && ml.quiet > 0)
 	aged := ml.job.age && ml_vblanks - ml.since >= MIDLOAD_AGE
-	if !ml.pending || ml.running || !(quiet || aged) {return}
+	if !ml.pending || ml.running {return}
+	if !ml.wait {
+		quiet ||= time.tick_since(ml.grew) >= MIDLOAD_QUIET_TIME
+		aged ||= ml.job.age && time.tick_since(ml.from) >= MIDLOAD_AGE_TIME
+	}
+	if !(quiet || aged) {return}
 	ml.pending = false
 	ml.again = false
 	switch ml.job.start() {
@@ -228,10 +247,10 @@ midload_poll :: proc(ml: ^Midload, timeout: time.Duration) {
 		ml.running = false
 		if state == .More {
 			ml.pending = true
-			ml.since = ml_vblanks
+			ml.since, ml.from = ml_vblanks, time.tick_now()
 			ml.again = true
 		}
-		fmt.eprintfln("play: mid-run %s %s done at vblank %d", ml.job.what, ml.job.noun, ml_vblanks)
+		fmt.eprintfln("play: mid-run %s %s done at vblank %d, %.1f s", ml.job.what, ml.job.noun, ml_vblanks, time.duration_seconds(time.tick_since(ml.started)))
 		return
 	case .Failed:
 		ml.running = false

@@ -40,6 +40,7 @@ tail: struct {
 	log:   [LOG_FIRST + LOG_LAST][TAIL_WIDTH]u8,
 	width: [LOG_FIRST + LOG_LAST]int,
 	n:     int, // lines in all: the first LOG_FIRST stay, the others take turns
+	slow:  int, // lines naming code left to the interpreter: a game has over a thousand, so they are counted only
 }
 
 // Replace stderr (logcat's pipe, android.redirect_stdio_to_logcat) with a
@@ -121,6 +122,10 @@ stderr_line :: proc(line: []u8) {
 	copy(tail.lines[tail.next][:], line[:k])
 	tail.lens[tail.next] = k
 	tail.next = (tail.next + 1) % TAIL_LINES
+	if strings.contains(string(line), "interpreting ") {
+		tail.slow += 1
+		return
+	}
 	at := tail.n if tail.n < LOG_FIRST else LOG_FIRST + (tail.n - LOG_FIRST) % LOG_LAST
 	copy(tail.log[at][:], line[:k])
 	tail.width[at] = k
@@ -142,5 +147,6 @@ stderr_log :: proc(allocator := context.temp_allocator) -> string {
 		strings.write_bytes(&b, tail.log[at][:tail.width[at]])
 		strings.write_byte(&b, '\n')
 	}
+	if tail.slow > 0 {fmt.sbprintfln(&b, "(and %d functions named that ran in the interpreter)", tail.slow)}
 	return strings.to_string(b)
 }

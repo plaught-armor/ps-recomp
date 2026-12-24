@@ -18,7 +18,7 @@ REPORT_CLOSE :: 60
 @(private = "file")
 REPORT_TEN :: 10
 // The parts of a frame a console times (report_parts_hook).
-REPORT_PARTS :: 4
+REPORT_PARTS :: 14
 // A frame this many times its length, and this long, is a stop the player sees.
 @(private = "file")
 REPORT_STOP :: 2.5
@@ -33,6 +33,8 @@ Report_Second :: struct {
 	secs:     f64, // how long it was
 	due:      f64, // the time its vblanks stand for, in seconds
 	frames:   int,
+	skipped:  int, // vblanks skipped through (report_skipping): in no other count but parts, work and gap
+	skip_s:   f64, // how long that took
 	late:     int,
 	dry:      int, // times the sound ran out
 	work:     f64, // ms, summed
@@ -65,9 +67,6 @@ kept: struct {
 	parts:   [REPORT_PARTS]f64, // the parts' totals when last read
 }
 
-// Whether the record is kept: set before the game starts.
-report_on: bool
-
 // A console's own: the names of the parts of a frame it times, "" for none,
 // and each one's time since the start in ms. nil times none.
 report_parts_hook: proc() -> (names: [REPORT_PARTS]string, ms: [REPORT_PARTS]f64)
@@ -89,7 +88,12 @@ report_frame :: proc(work, field: time.Duration, late: bool) {
 	s := &kept.now
 	ms := time.duration_milliseconds(work)
 	s.secs += gap / 1000
-	s.due += time.duration_seconds(field)
+	if report_skipping {
+		s.skipped += 1
+		s.skip_s += gap / 1000
+	} else {
+		s.due += time.duration_seconds(field)
+	}
 	s.frames += 1
 	s.late += 1 if late else 0
 	s.work += ms
@@ -136,6 +140,8 @@ report_add :: proc(to: ^Report_Second, s: Report_Second) {
 	to.secs += s.secs
 	to.due += s.due
 	to.frames += s.frames
+	to.skipped += s.skipped
+	to.skip_s += s.skip_s
 	to.late += s.late
 	to.dry += s.dry
 	to.work += s.work
@@ -157,23 +163,28 @@ report_text :: proc(allocator := context.temp_allocator) -> string {
 	names: [REPORT_PARTS]string
 	if report_parts_hook != nil {names, _ = report_parts_hook()}
 	fmt.sbprintfln(&b, "Played %s, away %d times for %.0f s", report_clock(kept.at), kept.away, kept.away_s)
-	speed :: proc(s: Report_Second) -> f64 {return 100 * s.due / max(s.secs, 1e-3)}
+	// Of the time that was not skipped through; none below a tenth of a second.
+	speed :: proc(s: Report_Second) -> f64 {
+		secs := s.secs - s.skip_s
+		return 100 * s.due / secs if secs > 0.1 else 100
+	}
 	from := max(kept.n - REPORT_SECONDS, 0)
 	close: Report_Second
 	for i in max(kept.n - REPORT_CLOSE, 0) ..< kept.n {report_add(&close, kept.seconds[i % REPORT_SECONDS])}
 	fmt.sbprintfln(&b, "Speed %.1f%% of the console's; the last minute %.1f%%", speed(kept.all), speed(close))
+	if kept.all.skipped > 0 {fmt.sbprintfln(&b, "Skipped through loads and black screens: %.0f s of them in %.0f s", f64(kept.all.skipped) / 60, kept.all.skip_s)}
 	fmt.sbprintfln(&b, "Late %.1f%% of the time; sound ran out %d times", 100 * f64(kept.all.late) / f64(max(kept.all.frames, 1)), kept.all.dry)
 	fmt.sbprintf(&b, "Stood still %d times", kept.stopped)
 	for i in max(kept.stopped - REPORT_STOPS, 0) ..< kept.stopped {
 		s := kept.stops[i % REPORT_STOPS]
 		fmt.sbprintf(&b, "%s %.0f ms at %s", ":" if i == max(kept.stopped - REPORT_STOPS, 0) else ",", s.ms, report_clock(s.at))
 	}
-	fmt.sbprint(&b, "\n\nTime, speed %, late, work ms (worst), longest wait ms, sound out, MHz, heat")
+	fmt.sbprint(&b, "\n\nTime, speed %, skipped, late, work ms (worst), longest wait ms, sound out, MHz, heat")
 	for n in names {if n != "" {fmt.sbprintf(&b, ", %s", n)}}
 	fmt.sbprintln(&b)
 	line :: proc(b: ^strings.Builder, s: Report_Second, names: [REPORT_PARTS]string) {
 		n := f64(max(s.frames, 1))
-		fmt.sbprintf(b, "%s %.0f %d %.1f (%.0f) %.0f %d %d %d", report_clock(s.at), 100 * s.due / max(s.secs, 1e-3), s.late, s.work / n, s.worst, s.gap, s.dry, s.mhz, s.heat)
+		fmt.sbprintf(b, "%s %.0f %d %d %.1f (%.0f) %.0f %d %d %d", report_clock(s.at), speed(s), s.skipped, s.late, s.work / n, s.worst, s.gap, s.dry, s.mhz, s.heat)
 		for name, i in names {if name != "" {fmt.sbprintf(b, " %.1f", s.parts[i] / n)}}
 		fmt.sbprintln(b)
 	}

@@ -1222,7 +1222,7 @@ test_midlearn_late :: proc() {
 		at := strings.index(errs, mark)
 		if at < 0 {return -1}
 		rest := errs[at + len(mark):]
-		end := strings.index_byte(rest, '\n')
+		end := strings.index_any(rest, ",\n")
 		return strconv.parse_int(rest[:end] if end >= 0 else rest) or_else -1
 	}
 	for c in cases {
