@@ -5,7 +5,8 @@
 // The cases: a copy onto a queued draw's texels, out of the pixels it draws
 // or onto them drains the queues; one onto the CLUT row a queued 4-bit draw
 // reads keeps a copy of the row and leaves the queues, as does one no draw
-// meets; one onto more CLUT rows than the queues keep (CLUT_KEEP, 8) drains.
+// meets (its rows are not taken for others at the hi-res target's scale);
+// one onto more CLUT rows than the queues keep (CLUT_KEEP, 8) drains.
 // An area moved right by one onto itself is read before it is written, 128
 // pixels of a row at a time, so only pixel 128 is a copy of a copy
 // (JaCzekanski's ps1-tests gpu/vram-to-vram-overlap, up to 16 pixels wide).
@@ -41,9 +42,11 @@ Case :: struct {
 	w, h:           u32,
 	// Whether the copy draws the queues before it.
 	drains:         bool,
+	// The draws' y.
+	y:              u32,
 }
 
-// Each draw: a 16 x 16 raw textured rectangle at 0, 0.
+// Each draw: a 16 x 16 raw textured rectangle at 0, y.
 @(private = "file")
 DRAW_W :: 16
 
@@ -62,9 +65,9 @@ vram_reset :: proc() {
 
 // Whether the draw's pixels are in the hi-res target yet.
 @(private = "file")
-drawn :: proc() -> bool {
+drawn :: proc(at: u32) -> bool {
 	t := &render.targets[1]
-	for y in 0 ..< i32(DRAW_W) << t.shift {
+	for y in i32(at) << t.shift ..< i32(at + DRAW_W) << t.shift {
 		for x in 0 ..< i32(DRAW_W) << t.shift {
 			if t.rgb[y * t.w + x] != 0 {
 				return true
@@ -90,7 +93,7 @@ run :: proc(c: Case, first: bool) -> bool {
 	for w in setup {gpu.gp0_write(w)}
 	render.raster_begin()
 	for i in 0 ..< c.draws {
-		draw := []u32{0x65808080, 0, (c.clut + i << 6) << 16, DRAW_W << 16 | DRAW_W}
+		draw := []u32{0x65808080, c.y << 16, (c.clut + i << 6) << 16, DRAW_W << 16 | DRAW_W}
 		for w in draw {gpu.gp0_write(w)}
 	}
 	if first {
@@ -98,7 +101,7 @@ run :: proc(c: Case, first: bool) -> bool {
 	}
 	move := []u32{0x80000000, c.sy << 16 | c.sx, c.dy << 16 | c.dx, c.h << 16 | c.w}
 	for w in move {gpu.gp0_write(w)}
-	was := drawn()
+	was := drawn(c.y)
 	render.raster_end()
 	render.raster_wait()
 	return was
@@ -112,12 +115,15 @@ main :: proc() {
 	page4 :: 11
 	clut4 :: 480 << 6
 	cases := []Case {
-		{"texels", page15, 0, 1, 800, 100, 644, 4, 8, 8, true},
-		{"drawn", page15, 0, 1, 4, 4, 300, 300, 8, 8, true},
-		{"over", page15, 0, 1, 300, 300, 4, 4, 8, 8, true},
-		{"clut", page4, clut4, 1, 0, 490, 0, 480, 16, 1, false},
-		{"cluts", page4, clut4, 9, 0, 500, 0, 480, 16, 9, true},
-		{"apart", page15, 0, 1, 900, 300, 900, 400, 32, 32, false},
+		{"texels", page15, 0, 1, 800, 100, 644, 4, 8, 8, true, 0},
+		{"drawn", page15, 0, 1, 4, 4, 300, 300, 8, 8, true, 0},
+		{"over", page15, 0, 1, 300, 300, 4, 4, 8, 8, true, 0},
+		{"clut", page4, clut4, 1, 0, 490, 0, 480, 16, 1, false, 0},
+		{"cluts", page4, clut4, 9, 0, 500, 0, 480, 16, 9, true, 0},
+		{"apart", page15, 0, 1, 900, 300, 900, 400, 32, 32, false, 0},
+		// The draw's rows are its own at the hi-res target's scale too.
+		{"above", page15, 0, 1, 900, 300, 0, 128, 16, 16, false, 256},
+		{"below", page15, 0, 1, 900, 300, 4, 260, 8, 8, true, 256},
 	}
 	want := make([]u16, len(render.vram))
 	want_hi := make([]u32, len(render.targets[1].rgb))

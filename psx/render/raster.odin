@@ -1150,13 +1150,14 @@ rect_issue :: proc(t: ^Target, e: ^Plot_Env, m: ^Prim_Mode, x, y, w, h, r, g, b,
 		if x0 > x1 || y0 > y1 {
 			return
 		}
+		k := t.shift // the area in t's pixels
 		d := Draw {
 			kind = .Rect,
 			env  = e^,
 			m    = m^,
 		}
 		d.rect = {x, y, w, h, r, g, b, u, v}
-		raster_queue(t, &d, x0, y0, x1, y1)
+		raster_queue(t, &d, x0 << k, y0 << k, ((x1 + 1) << k) - 1, ((y1 + 1) << k) - 1)
 		return
 	}
 	// Drawn now, outside a walk: after the batch in flight.
@@ -1183,13 +1184,14 @@ line_issue :: proc(t: ^Target, e: ^Plot_Env, m: ^Prim_Mode, a, b: Vertex) {
 		if x0 > x1 || y0 > y1 {
 			return
 		}
+		k := t.shift // the area in t's pixels
 		d := Draw {
 			kind = .Line,
 			env  = e^,
 			m    = m^,
 		}
 		d.line = {a, b}
-		raster_queue(t, &d, x0, y0, x1, y1)
+		raster_queue(t, &d, x0 << k, y0 << k, ((x1 + 1) << k) - 1, ((y1 + 1) << k) - 1)
 		return
 	}
 	// Drawn now, outside a walk: after the batch in flight.
