@@ -28,7 +28,7 @@ export const PAD_ROOM = 1.4;
 // The controls are drawn as the consoles would have: with this many lines on
 // the screen's short side, a PS2 disc's and a PS1 disc's.
 const PAD_LINES = [560, 400];
-const PAD_ROWS = 22; // of place
+const PAD_ROWS = 24; // of place
 
 const text = new TextEncoder(), read = new TextDecoder();
 const flat = (s) => String(s).replace(/\s+/g, " ").trim();
@@ -459,9 +459,10 @@ class Launcher {
 	// ---- the touch controls ----
 
 	// Their places on a screen of w by h CSS pixels: rows of [x, y, half the
-	// width, half the height] by the picture's kind, and the unit and slack.
-	place(w, h, safe, size) {
-		const all = new Float32Array(this.m.memory.buffer, this.m.place(w, h, safe.top, safe.right, safe.bottom, safe.left, 1, size, 1), 4 * PAD_ROWS);
+	// width, half the height] by the picture's kind, and the unit and slack. A
+	// part that is not there, as the sticks without sticks, has no size.
+	place(w, h, safe, size, sticks = true) {
+		const all = new Float32Array(this.m.memory.buffer, this.m.place(w, h, safe.top, safe.right, safe.bottom, safe.left, 1, size, sticks ? 1 : 0), 4 * PAD_ROWS);
 		return Array.from({ length: PAD_ROWS }, (_, i) => [...all.subarray(4 * i, 4 * i + 4)]);
 	}
 

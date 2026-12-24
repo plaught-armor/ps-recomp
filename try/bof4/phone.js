@@ -30,6 +30,7 @@ import { own, TRY } from "./own.js";
 import { DEVICE, line, loadLauncher, PAD_ROOM } from "./launcher.js";
 import { B, FACE, shape, TouchPad } from "./pad.js";
 import { PORT } from "./port.js";
+import { Rate } from "./rate.js";
 import { cardSaves, forget, storedFiles, storedNames, storeRoom } from "./readers.js";
 import { fetchGame } from "./try.js";
 
@@ -156,13 +157,16 @@ export class Phone {
 		$("home").parentNode.classList.add("wait");
 		this.facing = new URLSearchParams(location.search).get("launcher") === "0" || sessionStorage.getItem(PLAIN) ? Promise.resolve(null) :
 			loadLauncher({ touch, used: (d) => this.used(d), command: (c) => this.asked(c), stepped: (open) => this.stepped(open), failed: (e) => this.plain(e) });
-		this.settings = load(SETTINGS, { full: ANDROID, turn: "auto", loud: false, noHint: false });
+		this.settings = load(SETTINGS, { full: ANDROID, turn: "auto", loud: false, speed: false, noHint: false });
 		this.host = null; // attach's
 		this.state = "home"; // home, busy, play or ended
 		this.paused = false;
+		this.oldKept = new Set(); // free games played on in an earlier version
+		this.pauses = []; // [from, to] of each, to null while it lasts
 		this.quitting = false;
 		this.busy = null; // the work shown: {stop}
 		this.disc = null; // the running stored disc's name
+		this.rate = new Rate();
 		this.system = null; // the running disc's console: "ps1", "ps2" or null
 		this.items = []; // the library: {key, name (null: Insert a disc), free}
 		this.sel = null; // the selected one's key, or CONTINUE
@@ -189,6 +193,7 @@ export class Phone {
 			onchange: () => this.host?.touchChanged(),
 			picture: () => this.arrange(),
 		});
+		this.pad.onanalog = () => Atomics.add(this.host.ctl, CONTROL.ANALOG_WORD, 1);
 		this.wire();
 		this.applyLoud();
 		this.hint();
@@ -219,7 +224,7 @@ export class Phone {
 		// Help and the options of the build are panels of their own there.
 		$("about").querySelector(".ph-sheet > div").append(...$("help").querySelectorAll("p"), $("built"));
 		$("extra").querySelector(".ph-sheet > div").append($("more"));
-		$("extra").querySelector("h2").textContent = PORT ? "Game options" : "New graphics";
+		$("extra").querySelector("h2").textContent = PORT ? "Game options" : "Graphics";
 		$("app").querySelector(".ph-sheet > div").append($("hint-text"), $("install"));
 		$("app").querySelector("h2").textContent = $("hint-title").textContent;
 		for (const id of ["about", "extra", "app"]) $(`${id}-close`).addEventListener("click", () => this.shut());
@@ -286,7 +291,7 @@ export class Phone {
 		if (PORT) f.send("heading", PORT.name);
 		f.send("version", $("version").hidden ? "" : $("version").textContent);
 		const rows = [["Help", "", () => this.open("about", $("about-close"))]];
-		if ($("more").childElementCount) rows.unshift([PORT ? "Game options" : "New graphics", "", () => this.open("extra", $("extra-close"))]);
+		if ($("more").childElementCount) rows.unshift([PORT ? "Game options" : "Graphics", "", () => this.open("extra", $("extra-close"))]);
 		if (!$("hint").hidden) rows.push([$("hint-title").textContent, "", () => this.open("app", $("app-close"))]);
 		f.options(rows);
 		const kept = !last.hidden && this.states.has(last.dataset.name);
@@ -421,6 +426,7 @@ export class Phone {
 			this.set("loud", v);
 			this.applyLoud();
 		});
+		input("speed", () => this.settings.speed, (v) => this.set("speed", v));
 		$("opt-vibrate").hidden = !pad.canVibrate;
 		$("opt-full").hidden = !document.fullscreenEnabled || installed();
 		$("opt-turn").hidden = typeof screen.orientation?.lock !== "function";
@@ -896,7 +902,7 @@ export class Phone {
 	async takePicture() {
 		if (!this.disc || !this.drew) return;
 		try {
-			const shot = this.host.capture();
+			const shot = await this.host.capture();
 			if (!shot) return;
 			const full = new OffscreenCanvas(shot.w, shot.h);
 			full.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(shot.pixels.buffer), shot.w, shot.h), 0, 0);
@@ -909,11 +915,14 @@ export class Phone {
 		}
 	}
 
+	// buttons: [label, f] each, then OK, unless null is the last.
 	problem(head, text, ...buttons) {
+		if (buttons.at(-1) === null) buttons.pop();
+		else buttons.push(["OK", () => {}]);
 		const box = $("problem");
 		box.querySelector("h2").textContent = head;
 		box.querySelector("p").textContent = text;
-		box.querySelector(".ph-row").replaceChildren(...[...buttons, ["OK", () => {}]].map(([label, f]) => {
+		box.querySelector(".ph-row").replaceChildren(...buttons.map(([label, f]) => {
 			const b = Object.assign(document.createElement("button"), { type: "button", textContent: label });
 			b.addEventListener("click", () => {
 				box.hidden = true;
@@ -949,7 +958,8 @@ export class Phone {
 	}
 
 	// A free game that is not stored: fetched, then stored as a picked disc.
-	async playFree(game) {
+	// old: plays the earlier version that is, when this one does not come.
+	async playFree(game, old = null) {
 		this.tapped();
 		const cut = new AbortController();
 		const say = (at, total) => this.working({
@@ -963,9 +973,11 @@ export class Phone {
 			this.files = null;
 			this.home();
 			this.wake(false);
+			if (!cut.signal.aborted && old) return old();
 			if (!cut.signal.aborted) this.problem("The game was not fetched", "Check the connection, then try again.");
 			return;
 		}
+		if (old) await this.host.loadStates([game.disc]); // whose program they hold
 		this.playPicked(null);
 	}
 
@@ -1047,7 +1059,7 @@ export class Phone {
 		w.onmessage = ({ data }) => {
 			if (data.stored) {
 				w.terminate();
-				this.note(name, { size, system: undefined }); // read anew by playDisc
+				this.note(name, { size, system: undefined, version: undefined }); // read anew by playDisc
 				this.copied = true;
 				this.playDisc(name, resume);
 			} else if (data.error !== undefined) failed(`${data.error}: ${data.message}`);
@@ -1059,6 +1071,8 @@ export class Phone {
 
 	async playDisc(name, resume = null) {
 		this.tapped();
+		const free = freeGame(name);
+		if (free?.was && !this.oldKept.has(name) && await this.older(free)) return this.renew(free, resume);
 		this.disc = name;
 		this.working({ title: title(name), step: "Reading the disc" });
 		let { system, serial } = this.about(name);
@@ -1068,7 +1082,50 @@ export class Phone {
 		}
 		this.note(name, { system, serial, played: Date.now() });
 		this.console(system);
-		this.host.playStored(name, resume);
+		// Its memory cards too, had an earlier version other ones.
+		this.host.playStored(name, resume, null, free ? this.about(name).dir : undefined);
+	}
+
+	// Whether the stored copy of a free game is one of its earlier versions,
+	// by game.was, their hashes (web/build.sh): never a disc
+	// of the player's own that has its name.
+	async older(game) {
+		try {
+			let { version } = this.about(game.disc);
+			if (version === undefined) {
+				const files = await storedFiles(game.disc);
+				const all = new Blob(game.files.map((f) => files.find((g) => g.name === f.name) ?? ""));
+				const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", await all.arrayBuffer()));
+				version = [...sum.subarray(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+				this.note(game.disc, { version });
+			}
+			return game.was.includes(version);
+		} catch {
+			return false;
+		}
+	}
+
+	// A newer version of a stored free game takes the old one's place. The
+	// memory cards come along (web/wasi.js carryCards). A place in the game
+	// cannot: it holds the old version's program, so the player is asked.
+	renew(game, resume) {
+		const old = () => {
+			this.oldKept.add(game.disc); // asked once
+			this.playDisc(game.disc, resume);
+		};
+		const get = () => {
+			this.oldKept.add(game.disc); // once, whatever comes
+			this.playFree(game, old);
+		};
+		if (!this.states.has(game.disc)) return get();
+		this.home().then(() => this.problem("There is a new version",
+			"Your saves on its memory card come along. The place you left the game at belongs to the old version, and is lost with it.",
+			["Get it and start over", get], ["Play the old one for now", old], null));
+	}
+
+	// The run took the memory cards of its disc's earlier version, into dir.
+	carried(dir) {
+		if (this.disc) this.note(this.disc, { dir });
 	}
 
 	// The running disc's console: the controller drawn is that one's.
@@ -1076,6 +1133,7 @@ export class Phone {
 		this.system = system ?? null;
 		$("stage").classList.toggle("ps1", system === "ps1");
 		this.pad.setSkin(system === "ps1");
+		this.pad.setHas(true, false); // until the game says (tick)
 	}
 
 	// The run wrote one of its disc's memory cards, in dir of /data.
@@ -1138,6 +1196,21 @@ export class Phone {
 		if (this.state !== "busy") this.working({ title: "", step: "Starting the game" });
 	}
 
+	// What the graphics chip does while the game waits for it (play.js).
+	chip(state) {
+		if (this.state !== "busy" || this.drew !== false) return;
+		const head = $("busy-title").textContent;
+		if (state === "checking") this.working({ title: head, step: "Checking the graphics chip", note: "This takes a few seconds." });
+		else if (state !== "drawing") this.working({ title: head, step: "Starting the game" });
+	}
+
+	// For a player's report: what is open, and when the game stood still, in
+	// seconds since the page was opened.
+	report() {
+		const at = (t) => (t === null ? null : Math.round(t / 100) / 10);
+		return { state: this.state, paused: this.paused, menuOpen: !$("menu").hidden, hidden: document.hidden, now: at(performance.now()), pauses: this.pauses.map(([a, b]) => [at(a), at(b)]) };
+	}
+
 	// Each animation frame. drew: the game has shown a picture.
 	tick(now, drew) {
 		this.controller(now);
@@ -1154,7 +1227,16 @@ export class Phone {
 			}
 		}
 		if (this.state !== "play") return;
+		const has = Atomics.load(this.host.ctl, CONTROL.PAD_WORD);
+		if (has) this.pad.setHas((has & 1) !== 0, (has & 2) !== 0);
 		this.pad.tick(now);
+		if (this.paused || !this.settings.speed) {
+			this.rate.pause();
+			if (!this.settings.speed) $("rate").hidden = true;
+		} else if (this.rate.tick(now, this.host.frames())) {
+			$("rate").hidden = false;
+			$("rate").textContent = this.host.speedLine(this.rate);
+		}
 		if (this.paused || !this.context) return;
 		if (this.context.state === "running") {
 			if (this.quiet) this.toast("");
@@ -1216,6 +1298,8 @@ export class Phone {
 	pause() {
 		if (this.state !== "play" || this.paused) return;
 		this.paused = true;
+		this.pauses.push([performance.now(), null]);
+		if (this.pauses.length > 100) this.pauses.shift();
 		this.pad.release();
 		this.hold(true);
 		this.context?.suspend().catch(() => {});
@@ -1240,6 +1324,7 @@ export class Phone {
 	resume() {
 		if (!this.paused) return;
 		this.paused = false;
+		this.pauses.at(-1)[1] = performance.now();
 		$("menu").hidden = true;
 		if (this.settings.full) this.fullscreen(true);
 		document.getElementById("screen").focus({ preventScroll: true });

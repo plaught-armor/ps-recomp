@@ -1,4 +1,4 @@
-const COMMIT = "00fea741f435f8ed8828c9ba4f860ae514f1f45c";
+const COMMIT = "35917750a76b76d0fed32197ce1e4eb3692e80e1";
 const OWN = "try";
 const SHELL = ["index.html", "page.css", "readers.js", "wasi.js", "play.html", "play.js", "play-worker.js", "store-worker.js", "store.js", "state.js", "band.js", "band-worker.js", "learn.js", "native.js", "sdl.js", "net.js", "keys.js", "layout.js", "present.js", "audio.js", "own.js", "try.js", "disc-info.js", "launcher.js", "phone.js", "rate.js", "phone.css", "pad.js", "disc-worker.js", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png", "icon-maskable.png", "gs-gpu.js", "gs-gpu-page.js", "gs-gpu-worker.js", "gs-gpu-check.js", "gs-gpu-trust.js", "gs-gpu-bench.js", "gs-gpu-core.wgsl", "gs-gpu-pixel.wgsl", "gs-gpu-setup.wgsl", "gs-gpu-bin.wgsl", "gs-gpu-raster.wgsl", "gs-gpu-serial.wgsl", "gs-gpu-ordered.wgsl", "gs-gpu-mem.wgsl", "gs-gpu-probe.wgsl", "gs-gpu-show.wgsl", "port.js", "Inter-Regular.ttf", "Inter-Bold.ttf", "OFL-Inter.txt", "OFL-MPLUS1p.txt", "free/cover-ps1.jpg", "free/cover-ps2.jpg", "launcher.wasm", "play.wasm", "commit.txt", ];
 // The pages' service worker. It does two things.

@@ -23,6 +23,14 @@ export const CONTROL = {
 	// while it does.
 	PAUSE_WORD: 6,
 	HELD_WORD: 7,
+	// The page's WebGPU GS is ready to draw a run that began without it
+	// (web/gs-gpu-page.js, gpuLater in web/play-worker.js).
+	GPU_WORD: 8,
+	// What the touch pad has, from a PS1 game's module (psx/host/pad_wasm.odin
+	// pad_page): 0 before it says, else 4, with 1 the sticks and with 2 the
+	// ANALOG button. Main bumps ANALOG_WORD as that is pressed.
+	PAD_WORD: 9,
+	ANALOG_WORD: 10,
 	PADS: 64,
 	PAD_SIZE: 128,
 	PADS_MAX: 4,
@@ -68,7 +76,7 @@ export const AUDIO = {
 AUDIO.SIZE = AUDIO.RING + AUDIO.RING_FRAMES * 4;
 
 // Present: three slots, each one whole frame (header, commands, then every
-// texture the commands use, pixels included). The Worker writes a slot that
+// texture the commands use, with the pixels they show of it). The Worker writes a slot that
 // is neither LATEST nor READING, then stores LATEST. Main stores READING =
 // LATEST, then checks LATEST again before it reads, so the Worker never
 // writes the slot being read.
@@ -98,7 +106,9 @@ export const PRESENT = {
 	CMDS: 64,
 	CMD_WORDS: 16,
 	CMDS_MAX: 64,
-	TEX_HEADER: 32, // id, kind, w, h, version, scale mode; then w*h*4 bytes
+	// id, kind, w, h, version, scale mode, then the area whose pixels follow
+	// (x, y, w, h), row after row.
+	TEX_HEADER: 48,
 };
 PRESENT.TEXTURES = PRESENT.CMDS + PRESENT.CMD_WORDS * 4 * PRESENT.CMDS_MAX;
 PRESENT.SIZE = PRESENT.SLOTS + PRESENT.SLOT_COUNT * PRESENT.SLOT_SIZE;

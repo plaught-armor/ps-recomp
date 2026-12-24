@@ -10,7 +10,7 @@ fn serial() {
 	gS = 0xffffffffu;
 	for (var i = 0u; i < U.count; i++) {
 		let p = arena[U.first + i];
-		set_state(p);
+		set_state(arena[p + 1u]);
 		let head = arena[p];
 		let lo = arena[p + 2u];
 		let hi = arena[p + 3u];
@@ -25,7 +25,7 @@ fn serial() {
 				zraw = (vram[z.w] >> z.sh) & z.m;
 				fdirty = false;
 				zdirty = false;
-				draw_prim(p, head, x, y);
+				draw_prim(p >> 2u, head, x, y);
 				if (zdirty && z.m != 0u) {vram[z.w] = (vram[z.w] & ~(z.m << z.sh)) | ((zraw & z.m) << z.sh);}
 				if (fdirty && f.m != 0u) {vram[f.w] = (vram[f.w] & ~(f.m << f.sh)) | ((fraw & f.m) << f.sh);}
 			}

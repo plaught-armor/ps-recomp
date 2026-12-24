@@ -26,6 +26,11 @@ export const CONTROL = {
 	// The page's WebGPU GS is ready to draw a run that began without it
 	// (web/gs-gpu-page.js, gpuLater in web/play-worker.js).
 	GPU_WORD: 8,
+	// What the touch pad has, from a PS1 game's module (psx/host/pad_wasm.odin
+	// pad_page): 0 before it says, else 4, with 1 the sticks and with 2 the
+	// ANALOG button. Main bumps ANALOG_WORD as that is pressed.
+	PAD_WORD: 9,
+	ANALOG_WORD: 10,
 	PADS: 64,
 	PAD_SIZE: 128,
 	PADS_MAX: 4,

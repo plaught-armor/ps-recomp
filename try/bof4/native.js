@@ -30,9 +30,11 @@ const WARM_MS_PER_BYTE = 6e-5;
 const WARM_MAX_MS = 12;
 
 export class Native {
-	// log(text): where a failed instantiate is said, once.
-	constructor({ log }) {
+	// log(text): where a failed instantiate is said, once. made(n): n more
+	// functions run compiled.
+	constructor({ log, made = () => {} }) {
 		this.log = log;
+		this.made = made;
 		this.said = false;
 		this.free = []; // {base, n}, the released ranges
 		this.used = new Map(); // base -> n
@@ -70,6 +72,7 @@ export class Native {
 			}
 			new DataView(this.memory.buffer).setUint32(nFuncs, count, true);
 			if (warm !== 0) this.enqueue(module, bytes, count, warm);
+			this.made(count);
 			return base;
 		} catch (e) {
 			if (!this.said) this.log(`native: cannot instantiate the wasm32 code: ${e?.message ?? e}\n`);

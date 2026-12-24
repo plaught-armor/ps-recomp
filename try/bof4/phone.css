@@ -232,6 +232,7 @@ body.phone > main { display: none; }
 .pad { position: absolute; inset: 0; overflow: hidden; pointer-events: auto; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .pad .ctl { position: absolute; left: 0; top: 0; will-change: transform; pointer-events: none; opacity: var(--pad-opacity, 0.6); line-height: 1; color: #e2e3e8; }
 .pad .ctl.off { display: none; }
+.pad .ctl[hidden] { display: none !important; }
 #ph-stage:not(.upright) .pad:not(.editing) .ctl:is(.on, :has(.on)) { opacity: max(0.85, var(--pad-opacity, 0.6)); }
 .pad .key { position: absolute; inset: 1px; display: grid; place-items: center; box-sizing: border-box; border-radius: 9px; background: var(--bt); box-shadow: 0 0 0 1px var(--edge), 0 2px 3px #0005; }
 .pad .round .key { border-radius: 50%; }
@@ -252,6 +253,7 @@ body.phone > main { display: none; }
 .pad .arm-mark { fill: #c4c6cd; }
 .pad .small .key { inset: 52% 12% 8%; border-radius: 5px; }
 .pad .small[data-id="start"] .key { clip-path: polygon(8% 0, 92% 50%, 8% 100%); }
+.pad .analog.lit .key { background: #ff3a26; }
 .pad .word { position: absolute; left: 0; right: 0; top: 14%; text-align: center; text-transform: uppercase; font-size: 0.6875rem; letter-spacing: 0.04em; color: var(--word); }
 /* Over the picture its words have a dark behind them. */
 #ph-stage:not(.upright) .word { left: 50%; right: auto; translate: -50%; padding: 3px 4px; border-radius: 3px; background: #1c1c1e; color: #fff; }
@@ -284,6 +286,10 @@ body.phone > main { display: none; }
 #ph-toast {
 	position: absolute; left: 50%; top: max(4rem, calc(env(safe-area-inset-top) + 3.5rem)); transform: translateX(-50%); width: max-content; max-width: 80%; box-sizing: border-box;
 	padding: 0.625rem 1rem; border: 1px solid var(--line); border-radius: 3px; background: #1c1c1fe6; color: var(--text); text-align: center; pointer-events: none;
+}
+#phone #ph-rate {
+	position: absolute; left: 4px; bottom: 4px; z-index: 1; margin: 0; padding: 2px 6px; background: #000000b0; color: #fff;
+	font: 0.75rem/1.35 ui-monospace, monospace; white-space: pre-line; pointer-events: none;
 }
 #ph-edit {
 	position: absolute; left: 50%; top: max(0.75rem, env(safe-area-inset-top)); transform: translateX(-50%); width: min(17rem, 80%);
