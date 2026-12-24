@@ -97,6 +97,8 @@ Touch_Finger :: struct {
 	axis:     u8,
 	// Put down on the menu's button, which acts once it is lifted there.
 	menu:     bool,
+	// The same of ANALOG.
+	analog:   bool,
 	// Its screen is gone (touch_flush): it does nothing more until lifted.
 	spent:    bool,
 }
@@ -124,10 +126,13 @@ touch_port: proc(call: Touch_Call, l: Pad_Layout, f: ^Touch_Finger, p: [2]f32) -
 // Open what the player leaves the game by, for the pad's MENU button. Nil,
 // there is no such button. Called on the game's thread.
 touch_menu: proc()
+// The PS1 pad's ANALOG button, which touch_sticks lights. Nil, there is no such
+// button. Called on the game's thread.
+touch_analog: proc()
 
 // A touch screen's controls are shown and take its fingers.
 touch_ui: bool
-// The pad has the DualShock's two sticks (set before the first touch): a
+// The pad has the DualShock's two sticks (touch_sticks_set once it is shown): a
 // finger put down off the pad steers the stick on its half of the screen,
 // and L3 and R3 are keys of their own.
 touch_sticks: bool
@@ -180,6 +185,8 @@ Pad_Layout :: struct {
 	// The menu's button: its middle and half its size; no size without
 	// touch_menu, or on a port's own controls.
 	menu:       [4]f32,
+	// ANALOG, the same way; no size without touch_analog.
+	analog:     [4]f32,
 	// How far outside a bar or a thumb's key a finger still has it.
 	slack:      f32,
 	// Where the game's picture goes: the whole screen, or upright its top.
@@ -226,6 +233,9 @@ pad_layout :: proc(w, h: i32) -> (l: Pad_Layout) {
 	if m := p.at[.Menu]; touch_menu != nil && !touch_own {
 		l.menu = {m.x, m.y, m.hw, m.hh}
 	}
+	if a := p.analog; touch_analog != nil && !touch_own {
+		l.analog = {a.x, a.y, a.hw, a.hh}
+	}
 	l.slack = p.slack
 	l.box = {0, 0, w, h}
 	if touch_own {
@@ -253,7 +263,17 @@ pad_on_dpad :: proc(l: Pad_Layout, x, y: f32) -> bool {
 
 // Whether a finger here is on the menu's button, or beside it and on no other.
 pad_on_menu :: proc(l: Pad_Layout, x, y: f32) -> bool {
-	if l.menu == {} {
+	return pad_on_small(l, l.menu, x, y)
+}
+
+// The same of ANALOG.
+pad_on_analog :: proc(l: Pad_Layout, x, y: f32) -> bool {
+	return pad_on_small(l, l.analog, x, y)
+}
+
+@(private = "file")
+pad_on_small :: proc(l: Pad_Layout, at: [4]f32, x, y: f32) -> bool {
+	if at == {} {
 		return false
 	}
 	for s in l.sticks {
@@ -261,7 +281,7 @@ pad_on_menu :: proc(l: Pad_Layout, x, y: f32) -> bool {
 			return false
 		}
 	}
-	ox, oy := abs(x - l.menu[0]) - l.menu[2], abs(y - l.menu[1]) - l.menu[3]
+	ox, oy := abs(x - at[0]) - at[2], abs(y - at[1]) - at[3]
 	return ox <= 0 && oy <= 0 || ox <= l.slack && oy <= l.slack && pad_button_bits(l, x, y) == {} && !pad_on_dpad(l, x, y)
 }
 
@@ -457,6 +477,10 @@ touch_apply :: proc(l: Pad_Layout, e: Touch_Event, now: u64) {
 			f.menu = true
 			return
 		}
+		if pad_on_analog(l, p.x, p.y) {
+			f.analog = true
+			return
+		}
 		if !port_call(.Down, l, f, p) {
 			f.dpad = pad_on_dpad(l, p.x, p.y)
 			f.bits = f.dpad ? pad_dpad_bits(l, p.x, p.y) : pad_button_bits(l, p.x, p.y)
@@ -478,7 +502,7 @@ touch_apply :: proc(l: Pad_Layout, e: Touch_Event, now: u64) {
 	case .Move:
 		if slot >= 0 && !touch_fingers[slot].spent {
 			f := &touch_fingers[slot]
-			if f.menu {
+			if f.menu || f.analog {
 				return
 			}
 			if f.screen {
@@ -503,6 +527,12 @@ touch_apply :: proc(l: Pad_Layout, e: Touch_Event, now: u64) {
 				// Slid off it, the finger thought better of it.
 				if touch_menu != nil && pad_on_menu(l, p.x, p.y) {
 					touch_menu()
+				}
+				return
+			}
+			if f.analog {
+				if touch_analog != nil && pad_on_analog(l, p.x, p.y) {
+					touch_analog()
 				}
 				return
 			}
@@ -555,6 +585,15 @@ touch_tilts :: proc() -> (left, right: [2]f32) {
 		}
 	}
 	return
+}
+
+// Show the pad with its sticks or without. The parts move, so a finger that is
+// down holds nothing more.
+touch_sticks_set :: proc(on: bool) {
+	if on != touch_sticks {
+		touch_sticks = on
+		touch_flush()
+	}
 }
 
 // Spend the fingers now down: the screen they were put on is gone, and none

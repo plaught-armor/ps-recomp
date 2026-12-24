@@ -21,6 +21,7 @@ Pad_Places :: struct {
 	picture:       Pad_Place, // the game's, 4:3
 	dpad:          Pad_Place, // the arms' reach
 	sticks:        [2]Pad_Place, // the sticks at rest: the left's ring, the right's
+	analog:        Pad_Place, // the PS1 pad's ANALOG, for a host that has it
 	u:             f32, // pixels to one of the sizes below
 	slack:         f32, // how far outside a part a finger still has it
 }
@@ -45,6 +46,8 @@ STICK :: 52
 STICK_LEAST :: 36
 @(private = "file")
 THUMB :: 20 // L3, R3
+@(private = "file")
+ANALOG :: 35 // half its width
 @(private = "file")
 NEAR :: 8 // from the d-pad's or the buttons' edge to the stick's ring
 
@@ -118,6 +121,7 @@ upright :: proc(p: ^Pad_Places, w, h: f32, inset: [4]f32, pt, size: f32, sticks:
 		put(p, .Select, w / 2 - 38 * u, y * u, SMALL * u)
 		put(p, .Start, w / 2 + 38 * u, y * u, SMALL * u)
 		put(p, .Menu, w / 2, bottom - SMALL.y * u, {30, SMALL.y} * u)
+		p.analog = beside_menu(p^, pt, {ANALOG, SMALL.y} * u)
 		return
 	}
 	y += NEAR + r
@@ -132,6 +136,7 @@ upright :: proc(p: ^Pad_Places, w, h: f32, inset: [4]f32, pt, size: f32, sticks:
 	put(p, .Select, w / 2 - across * u, row * u, SMALL * u)
 	put(p, .Menu, w / 2, row * u, {30, SMALL.y} * u)
 	put(p, .Start, w / 2 + across * u, row * u, SMALL * u)
+	p.analog = {w / 2, y * u, min(ANALOG, half - at - r - 4) * u, SMALL.y * u} // between the sticks
 	// L3 and R3 outside the sticks, low, by the edge.
 	out: f32 = THUMB + 4
 	apart := r + THUMB + 9
@@ -170,6 +175,7 @@ sideways :: proc(p: ^Pad_Places, w, h: f32, inset: [4]f32, pt, size: f32, sticks
 	put(p, .Select, w / 2 - 38 * u, bottom - 23 * u, {33, 12} * u)
 	put(p, .Start, w / 2 + 38 * u, bottom - 23 * u, {33, 12} * u)
 	put(p, .Menu, w / 2, inset[0] + 20 * u, {29, 12} * u)
+	p.analog = beside_menu(p^, pt, {ANALOG, 12} * u)
 	if !sticks {
 		return
 	}
@@ -184,6 +190,19 @@ sideways :: proc(p: ^Pad_Places, w, h: f32, inset: [4]f32, pt, size: f32, sticks
 	t := max(at - 66, edge / u + 18)
 	put(p, .L3, t * u, bottom - 24 * u, 18 * u)
 	put(p, .R3, w - t * u, bottom - 24 * u, 18 * u)
+}
+
+// Right of MENU, far enough that each keeps a finger's whole target; under it
+// where R1 is in the way.
+@(private = "file")
+beside_menu :: proc(p: Pad_Places, pt: f32, half: [2]f32) -> Pad_Place {
+	m := p.at[.Menu]
+	gap := max(12 * pt, 10 * p.u)
+	x := m.x + m.hw + gap + half.x
+	if b := p.at[.R1]; x + half.x + gap > b.x - b.hw && m.y + m.hh > b.y - b.hh - gap && m.y - m.hh < b.y + b.hh + gap {
+		return {m.x, m.y + m.hh + gap + half.y, half.x, half.y}
+	}
+	return {x, m.y, half.x, half.y}
 }
 
 @(private = "file")

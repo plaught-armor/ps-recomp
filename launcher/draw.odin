@@ -43,6 +43,8 @@ Color :: enum u32 {
 	Pad_Mark     = 0xd2d3d9, // on a black button
 	Pad_Ink      = 0x08080a, // on a grey one
 	Ground       = 0x0b0b0c, // beside the picture
+	Lamp         = 0xff3a26, // ANALOG's, lit
+	Lamp_Off     = 0x4a1a16,
 	// The loading room.
 	Room_Shadow  = 0x01030d,
 	Room_Text    = 0xdcebff,

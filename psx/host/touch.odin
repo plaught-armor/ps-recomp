@@ -40,9 +40,37 @@ swipes: struct {
 // Apply the touches waiting (poll_events).
 @(private)
 touch_pump :: proc() {
+	pad_mode_follow()
 	w, h := pad_output_size()
 	core.touch_pump(w, h, cpu.presents)
 	swipe_pump()
+}
+
+// The presents a pad has been digital that was analog.
+@(private = "file")
+digital_for: int
+// How long that is before its sticks go: a game may set the mode again and
+// again, or drop it for a moment while it loads.
+@(private = "file")
+DIGITAL_HOLD :: 60
+
+// The console's pad on the screen has its sticks while the game has it in
+// analog mode, and ANALOG while the game leaves the mode to the player.
+@(private = "file")
+pad_mode_follow :: proc() {
+	if pad_mode == nil || touch_custom.on || core.touch_own {
+		return
+	}
+	analog, locked := pad_mode()
+	core.touch_analog = nil if locked else pressed
+	pressed :: proc() {
+		pad_analog_press()
+		digital_for = DIGITAL_HOLD // at once: the player asked
+	}
+	digital_for = 0 if analog else digital_for + 1
+	if analog || digital_for > DIGITAL_HOLD {
+		core.touch_sticks_set(analog)
+	}
 }
 
 @(private)
@@ -224,14 +252,18 @@ touch_drag :: proc(l: core.Pad_Layout, f: ^core.Touch_Finger, p: [2]f32) -> bool
 	return true
 }
 
-// The stick of the port's layout: x right and y down, as host.sticks.
+// The pad's sticks, or the left one of a port's layout that has it: x right
+// and y down, as host.sticks.
 @(private)
-touch_tilt :: proc() -> [2]f32 {
-	if !touch_custom.on || touch_custom.layout.move != .Stick {
-		return {}
+touch_tilt :: proc() -> (left, right: [2]f32) {
+	if !touch_custom.on {
+		if !core.touch_sticks {return}
+		return core.touch_tilts()
 	}
-	left, _ := core.touch_tilts()
-	return left
+	if touch_custom.layout.move == .Stick {
+		left, _ = core.touch_tilts()
+	}
+	return
 }
 
 // Whether a finger holds a button of the port's with `action`.

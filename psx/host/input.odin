@@ -238,7 +238,8 @@ sticks :: proc() -> (s: Sticks) {
 		s.left = core.stronger(s.left, auto_stick)
 	}
 	if core.touch_ui {
-		s.left = core.stronger(s.left, touch_tilt())
+		left, right := touch_tilt()
+		s.left, s.right = core.stronger(s.left, left), core.stronger(s.right, right)
 	}
 	rl, rr := core.replay_sticks(0, cpu.presents)
 	s.left = core.stronger(s.left, rl)
@@ -257,6 +258,11 @@ sticks :: proc() -> (s: Sticks) {
 	}
 	return
 }
+
+// The mode the first pad is in, and its ANALOG button (bios.pad_mode,
+// bios.pad_analog_press), for the touch pad. Set by package psx.
+pad_mode: proc() -> (analog, locked: bool)
+pad_analog_press: proc()
 
 // While set, the game and the game's walking code see the left stick at rest
 // (the map editor takes the pad); set by the game.
