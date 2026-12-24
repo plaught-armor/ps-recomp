@@ -76,6 +76,7 @@ for (const [face, query] of [["the launcher's pad", ""], ["the page's own", "&la
 	await page.waitForFunction(() => window.crossOriginIsolated && document.getElementById("ph-built").textContent.includes("Built"));
 	const bin = disc.replace(/\.cue$/, ".bin");
 	await page.setInputFiles("#ph-disc", bin !== disc && existsSync(bin) ? [disc, bin] : [disc]);
+	await page.waitForFunction(() => !document.getElementById("ph-chosen").hidden);
 	await page.evaluate(() => document.getElementById("ph-play").click());
 	await page.waitForSelector("#ph-stage:not([hidden])", { timeout: 180000 });
 	const cdp = await context.newCDPSession(page);
