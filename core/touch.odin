@@ -126,7 +126,7 @@ touch_port: proc(call: Touch_Call, l: Pad_Layout, f: ^Touch_Finger, p: [2]f32) -
 // Open what the player leaves the game by, for the pad's MENU button. Nil,
 // there is no such button. Called on the game's thread.
 touch_menu: proc()
-// The PS1 pad's ANALOG button, which touch_sticks lights. Nil, there is no such
+// The PS1 pad's ANALOG button, lit with both sticks there. Nil, there is no such
 // button. Called on the game's thread.
 touch_analog: proc()
 
@@ -136,6 +136,10 @@ touch_ui: bool
 // finger put down off the pad steers the stick on its half of the screen,
 // and L3 and R3 are keys of their own.
 touch_sticks: bool
+// Of the two only the left is there, and neither L3 nor R3: a PS1 pad in
+// digital mode, whose left stick is the d-pad. The other parts stay where they
+// are with both.
+touch_left_only: bool
 // The window TOUCH_UI asks for, or {}.
 touch_window: [2]i32
 // Whether the mouse has acted as a finger (SDL_MOUSE_TOUCH_EVENTS=1); its
@@ -229,6 +233,10 @@ pad_layout :: proc(w, h: i32) -> (l: Pad_Layout) {
 	l.thumbs = {key(p, .L3, .L3), key(p, .R3, .R3)}
 	for &s, i in l.sticks {
 		s = {p.sticks[i].x, p.sticks[i].y, p.sticks[i].hw}
+	}
+	if touch_left_only {
+		l.thumbs = {}
+		l.sticks[1] = {}
 	}
 	if m := p.at[.Menu]; touch_menu != nil && !touch_own {
 		l.menu = {m.x, m.y, m.hw, m.hh}
@@ -326,7 +334,7 @@ pad_button_bits :: proc(l: Pad_Layout, x, y: f32) -> (bits: Buttons) {
 			best, bits = d, {b.button}
 		}
 	}
-	if touch_sticks {
+	if touch_sticks && !touch_left_only {
 		for b in l.thumbs {
 			d := math.hypot(x - b.cx, y - b.cy)
 			if d <= b.hw + l.slack && d < best {
@@ -484,7 +492,7 @@ touch_apply :: proc(l: Pad_Layout, e: Touch_Event, now: u64) {
 		if !port_call(.Down, l, f, p) {
 			f.dpad = pad_on_dpad(l, p.x, p.y)
 			f.bits = f.dpad ? pad_dpad_bits(l, p.x, p.y) : pad_button_bits(l, p.x, p.y)
-			if touch_sticks && !f.dpad && f.bits == {} {
+			if touch_sticks && !f.dpad && f.bits == {} && (p.x < l.w / 2 || !touch_left_only) {
 				f.stick_side = p.x < l.w / 2 ? .Left : .Right
 				s := l.sticks[int(f.stick_side) - 1]
 				f.near = math.hypot(p.x - s.x, p.y - s.y) <= STICK_NEAR * s.z
@@ -587,9 +595,10 @@ touch_tilts :: proc() -> (left, right: [2]f32) {
 	return
 }
 
-// Show the pad with its sticks or without. The parts move, so a finger that is
-// down holds nothing more.
-touch_sticks_set :: proc(on: bool) {
+// Show the pad with its sticks, both or only the left, or without. When the
+// parts move, a finger that is down holds nothing more.
+touch_sticks_set :: proc(on: bool, left_only := false) {
+	touch_left_only = left_only
 	if on != touch_sticks {
 		touch_sticks = on
 		touch_flush()

@@ -48,20 +48,21 @@ touch_pump :: proc() {
 
 // The presents a pad has been digital that was analog.
 @(private = "file")
-digital_for: int
-// How long that is before its sticks go: a game may set the mode again and
-// again, or drop it for a moment while it loads.
+digital_for := DIGITAL_HOLD
+// How long that is before its right stick goes: a game may set the mode again
+// and again, or drop it for a moment while it loads.
 @(private = "file")
 DIGITAL_HOLD :: 60
 
-// The console's pad on the screen has its sticks while the game has it in
-// analog mode, and ANALOG while the game leaves the mode to the player.
+// The console's pad on the screen has both sticks while the game has it in
+// analog mode, else the left one, which is the d-pad then (pad_buttons), and
+// ANALOG while the game leaves the mode to the player.
 @(private)
 pad_mode_follow :: proc() {
 	if pad_mode == nil || touch_custom.on || core.touch_own {
 		return
 	}
-	analog, locked := pad_mode()
+	analog, locked := pad_mode(0)
 	core.touch_analog = nil if locked else pressed
 	pressed :: proc() {
 		pad_analog_press()
@@ -69,7 +70,7 @@ pad_mode_follow :: proc() {
 	}
 	digital_for = 0 if analog else digital_for + 1
 	if analog || digital_for > DIGITAL_HOLD {
-		core.touch_sticks_set(analog)
+		core.touch_sticks_set(true, left_only = !analog)
 	}
 }
 

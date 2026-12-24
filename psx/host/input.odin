@@ -156,7 +156,7 @@ pad_player :: proc(n: int) -> (held: u16, left, right: [2]f32, ok: bool) {
 	if osd_panel_shown {return {}, {}, {}, true}
 	left, right = core.dead_zone(p.left), core.dead_zone(p.right)
 	held = pad_bits(p.buttons)
-	if left != {} {held |= STICK_SECTORS[stick_sector(left)]}
+	if left != {} && stick_steps(n) {held |= STICK_SECTORS[stick_sector(left)]}
 	return held, left, right, true
 }
 
@@ -174,7 +174,7 @@ pad_buttons :: proc() -> (held: u16) {
 			held |= p.mask
 		}
 	}
-	if left := sticks().left; left != {} {
+	if left := sticks().left; left != {} && stick_steps(0) {
 		held |= STICK_SECTORS[stick_sector(left)]
 	}
 	held |= mouse_held()
@@ -261,8 +261,21 @@ sticks :: proc() -> (s: Sticks) {
 
 // The mode the first pad is in, and its ANALOG button (bios.pad_mode,
 // bios.pad_analog_press), for the touch pad. Set by package psx.
-pad_mode: proc() -> (analog, locked: bool)
+pad_mode: proc(n: int) -> (analog, locked: bool)
 pad_analog_press: proc()
+
+// A port's: the left stick is the d-pad in analog mode too.
+stick_always_steps: bool
+
+// Whether player n's left stick is the d-pad: on a pad in digital mode, whose
+// game knows no sticks. In analog mode the game reads the stick, and may have
+// other work for the d-pad.
+@(private = "file")
+stick_steps :: proc(n: int) -> bool {
+	if stick_always_steps || pad_mode == nil {return true}
+	analog, _ := pad_mode(n)
+	return !analog
+}
 
 // While set, the game and the game's walking code see the left stick at rest
 // (the map editor takes the pad); set by the game.
