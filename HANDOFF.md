@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 23 December 2026, 23:12 UTC. It is updated, and the branches are
+Last updated 24 December 2026, 00:04 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -22,9 +22,10 @@ While the cloud session is still working, do not commit to these branches:
 start your own from them. If you change something here, say so in your commit
 message, so the next one to read it knows why.
 
-The owner may carry on from their own computer from here. One part was still
-being worked on in the cloud session at the time above: VU1 on a core of
-its own, after a test app with the faster arm64 VU code. Leave those until their rows below say done.
+The owner may carry on from their own computer from here. Two parts were still
+being worked on in the cloud session at the time above: VU1 on a core of its own
+(`claude/phone-vu1thread`), and on `claude/phone-try` the web page's speed on the
+owner's phone (PS2 drawing on the graphics chip by itself, after a check). Leave those until their rows below say done.
 
 ## Decisions, and the reasons
 
@@ -57,7 +58,8 @@ its own, after a test app with the faster arm64 VU code. Leave those until their
 | `claude/phone-portweb` | A port (its hooks, patch and options) as a web page | Done |
 | bof4-recomp `claude/browser` | Breath of Fire IV as such a page | Done, but the real game was **not seen running**: no disc there |
 | `claude/phone-speedpage` | A page that times the WebGPU GS on a device and checks its pictures, on scenes recorded from the free discs. Version 1 timed other things | Version 2 done at c1951d7. Result below. It contains `phone-gsgpu` |
-| `claude/launcher-look` | The console look: the launcher as a platform-free package drawn as low-poly 3D (menu, loading room, panels), the same bytes native and as `launcher.wasm`; touch controls in the common emulator layout with a MENU button | Done at 26598e1 with `android-app` 5608fac merged in, see `handoff/launcher.md`. On top of phone-join and card206. Test APK 1388 given to the owner; never run on a phone. 149 hidden scenes exact on software Vulkan. The loading room shows how far a conversion is, and a conversion now ends with the run it is for |
+| `claude/launcher-look` | The console look: the launcher as a platform-free package drawn as low-poly 3D (menu, loading room, panels), the same bytes native and as `launcher.wasm`; touch controls in the common emulator layout with a MENU button | Done at 26598e1 with `android-app` 5608fac merged in, see `handoff/launcher.md`. On top of phone-join and card206. Now at 768c463: `android-app` 65c8691 (the faster VU code) and `touch-close` 8381a5b are in it. Test APK 1395 given to the owner; the build itself was not run on Android. Its source as arm64 Linux under qemu: seven PS2 discs and two hidden ones have the same state every frame as on x86-64. 149 hidden scenes exact on software Vulkan. The loading room shows how far a conversion is, and a conversion now ends with the run it is for |
+| `claude/touch-close` | The sticks right under the d-pad and the buttons, asked for by the owner after trying the page | Done at 8381a5b, in `launcher-look` and `phone-try` |
 | `claude/phone-try` | The web player with the launcher itself as its library, panels and loading room, and a test version with a store of its own that can sit beside the normal player | Done at e41bda7, see `handoff/webtry.md`. The picture equals the native launcher's. Contains card206, so not for main or `phone-join` before the owner's playtest. Has `launcher-look` up to 96fcf09 only. With the owner's yes it is on gh-pages at 92769b0, as `try/` and `try/bof4/`, beside the normal player, which is unchanged. **A normal `deploy.sh` run empties gh-pages first and would delete `try/`: ask the owner before running it** |
 | bof4-recomp `claude/browser-join` | Breath of Fire IV on that page | Done at 7430bd9; the real disc was not there, so the game was not seen running |
 
