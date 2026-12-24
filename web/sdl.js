@@ -91,6 +91,8 @@ export class Sdl {
 		this.start = performance.now();
 		this.queue = []; // events: functions writing one into an SDL_Event
 		this.focus = 0;
+		this.padPage = null; // the module's pad_page
+		this.analog = 0; // ANALOG_WORD as it last took it
 		this.pads = Array.from({ length: CONTROL.PADS_MAX }, () => ({
 			connected: false, instance: -1, open: false, buttons: 0, axes: new Int16Array(PAD_AXES),
 		}));
@@ -114,6 +116,7 @@ export class Sdl {
 		this.memory = instance.exports.memory;
 		this.page = this.memory.grow(1) * 65536;
 		this.top = this.page + NUM_SCANCODES;
+		this.padPage = instance.exports.pad_page ?? null;
 	}
 
 	u8() {
@@ -210,6 +213,11 @@ export class Sdl {
 		}
 		Atomics.store(this.ctl, CONTROL.RING_READ_WORD, r);
 		for (let i = 0; i < CONTROL.PADS_MAX; i++) this.padPump(i);
+		if (this.padPage) {
+			const n = Atomics.load(this.ctl, CONTROL.ANALOG_WORD);
+			Atomics.store(this.ctl, CONTROL.PAD_WORD, this.padPage(n - this.analog));
+			this.analog = n;
+		}
 	}
 
 	key(down, scancode, repeat) {

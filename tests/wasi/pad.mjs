@@ -46,8 +46,15 @@ const SCREENS = [
 	["iPad Pro 13 sideways", 1376, 1032, { top: 24, right: 0, bottom: 20, left: 0 }],
 ];
 
-for (const [name, w, h, safe] of SCREENS) {
-	const L = padLayout(w, h, safe);
+// What a pad has: a PS2's, and a PS1's in each mode (TouchPad.setHas).
+const HAS = [["", { sticks: true, analog: false }], [" and ANALOG", { sticks: true, analog: true }], [", no sticks", { sticks: false, analog: false }], [", no sticks, ANALOG", { sticks: false, analog: true }]];
+const there = (l) => l.controls.filter((c) => !c.gone);
+const parts = (l, has) => 8 + (has.sticks ? 4 : 0) + (has.analog ? 1 : 0) === there(l).length && l.controls.every((c) => !c.gone || c.off);
+
+for (const [screen, w, h, safe] of SCREENS) for (const [what, has] of HAS) {
+	const L = padLayout(w, h, safe, DEFAULTS, null, has), name = screen + what;
+	check(parts(L, has), `${name}: its parts are ${there(L).map((c) => c.id)}`);
+	L.controls = there(L);
 	for (const c of L.controls) {
 		const [x0, y0, x1, y1] = [c.x - c.hw, c.y - c.hh, c.x + c.hw, c.y + c.hh];
 		check(x0 >= Math.max(0, safe.left - 6.01) && x1 <= w - Math.max(0, safe.right - 6.01) && y0 >= safe.top - 0.01 && y1 <= h - safe.bottom + 0.01,
@@ -72,20 +79,21 @@ const wasm = process.argv[2];
 if (wasm) {
 	const m = (await WebAssembly.instantiate(readFileSync(wasm), {})).instance.exports;
 	m.init(0);
-	const places = (w, h, safe, size) => {
-		const all = new Float32Array(m.memory.buffer, m.place(w, h, safe.top, safe.right, safe.bottom, safe.left, 1, size, 1), 88);
-		return Array.from({ length: 22 }, (_, i) => [...all.subarray(4 * i, 4 * i + 4)]);
+	const places = (w, h, safe, size, sticks) => {
+		const all = new Float32Array(m.memory.buffer, m.place(w, h, safe.top, safe.right, safe.bottom, safe.left, 1, size, sticks ? 1 : 0), 96);
+		return Array.from({ length: 24 }, (_, i) => [...all.subarray(4 * i, 4 * i + 4)]);
 	};
-	for (const [name, w, h, safe] of SCREENS) for (const size of [0.8, 1, 1.3]) {
-		const L = padLayout(w, h, safe, { ...DEFAULTS, size }, places), say = (t) => `${name}, size ${size}, the launcher's: ${t}`;
-		const all = [...L.controls, { id: "menu", kind: "bar", ...L.menu }];
+	for (const [name, w, h, safe] of SCREENS) for (const size of [0.8, 1, 1.3]) for (const [what, has] of HAS) {
+		const L = padLayout(w, h, safe, { ...DEFAULTS, size }, places, has), say = (t) => `${name}${what}, size ${size}, the launcher's: ${t}`;
+		check(parts(L, has), say(`its parts are ${there(L).map((c) => c.id)}`));
+		const all = [...there(L), { id: "menu", kind: "bar", ...L.menu }];
 		for (const c of all) {
 			const box = [c.x - c.hw, c.y - c.hh, w - c.x - c.hw, h - c.y - c.hh];
 			check(box[0] >= safe.left - 0.01 && box[1] >= safe.top - 0.01 && box[2] >= safe.right - 0.01 && box[3] >= safe.bottom - 0.01, say(`${c.id} is outside the safe area: ${box.map(Math.round)}`));
 			if (L.portrait) check(c.y - c.hh >= L.picture.y + L.picture.h - 0.5, say(`${c.id} covers the picture`));
 			const across = c.kind === "face" ? 2 * 1.45 * c.fr * c.hw : c.kind === "dpad" ? 2 * 1.35 * c.hw / 3 : 2 * Math.min(c.hw, c.hh) + (c.kind === "stick" ? 0 : 2 * L.slack);
 			check(across >= (c.kind === "dpad" ? 36 : 43.9), say(`${c.id} is ${across.toFixed(1)} px for a finger`));
-			if (c.button !== undefined) check(buttonBits(L, c.x, c.y) === 1 << c.button, say(`the middle of ${c.id} holds it`));
+			if (c.button >= 0) check(buttonBits(L, c.x, c.y) === 1 << c.button, say(`the middle of ${c.id} holds it`));
 			if (c.kind === "face") for (const [x, y, b] of [[0, -1, B.NORTH], [1, 0, B.EAST], [0, 1, B.SOUTH], [-1, 0, B.WEST]])
 				check(buttonBits(L, c.x + x * c.at * c.hw, c.y + y * c.at * c.hw) === 1 << b, say(`face button ${b}`));
 			if (c.kind === "stick" || c.kind === "dpad") check(buttonBits(L, c.x, c.y) === 0, say(`the middle of ${c.id} is no button`));
@@ -96,12 +104,12 @@ if (wasm) {
 			check(ox <= 0.5 || oy <= 0.5 || (round(a) && round(b) && Math.hypot(a.x - b.x, a.y - b.y) >= a.hw + b.hw - 0.5), say(`${a.id} and ${b.id} overlap by ${ox.toFixed(1)} x ${oy.toFixed(1)}`));
 		}
 		for (const at of [0, 1]) {
-			const m = padLayout(w, h, safe, { ...DEFAULTS, size, layout: Object.fromEntries(["landscape", "portrait"].map((o) => [o, { menu: { x: at, y: at, s: 0.6, off: true } }])) }, places).menu;
+			const m = padLayout(w, h, safe, { ...DEFAULTS, size, layout: Object.fromEntries(["landscape", "portrait"].map((o) => [o, { menu: { x: at, y: at, s: 0.6, off: true } }])) }, places, has).menu;
 			check(m.x - m.hw >= safe.left - 0.01 && m.y - m.hh >= safe.top - 0.01 && m.x + m.hw <= w - safe.right + 0.01 && m.y + m.hh <= h - safe.bottom + 0.01 && m.hw >= L.menu.hw && !m.off, say("the menu button, put in a corner, is whole and in the safe area"));
 		}
 		// Moved and sized by the player.
 		const mine = { ...DEFAULTS, size, layout: { landscape: { l1: { x: 0.5, y: 0.5, s: 2 }, face: { s: 0.6 } }, portrait: { l1: { x: 0.5, y: 0.5, s: 2 }, face: { s: 0.6 } } } };
-		const M = padLayout(w, h, safe, mine, places), one = (l, id) => l.controls.find((c) => c.id === id);
+		const M = padLayout(w, h, safe, mine, places, has), one = (l, id) => l.controls.find((c) => c.id === id);
 		check(Math.abs(one(M, "l1").x - w / 2) < 0.01 && Math.abs(one(M, "l1").hw - 2 * one(L, "l1").hw) < 0.01 && one(M, "dpad").x === one(L, "dpad").x, say("a control the player moved and sized is there, the others as they were"));
 	}
 }

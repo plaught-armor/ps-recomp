@@ -867,6 +867,13 @@ worker of the other as it was, also after Remove, Forget and an update of
 either. It ends without a network. `node tests/wasi/try.mjs <normal dir>
 <test dir> out-try [<port dir>]`, with save.mjs's disc as out-try/save.iso.
 
+`tests/wasi/sticks.mjs` plays a PS1 disc that holds the DualShock in analog
+mode, one that leaves the pad alone and a PS2 disc: the touch pad has the
+sticks, L3, R3 and ANALOG each when the app's would (psx/host/touch.odin
+pad_mode_follow), and the player's own places stay. `node
+tests/wasi/sticks.mjs <page dir> out-sticks <locked .cue> <free .cue> <PS2
+disc>`; the free disc is the PS1 homebrew without its pad set-up.
+
 `tests/wasi/renew.mjs` plays an earlier version of a free game, then has the
 site give a newer one: it takes the old one's place with the saves on its
 memory card, asks first when a place in the game would be lost, and plays the

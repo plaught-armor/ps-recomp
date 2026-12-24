@@ -193,6 +193,7 @@ export class Phone {
 			onchange: () => this.host?.touchChanged(),
 			picture: () => this.arrange(),
 		});
+		this.pad.onanalog = () => Atomics.add(this.host.ctl, CONTROL.ANALOG_WORD, 1);
 		this.wire();
 		this.applyLoud();
 		this.hint();
@@ -1132,6 +1133,7 @@ export class Phone {
 		this.system = system ?? null;
 		$("stage").classList.toggle("ps1", system === "ps1");
 		this.pad.setSkin(system === "ps1");
+		this.pad.setHas(true, false); // until the game says (tick)
 	}
 
 	// The run wrote one of its disc's memory cards, in dir of /data.
@@ -1225,6 +1227,8 @@ export class Phone {
 			}
 		}
 		if (this.state !== "play") return;
+		const has = Atomics.load(this.host.ctl, CONTROL.PAD_WORD);
+		if (has) this.pad.setHas((has & 1) !== 0, (has & 2) !== 0);
 		this.pad.tick(now);
 		if (this.paused || !this.settings.speed) {
 			this.rate.pause();

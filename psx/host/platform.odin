@@ -447,6 +447,9 @@ poll_events :: proc() {
 	if core.touch_ui {
 		touch_pump()
 	}
+	when ODIN_ARCH == .wasm32 {
+		pad_page_follow()
+	}
 }
 
 // Real nanoseconds from host.start until the emulated vblank `cycles`

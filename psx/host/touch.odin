@@ -56,7 +56,7 @@ DIGITAL_HOLD :: 60
 
 // The console's pad on the screen has its sticks while the game has it in
 // analog mode, and ANALOG while the game leaves the mode to the player.
-@(private = "file")
+@(private)
 pad_mode_follow :: proc() {
 	if pad_mode == nil || touch_custom.on || core.touch_own {
 		return
