@@ -341,6 +341,7 @@ platform_init :: proc(title: cstring) -> bool {
 	audio_tick = last
 	prof_t0, prof_c0 = last, cpu.prof_now()
 	core.perf_parts_hook = perf_parts
+	when ODIN_ARCH != .wasm32 {core.report_parts_hook = report_parts}
 	if v, ok := core.env_lookup("SHOT"); ok {
 		for item in strings.split(v, ",", context.temp_allocator) {
 			if f, ok2 := strconv.parse_int(item); ok2 && f > 0 {append(&shots, f)}
@@ -388,12 +389,14 @@ Shown_Part :: enum {
 	UPLOAD, // the picture's copy to a texture
 	FLIP, // the window's drawing and its handing to the display
 }
+@(private = "file", rodata)
+SHOWN_NAMES := [Shown_Part]string{.GS_WAIT = "GS_WAIT", .GPU_WAIT = "GPU_WAIT", .UPLOAD = "UPLOAD", .FLIP = "FLIP"}
 @(private = "file")
 shown_ns: [Shown_Part]u64
 
 @(private = "file")
 shown_mark :: #force_inline proc(p: Shown_Part, t: ^time.Tick) {
-	if !core.perf_recording() {return}
+	if !core.perf_recording() && !core.report_on {return}
 	now := time.tick_now()
 	shown_ns[p] += u64(time.tick_diff(t^, now))
 	t^ = now
@@ -412,6 +415,17 @@ perf_parts :: proc() {
 	ms := time.duration_milliseconds(time.tick_diff(prof_t0, time.tick_now())) / f64(max(cpu.prof_now() - prof_c0, 1))
 	for p in cpu.Prof {core.perf_part(fmt.tprint(p), f64(cpu.prof[p]) * ms)}
 	for p in Shown_Part {core.perf_part(fmt.tprint(p), f64(shown_ns[p]) / 1e6)}
+}
+
+// core.report_parts_hook: what the picture took, which costs little to time.
+when ODIN_ARCH != .wasm32 {
+	@(private = "file")
+	report_parts :: proc() -> (names: [core.REPORT_PARTS]string, ms: [core.REPORT_PARTS]f64) {
+		for p in Shown_Part {
+			names[int(p)], ms[int(p)] = SHOWN_NAMES[p], f64(shown_ns[p]) / 1e6
+		}
+		return
+	}
 }
 
 // Exit, after writing the memory card's pending blocks and printing the

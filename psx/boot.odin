@@ -110,6 +110,7 @@ run :: proc(b: Boot) -> bool {
 		return false
 	}
 	cpu.trace_init() or_return
+	host.stick_always_steps = b.setup != nil
 	if b.setup != nil {b.setup() or_return}
 	// The input record opened here carries the mod set (core/record.odin).
 	// Netplay peers compare it (core/net.odin HELLO).

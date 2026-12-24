@@ -16,4 +16,13 @@ Playing in the browser? Press **Save a report** on the play page after the
 problem. It opens the issue with the run's details filled in; see
 [Play in your browser](browser.md#reports-and-game-data).
 
+Playing in the Android app? Press **MENU**, then **Save a report**, right after
+the problem. For a game that stopped, or that the phone closed, open **Options**
+in the library and choose **Report on the last game**. The text says which game
+it was, the phone, the settings, how fast the game ran in its last ten minutes
+and what the player printed. It names none of your folders, and the app sends
+nothing: **Share report** hands it to the app you pick.
+
+Elsewhere, `PS_REPORT=1` keeps the same text in `<data dir>/report/last.txt`.
+
 **Do not attach disc images or game files.**

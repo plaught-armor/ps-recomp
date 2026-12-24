@@ -114,6 +114,12 @@ launcher :: proc(exe: string) -> int {
 			}
 		}
 		l.forget = .None
+		if l.report {
+			l.report = false
+			when ODIN_PLATFORM_SUBTARGET == .Android {
+				if sdl.AndroidSendMessage(ANDROID_REPORT, 0) != 0 {fmt.eprintln("android: no report shown:", sdl.GetError())}
+			}
+		}
 		if l.check {
 			l.check = false
 			// The first scene plays as a game picked here does.

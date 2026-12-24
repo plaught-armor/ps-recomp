@@ -412,16 +412,18 @@ pad_draw :: proc(l: Pad_Layout, held: Buttons, opacity: f32) {
 		analog |= 1 if f.down && f.analog else 0
 	}
 	pad_sprite_draw(pad_art.menu[menu], opacity)
-	pad_sprite_draw(pad_art.analog[1 if touch_sticks else 0][analog], opacity)
+	pad_sprite_draw(pad_art.analog[1 if touch_sticks && !touch_left_only else 0][analog], opacity)
 	if !touch_sticks {
 		return
 	}
 	for b, i in l.thumbs {
+		if b.hw <= 0 {continue}
 		pad_sprite_draw(pad_art.keys[len(l.face) + len(l.bars) + i][b.button in held ? 1 : 0], opacity)
 	}
 	// A stick stands where it is, leaning with the finger that has it, or
 	// under a finger put down far from it.
 	for s, i in pad_art.sticks {
+		if l.sticks[i].z <= 0 {continue}
 		at, lean, held := l.sticks[i].xy, [2]f32{}, 0
 		for f in touch_fingers {
 			if f.down && int(f.stick) == i + 1 {

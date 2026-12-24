@@ -74,6 +74,8 @@ public class PlayActivity extends SDLActivity {
     static final int WINDOW = COMMAND_USER + 3;
     // Show the phone check's result (play/check_android.odin ANDROID_RESULT).
     static final int RESULT = COMMAND_USER + 4;
+    // Show the last game's report (play/main_android.odin ANDROID_REPORT).
+    static final int REPORT = COMMAND_USER + 5;
     // Back's codes for the console (core/back.odin Back): hold, then the
     // player's answer.
     private static final int BACK_HOLD = 0;
@@ -102,6 +104,10 @@ public class PlayActivity extends SDLActivity {
     static native void nativeCutout(int top, int right, int bottom, int left);
     // The relaunch is on its way (native_relaunch_started).
     static native void nativeRelaunchStarted();
+    // Write the report on the game under way (native_report); false without one.
+    static native boolean nativeReport();
+    // The report of a game that stopped was closed (native_report_closed).
+    static native void nativeReportClosed();
 
     // Back's question while it is up, else null.
     private AlertDialog backDialog;
@@ -219,6 +225,14 @@ public class PlayActivity extends SDLActivity {
                 .setTitle("Back to the library?")
                 .setMessage("Play since your last save is lost.")
                 .setNegativeButton("Keep playing", (d, w) -> backAnswer(BACK_KEEP))
+                // The game is held until the report is closed.
+                .setNeutralButton("Save a report", (d, w) -> {
+                    if (nativeReport()) {
+                        PhoneCheck.report(this, () -> backAnswer(BACK_KEEP));
+                    } else {
+                        backAnswer(BACK_KEEP);
+                    }
+                })
                 .setPositiveButton("Library", (d, w) -> backAnswer(BACK_LIBRARY))
                 .setOnCancelListener(d -> backAnswer(BACK_KEEP)));
     }
@@ -265,6 +279,11 @@ public class PlayActivity extends SDLActivity {
         }
         if (command == RESULT) {
             PhoneCheck.show(this, param instanceof Integer && (Integer) param != 0);
+            return true;
+        }
+        if (command == REPORT) {
+            boolean stopped = param instanceof Integer && (Integer) param != 0;
+            PhoneCheck.report(this, stopped ? PlayActivity::nativeReportClosed : null);
             return true;
         }
         if (command != PICK) {

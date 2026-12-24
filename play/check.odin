@@ -293,27 +293,33 @@ scene_end :: proc(rows: string, ok: bool) -> string {
 	}
 }
 
+// The app's version and the phone's model, system, screen and graphics, a line
+// each; other hosts have less to say.
+check_facts :: proc(b: ^strings.Builder) {
+	device: string
+	if path, ok := check_path("device.tsv"); ok {
+		text, _ := os.read_entire_file(path, context.temp_allocator)
+		device = string(text)
+	}
+	fmt.sbprintfln(b, "App %s", row(device, "app"))
+	fmt.sbprintfln(b, "Phone %s, %s, Android %s", row(device, "model"), row(device, "chip"), row(device, "android"))
+	fmt.sbprintfln(b, "Cores %s", core.perf_cores_text())
+	fmt.sbprintfln(b, "Screen %s", row(device, "screen"))
+	fmt.sbprintfln(b, "Graphics %s", core.vk_facts_text if core.vk_facts_text != "" else "no Vulkan")
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		fmt.sbprintfln(b, "Page %d KiB, game mode %s", core.android_page_size() >> 10, row(device, "gamemode"))
+	}
+}
+
 // Write result.txt, the scenes before next, and have it shown. It names the
 // phone's model, its system and what was measured; no file, game or account
 // of the player's.
 @(private = "file")
 check_result :: proc(next: int, stopped: bool) {
 	b := strings.builder_make(context.temp_allocator)
-	device: string
-	if path, ok := check_path("device.tsv"); ok {
-		text, _ := os.read_entire_file(path, context.temp_allocator)
-		device = string(text)
-	}
 	y, m, d := time.date(time.now())
 	fmt.sbprintfln(&b, "ps-recomp phone check, %d-%02d-%02d", y, int(m), d)
-	fmt.sbprintfln(&b, "App %s", row(device, "app"))
-	fmt.sbprintfln(&b, "Phone %s, %s, Android %s", row(device, "model"), row(device, "chip"), row(device, "android"))
-	fmt.sbprintfln(&b, "Cores %s", core.perf_cores_text())
-	fmt.sbprintfln(&b, "Screen %s", row(device, "screen"))
-	fmt.sbprintfln(&b, "Graphics %s", core.vk_facts_text if core.vk_facts_text != "" else "no Vulkan")
-	when ODIN_PLATFORM_SUBTARGET == .Android {
-		fmt.sbprintfln(&b, "Page %d KiB, game mode %s", core.android_page_size() >> 10, row(device, "gamemode"))
-	}
+	check_facts(&b)
 	for s, i in SCENES {
 		if i > next || i == next && !stopped {break}
 		rows, ok := scene_read(i)

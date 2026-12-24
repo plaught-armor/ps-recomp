@@ -41,6 +41,7 @@ Launcher :: struct {
 	using state: ui.State,
 	discs:       [dynamic]Library_Disc, // what about tells of
 	forget:      Forget, // set by an add or a remove, until the window passes it on
+	report:      bool, // show the last game's report, once the window sees it
 	check:       bool, // check this phone, once the window sees it
 	drop:        Drop_Tally, // the drop under way, or the last one
 	dropping:    bool, // between launcher_drop_begin and launcher_drop_end
@@ -101,8 +102,11 @@ global_choices: [len(GLOBAL_CHOICES) + 2]Setting_Choice
 // Android's own row in Options: check this phone (check_android.odin).
 @(private = "file")
 ROW_CHECK :: 1
+// And the last game's report (report.odin), while there is one.
+@(private = "file")
+ROW_REPORT :: 2
 @(private = "file", rodata)
-ANDROID_ROWS := [?]ui.Row{{item = .Host, id = ROW_CHECK, label = "Check this phone"}}
+ANDROID_ROWS := [?]ui.Row{{item = .Host, id = ROW_CHECK, label = "Check this phone"}, {item = .Host, id = ROW_REPORT, label = "Report on the last game"}}
 
 // What the paths of one drop did, from its first path to its last: the
 // discs new to the library, those already there, the files skipped as not
@@ -311,7 +315,8 @@ launcher_step :: proc(l: ^Launcher, a: Action) -> Command {
 	l.can = {.Settings, .All_Settings, .Export}
 	when ODIN_PLATFORM_SUBTARGET == .Android {
 		l.can += {.Pick}
-		l.extra = ANDROID_ROWS[:]
+		_, reported := report_last()
+		l.extra = ANDROID_ROWS[:2 if reported else 1]
 	}
 	return launcher_do(l, ui.step(l, a))
 }
@@ -323,6 +328,7 @@ launcher_do :: proc(l: ^Launcher, cmd: Command) -> Command {
 		return cmd
 	case .Row:
 		l.check ||= l.picked == ROW_CHECK
+		l.report ||= l.picked == ROW_REPORT
 	case .Restart, .Closed, .Continue:
 		// Not asked here: no place is kept, and no panel is given.
 	case .Select:

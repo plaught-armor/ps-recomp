@@ -39,6 +39,14 @@ ANDROID_RELAUNCH :: 0x8002
 // the touch pad's MENU button.
 ANDROID_MENU :: 0x8010
 
+// The message that has the activity show <data>/report/last.txt
+// (PlayActivity.REPORT): param 1 for a game that stopped, whose process waits
+// until the player closed it (native_report_closed).
+ANDROID_REPORT :: 0x8005
+
+@(private = "file")
+report_closed: sync.Sema
+
 @(export)
 SDL_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {
 	context = runtime.default_context()
@@ -48,6 +56,8 @@ SDL_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {
 	_ = android.redirect_stdio_to_logcat("ps-recomp")
 	if !stderr_tail_init() {
 		fmt.eprintln("android: stderr keeps no lines for a failed game's dialog")
+	} else {
+		report_log = stderr_log
 	}
 	// What the GPU offers a renderer, for the log of a phone's run.
 	core.vk_facts()
@@ -136,19 +146,23 @@ game_failed_box :: proc(text: cstring) {
 			.BUTTON_SELECTED = {0x3a, 0x3b, 0x3f},
 		},
 	}
-	button := sdl.MessageBoxButtonData{{.RETURNKEY_DEFAULT, .ESCAPEKEY_DEFAULT}, 0, "Close"}
+	// The game's report is written by now (core.exit).
+	_, reported := report_last()
+	buttons := [2]sdl.MessageBoxButtonData{{{.RETURNKEY_DEFAULT, .ESCAPEKEY_DEFAULT}, 0, "Close"}, {{}, 1, "See the report"}}
 	box := sdl.MessageBoxData {
 		flags       = {.ERROR},
 		title       = "The game stopped",
 		message     = text,
-		numbuttons  = 1,
-		buttons     = &button,
+		numbuttons  = 2 if reported && core.report_on else 1,
+		buttons     = &buttons[0],
 		colorScheme = &colors,
 	}
 	picked: i32
 	if sdl.ShowMessageBox(&box, &picked) != 0 {
 		fmt.eprintln("android: SDL_ShowMessageBox:", sdl.GetError())
+		return
 	}
+	if picked == 1 && sdl.AndroidSendMessage(ANDROID_REPORT, 1) == 0 {sync.wait(&report_closed)}
 }
 
 // Ask the player whether to leave the game, as Back does. Called on the
@@ -199,6 +213,23 @@ native_back :: proc "c" (env, class: rawptr, code: i32) {
 		return
 	}
 	core.back_push(core.Back(code))
+}
+
+// PlayActivity.nativeReport: write the report on the game under way, which Back
+// holds. Whether there is one. Java's thread.
+@(export, link_name = "Java_org_psrecomp_play_PlayActivity_nativeReport")
+native_report :: proc "c" (env, class: rawptr) -> b8 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	return b8(report_write("the player asked for it"))
+}
+
+// PlayActivity.nativeReportClosed: the player has seen why the game stopped.
+// Java's thread.
+@(export, link_name = "Java_org_psrecomp_play_PlayActivity_nativeReportClosed")
+native_report_closed :: proc "c" (env, class: rawptr) {
+	context = runtime.default_context()
+	sync.post(&report_closed)
 }
 
 // PlayActivity.nativeCutout: the screen's pixels under a cutout, which the touch

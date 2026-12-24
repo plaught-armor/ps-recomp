@@ -134,14 +134,49 @@ final class PhoneCheck {
     // Show result.txt, with a button that shares it, and for a check that was
     // stopped one that goes on with it.
     static void show(final Activity a, boolean stopped) {
-        final String text;
-        try {
-            text = new String(Files.readAllBytes(new File(a.getFilesDir(), "check/result.txt").toPath()),
-                    StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            Log.e(TAG, "no result to show", e);
+        String text = read(a, "check/result.txt");
+        if (text == null) {
             return;
         }
+        AlertDialog.Builder dialog = page(a, "This phone", text, "Share result");
+        if (stopped) {
+            dialog.setNeutralButton("Go on with the check", (d, w) -> PlayActivity.nativeBack(PlayActivity.BACK_CHECK));
+        }
+        Look.show(dialog);
+    }
+
+    // Show the report on the last game (play/report.odin), the same way, and
+    // why the app last stopped; then runs closed, if any, once it is gone.
+    static void report(final Activity a, final Runnable closed) {
+        String text = read(a, "report/last.txt");
+        if (text == null) {
+            if (closed != null) {
+                closed.run();
+            }
+            return;
+        }
+        String stops = read(a, "check/exits.tsv");
+        if (stops != null && !stops.isEmpty()) {
+            text += "\nLast stops when the app started: " + stops + "\n";
+        }
+        AlertDialog.Builder dialog = page(a, "Report", text, "Share report");
+        if (closed != null) {
+            dialog.setOnDismissListener(d -> closed.run());
+        }
+        Look.show(dialog);
+    }
+
+    private static String read(Activity a, String name) {
+        try {
+            return new String(Files.readAllBytes(new File(a.getFilesDir(), name).toPath()), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            Log.e(TAG, "cannot read " + name, e);
+            return null;
+        }
+    }
+
+    // A page of text with a button that shares it.
+    private static AlertDialog.Builder page(final Activity a, String title, final String text, final String share) {
         TextView view = new TextView(a);
         view.setText(text);
         view.setTypeface(Typeface.MONOSPACE);
@@ -152,16 +187,11 @@ final class PhoneCheck {
         view.setPadding(pad, pad, pad, pad);
         ScrollView scroll = new ScrollView(a);
         scroll.addView(view);
-        AlertDialog.Builder dialog = Look.builder(a)
-                .setTitle("This phone")
+        return Look.builder(a)
+                .setTitle(title)
                 .setView(scroll)
-                .setPositiveButton("Share result", (d, w) -> a.startActivity(Intent.createChooser(
-                        new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text),
-                        "Share result")))
+                .setPositiveButton(share, (d, w) -> a.startActivity(Intent.createChooser(
+                        new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), share)))
                 .setNegativeButton("Close", null);
-        if (stopped) {
-            dialog.setNeutralButton("Go on with the check", (d, w) -> PlayActivity.nativeBack(PlayActivity.BACK_CHECK));
-        }
-        Look.show(dialog);
     }
 }

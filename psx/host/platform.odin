@@ -1224,6 +1224,10 @@ platform_frame :: proc() {
 	core.on_host_stack(proc(_: rawptr) {vblank_work()})
 }
 
+// The events holding a vblank this long is no work of the frame's.
+@(private = "file")
+AWAY :: 250 * time.Millisecond
+
 @(private = "file")
 vblank_work :: proc() {
 	// Temp memory made during a vblank is dropped at its end; nothing in the
@@ -1234,7 +1238,14 @@ vblank_work :: proc() {
 		preload_frame()
 		return
 	}
+	mark := time.tick_now()
 	poll_events()
+	// SDL holds the events while the app is away, and Back's question while the
+	// player answers: neither is the frame's work.
+	if d := time.tick_since(mark); d > AWAY {
+		core.perf_gap(d)
+		if host.work_mark != {} {host.work_mark = time.tick_add(host.work_mark, d)}
+	}
 	if present_hook != nil {
 		present_hook()
 	}

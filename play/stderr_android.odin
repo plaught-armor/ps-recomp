@@ -19,6 +19,11 @@ import "core:time"
 TAIL_LINES :: 3
 @(private = "file")
 TAIL_WIDTH :: 256
+// And those kept for a report: a game's first lines and its last.
+@(private = "file")
+LOG_FIRST :: 60
+@(private = "file")
+LOG_LAST :: 100
 
 // A line stderr_tail writes to learn when every line before it has been
 // read: counted, not logged or kept.
@@ -32,6 +37,9 @@ tail: struct {
 	lens:  [TAIL_LINES]int,
 	next:  int, // the slot the next line goes in, the oldest kept
 	marks: int, // TAIL_MARK lines read (atomic)
+	log:   [LOG_FIRST + LOG_LAST][TAIL_WIDTH]u8,
+	width: [LOG_FIRST + LOG_LAST]int,
+	n:     int, // lines in all: the first LOG_FIRST stay, the others take turns
 }
 
 // Replace stderr (logcat's pipe, android.redirect_stdio_to_logcat) with a
@@ -113,4 +121,26 @@ stderr_line :: proc(line: []u8) {
 	copy(tail.lines[tail.next][:], line[:k])
 	tail.lens[tail.next] = k
 	tail.next = (tail.next + 1) % TAIL_LINES
+	at := tail.n if tail.n < LOG_FIRST else LOG_FIRST + (tail.n - LOG_FIRST) % LOG_LAST
+	copy(tail.log[at][:], line[:k])
+	tail.width[at] = k
+	tail.n += 1
+}
+
+// The lines kept for a report (report_log).
+stderr_log :: proc(allocator := context.temp_allocator) -> string {
+	sync.guard(&tail.lock)
+	b := strings.builder_make(allocator)
+	for i in 0 ..< min(tail.n, LOG_FIRST) {
+		strings.write_bytes(&b, tail.log[i][:tail.width[i]])
+		strings.write_byte(&b, '\n')
+	}
+	rest := tail.n - LOG_FIRST
+	if rest > LOG_LAST {fmt.sbprintfln(&b, "(%d lines left out)", rest - LOG_LAST)}
+	for i in max(rest - LOG_LAST, 0) ..< max(rest, 0) {
+		at := LOG_FIRST + i % LOG_LAST
+		strings.write_bytes(&b, tail.log[at][:tail.width[at]])
+		strings.write_byte(&b, '\n')
+	}
+	return strings.to_string(b)
 }

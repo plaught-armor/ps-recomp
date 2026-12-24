@@ -111,6 +111,7 @@ perf_init :: proc() {
 // lasts, and whether it ended after it was due.
 perf_frame :: proc(work, field: time.Duration, late: bool) {
 	perf_help_frame(work, field)
+	report_frame(work, field, late)
 	if rec.path == "" || rec.turn >= len(rec.turns) {return}
 	now := time.tick_now()
 	rec.seen += 1
@@ -163,6 +164,7 @@ perf_done :: proc() -> bool {
 // The game stood still for d and its next frame is no measure: the player
 // had Back's question up, or the app was away.
 perf_gap :: proc(d: time.Duration) {
+	report_away(d)
 	if rec.path == "" {return}
 	rec.gaps += 1
 	rec.gap_s += time.duration_seconds(d)
@@ -284,6 +286,16 @@ cpu_mhz :: proc(cpu: int, file: string) -> int {
 	data, err := os.read_entire_file(path, context.temp_allocator)
 	if err != nil {return 0}
 	return (strconv.parse_int(strings.trim_space(string(data))) or_else 0) / 1000
+}
+
+// The clock of the core this thread is on, in MHz; 0 unknown.
+@(private)
+perf_core_mhz :: proc() -> int {
+	when ODIN_OS == .Linux {
+		cpu: u32
+		if linux.getcpu(&cpu, nil) == .NONE {return cpu_mhz(int(cpu), "scaling_cur_freq")}
+	}
+	return 0
 }
 
 // The cores with each one's fastest clock, as "4x1704 4x2367 1x2914 MHz".

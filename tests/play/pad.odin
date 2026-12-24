@@ -8,6 +8,7 @@ import "core:fmt"
 import "core:math"
 import "ps:core"
 import ui "ps:launcher"
+import "ps:play"
 
 @(private = "file")
 SCREENS := [?][2]f32{{320, 568}, {360, 640}, {375, 667}, {360, 740}, {393, 786}, {393, 852}, {412, 915}, {600, 960}, {680, 849}, {744, 1133}, {768, 1024}, {800, 1280}, {1024, 1366}}
@@ -15,6 +16,8 @@ SCREENS := [?][2]f32{{320, 568}, {360, 640}, {375, 667}, {360, 740}, {393, 786},
 test_pad :: proc() {
 	test_pad_places()
 	test_pad_touch()
+	test_pad_left_only()
+	test_report_clean()
 }
 
 @(private = "file")
@@ -204,5 +207,68 @@ test_pad_touch :: proc() {
 		check(name, core.touch_held() == {.Right}, "right, slid far off")
 		put(.Up, 1, d, w, h, &now)
 		check(name, core.touch_held() == {}, "let go")
+	}
+}
+
+// A PS1 pad in digital mode: the left stick alone, every other part where it is
+// with both, nothing where the right one, L3 and R3 were.
+@(private = "file")
+test_pad_left_only :: proc() {
+	name :: "pad_left_only"
+	was, was_left := core.touch_sticks, core.touch_left_only
+	defer core.touch_sticks, core.touch_left_only = was, was_left
+	put :: proc(kind: core.Finger_Kind, id: i64, p: [2]f32, w, h: i32, now: ^u64) {
+		core.finger_put(kind, id, p / {f32(w), f32(h)}, u32(now^ * 17))
+		now^ += 1
+		core.touch_pump(w, h, now^)
+	}
+	now: u64 = 1 << 20
+	for s in ([?][2]i32{{1080, 2340}, {2340, 1080}}) {
+		w, h := s.x, s.y
+		core.touch_release()
+		core.touch_sticks_set(true)
+		both := core.pad_layout(w, h)
+		// A finger on the left stick keeps it as the game changes the mode.
+		put(.Down, 1, both.sticks[0].xy, w, h, &now)
+		put(.Move, 1, both.sticks[0].xy + {400, 0}, w, h, &now)
+		core.touch_sticks_set(true, left_only = true)
+		left, right := core.touch_tilts()
+		check(name, left.x > 0.99 && right == {}, fmt.tprintf("the left stick stays held: %v", left))
+		put(.Up, 1, both.sticks[0].xy, w, h, &now)
+		l := core.pad_layout(w, h)
+		check(name, l.face == both.face && l.bars == both.bars && l.sticks[0] == both.sticks[0] && l.dr == both.dr && l.dx == both.dx && l.dy == both.dy, "the parts stay where they are")
+		check(name, l.sticks[1] == {} && l.thumbs == {}, "no right stick, L3 or R3")
+		put(.Down, 2, both.sticks[1].xy, w, h, &now)
+		put(.Move, 2, both.sticks[1].xy + {200, 0}, w, h, &now)
+		left, right = core.touch_tilts()
+		check(name, left == {} && right == {}, "nothing leans where the right stick was")
+		put(.Up, 2, both.sticks[1].xy, w, h, &now)
+		for k in both.thumbs {
+			put(.Down, 3, {k.cx, k.cy}, w, h, &now)
+			check(name, core.touch_held() == {}, fmt.tprintf("%v is not there", k.button))
+			put(.Up, 3, {k.cx, k.cy}, w, h, &now)
+		}
+		put(.Down, 4, {1, 1}, w, h, &now)
+		check(name, core.touch_held() == {}, "a corner is no L3")
+		put(.Up, 4, {1, 1}, w, h, &now)
+	}
+}
+
+// A report's log names none of the player's folders.
+@(private = "file")
+test_report_clean :: proc() {
+	name :: "report_clean"
+	DISC :: "/storage/emulated/0/My Things/PS1/Crash (USA).cue"
+	DATA :: "/data/user/0/org.psrecomp.play/files"
+	for c in ([?][2]string{
+		{"native: 49 functions from " + DATA + "/discs/ab12/native.bin, standalone", "native: 49 functions from app:/discs/ab12/native.bin, standalone"},
+		{"cannot read " + DISC + ": gone", "cannot read .../Crash (USA).cue: gone"},
+		{"seen /storage/1234-ABCD/Private/a b.iso twice", "seen (a file)"},
+		{"open content://com.android.providers/document/primary%3ASecret failed", "open (a file)"},
+		{"one\ntwo /sdcard/x\n\nthree", "one\ntwo (a file)\n\nthree"},
+		{"", ""},
+	}) {
+		got := play.report_clean(c[0], DISC, DATA)
+		check(name, got == c[1], fmt.tprintf("%q became %q, not %q", c[0], got, c[1]))
 	}
 }

@@ -588,6 +588,7 @@ play :: proc(image: string) -> int {
 	title := strings.clone_to_cstring(cnf.serial if cnf.serial != "" else id)
 	core.back_ready()
 	core.perf_init()
+	when core.NATIVE_ARCH != core.NATIVE_ARCH_WASM32 {report_begin(image, "PS2" if cnf.ps2 else "PS1", cnf.serial)}
 	if cnf.ps2 {
 		b := ps2.Boot {
 			disc              = image,
