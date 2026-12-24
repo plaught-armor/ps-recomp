@@ -804,7 +804,8 @@ play.wasm imports its memory, shared (web/build.sh), and a test built for
 wasi_wasm32 that a run.mjs runs takes the same flags, as a wasm32 native
 blob imports a shared memory (recomp/native/wasm.odin). With `PS_BANDS=n`
 above 1 the software GS's band workers run on a pool of n worker_threads
-(`tests/wasi/bandlink.mjs`), as the page's run on Workers (web/band.js);
+(`tests/wasi/bandlink.mjs`), as the page's run on Workers (web/band.js), and
+with `PS_CORES=2n` PS1's raster threads run on up to n of them;
 the hashes are the same at every n. With `PS_GSGPU=1` the consumer of
 `tests/gs_stream` draws from the GS stream instead, slowly
 (docs/gs-stream.md).

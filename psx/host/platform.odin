@@ -661,11 +661,18 @@ convert_area :: proc(x, y, w, h: i32, depth24: bool, dst: []u32, extra_step := -
 		render.gpu_frame(slot, x << k, y << k, w << k, h << k)
 		return
 	}
-	render.raster_sync()
-	c.bloom = render.bloom_effects && !depth24 && render.bloom_prepare(x, y, w, h)
 	if !depth24 {
 		c.post = render.post_now()
 	}
+	plain := !depth24 && !wider && !render.bloom_effects && c.post == {}
+	if plain && render.raster_apart(x, y, w, h) {
+		// The walk's batch draws on, into the buffer the game shows next:
+		// this one is converted beside it, on this thread.
+		convert_rows(&c, 0, h << k)
+		return
+	}
+	render.raster_sync()
+	c.bloom = render.bloom_effects && !depth24 && render.bloom_prepare(x, y, w, h)
 	if wider {
 		// The glow and depth of field are worked out for the hi-res target's
 		// pixels, which the wide one does not share.
