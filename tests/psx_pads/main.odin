@@ -69,6 +69,26 @@ main :: proc() {
 		os.exit(1)
 	}
 
+	// 0x44 with 3 after the mode holds it; without, ANALOG changes it.
+	mode :: proc(what: string, analog, locked: bool) {
+		if a, l := bios.pad_mode(0); a != analog || l != locked {
+			fmt.eprintln("FAIL psx_pads:", what, a, l)
+			os.exit(1)
+		}
+	}
+	mode("held in analog mode", true, true)
+	bios.pad_analog_press(0)
+	mode("ANALOG on a held pad", true, true)
+	talk(0, 1, 0x43, 0, 1, 0, 0, 0, 0, 0)
+	talk(0, 1, 0x44, 0, 1, 2, 0, 0, 0, 0)
+	talk(0, 1, 0x43, 0, 0, 0, 0, 0, 0, 0)
+	mode("let go", true, false)
+	bios.pad_analog_press(0)
+	mode("ANALOG", false, false)
+	check(talk(0, 1, 0x42, 0, 0, 0), {0xff, 0x41, 0x5a, 0xf7, 0xbf}, "digital after ANALOG")
+	bios.pad_analog_press(0)
+	check(talk(0, 1, 0x42, 0, 0, 0)[:3], {0xff, 0x73, 0x5a}, "analog after ANALOG")
+
 	players[1] = {held = 0x0001, there = true}
 	check(talk(1, 1, 0x42, 0, 0, 0), {0xff, 0x41, 0x5a, 0xff, 0xfe}, "player 2 on port 2")
 

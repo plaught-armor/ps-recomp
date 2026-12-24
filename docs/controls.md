@@ -21,6 +21,11 @@ or `2` puts a multitap in that port however many there are, for a game that
 looks for one when it starts, and `PS_PLAYERS=1` has every controller drive
 player 1.
 
+On a touch screen the PS1 pad shows its sticks when the game switches the
+DualShock to analog mode. A game that leaves that to the player has an ANALOG
+button, as the pad does: it lights red with the sticks on. Older games that know
+only the first pad may stop answering while it is on; press it again.
+
 ## Keyboard
 
 The defaults differ by console:

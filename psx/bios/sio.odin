@@ -70,6 +70,8 @@ MAX_PADS :: 4
 Pad :: struct {
 	analog:    bool,
 	config:    bool,
+	// The game holds the mode: ANALOG does nothing (command 0x44).
+	locked:    bool,
 	// Command byte of the current transaction and its reply data.
 	cmd:       u8,
 	data:      [PAD_DATA_FULL]u8,
@@ -153,6 +155,17 @@ pad_set_rumble :: proc(strength: f64) {
 	dualshock = strength > 0
 	for &p in pad.all {p.motor_map = MOTOR_NONE}
 	core.input.rumble_strength = f32(clamp(strength, 0, 1))
+}
+
+// Whether player n's pad is in analog mode, and whether the game holds it
+// there, or in digital mode.
+pad_mode :: proc(n: int) -> (analog, locked: bool) {
+	return pad.all[n].analog, pad.all[n].locked || !dualshock
+}
+
+// The pad's ANALOG button: the other mode, unless the game holds this one.
+pad_analog_press :: proc(n: int) {
+	if _, locked := pad_mode(n); !locked {pad.all[n].analog = !pad.all[n].analog}
 }
 
 @(private)
@@ -252,6 +265,8 @@ pad_argument :: proc(k: int, tx: u8) {
 	case !pad_on().config:
 	case pad_on().cmd == 0x44 && k == 0:
 		pad_on().analog = tx == 0x01
+	case pad_on().cmd == 0x44 && k == 1:
+		pad_on().locked = tx & 3 == 3
 	case pad_on().cmd == 0x46 && k == 0:
 		pad_on().data[2] = 0x01
 		if tx == 0 {

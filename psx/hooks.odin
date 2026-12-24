@@ -41,6 +41,8 @@ hooks_init :: proc "contextless" () {
 	gte.depth_tag = render.depth_tag
 	io.deliver_irq = bios.deliver_irq
 	bios.pad_game = host.pad_game
+	host.pad_mode = proc() -> (analog, locked: bool) {return bios.pad_mode(0)}
+	host.pad_analog_press = proc() {bios.pad_analog_press(0)}
 	bios.sticks = proc() -> (left, right: [2]f32) {
 		s := host.sticks()
 		return s.left, s.right

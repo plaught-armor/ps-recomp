@@ -28,6 +28,8 @@ Pad_Part :: enum u8 {
 	Knob,
 	Menu,
 	Body, // the plain dark ground beside or below the picture
+	Analog, // the PS1 pad's ANALOG, its lamp dark
+	Analog_On, // and lit
 }
 
 Pad_Skin :: enum u8 {
@@ -46,6 +48,8 @@ PAD_TEXT := #partial [Pad_Part]string {
 	.Select = "SELECT",
 	.Start  = "START",
 	.Menu   = "MENU",
+	.Analog = "ANALOG",
+	.Analog_On = "ANALOG",
 }
 
 // How large a part's picture is of the part: the rest is its shadow.
@@ -181,7 +185,7 @@ part_fit :: proc(w, h: int, part: Pad_Part, held: bool) -> (f: Fit) {
 		f.k = min(long / 21, wide / 15)
 	case .L1, .R1, .L2, .R2:
 		f = {shape = .Slab, k = half.y / 20, high = 11, down = 6}
-	case .Select, .Start, .Menu:
+	case .Select, .Start, .Menu, .Analog, .Analog_On:
 		f = {shape = .Slab, k = half.y / 13, high = 8, down = 4.5}
 	case .Ring:
 		f = {shape = .Ring, k = r / 45, high = 3}
@@ -344,7 +348,17 @@ part_ink :: proc(cv: Canvas, part: Pad_Part, ps1, over, held: bool) {
 		paint_triangle(cv, {o + f.dir * s, o - f.dir * s * 0.75 + side * s, o - f.dir * s * 0.75 - side * s}, mark)
 	case .Slab:
 		size := (14.4 if part <= .R2 else 10.5) * f.k
-		size *= min(1.7 * f.half.x * f.k / max(letters_width(word, size, true), 1), 1)
+		wide := 1.7 * f.half.x * f.k
+		if part == .Analog || part == .Analog_On {
+			// The lamp, then the word in what is left.
+			r := 2.6 * f.k
+			lamp := at - {f.half.x * f.k * 0.76, 0}
+			paint_ring(cv, lamp.x, lamp.y, (r + 1.2 * f.k) / 2, r + 1.2 * f.k, .Pad_Ink)
+			paint_ring(cv, lamp.x, lamp.y, r / 2, r, .Lamp if part == .Analog_On else .Lamp_Off)
+			at.x += 3.6 * f.k
+			wide -= 9 * f.k
+		}
+		size *= min(wide / max(letters_width(word, size, true), 1), 1)
 		print(cv, word, at, size, mark, edged)
 	case .Ring, .Cap:
 	}

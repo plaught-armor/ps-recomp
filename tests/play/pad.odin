@@ -72,7 +72,8 @@ places_check :: proc(name, what: string, p: ui.Pad_Places, w, h: f32, inset: [4]
 		reach := 1.45 * at.hw if part <= .Triangle else min(at.hw, at.hh) + p.slack
 		check(name, 2 * reach >= ui.PAD_TARGET * density - 0.01, fmt.tprintf("%s: %v is %.1f for a finger", what, part, 2 * reach / density))
 	}
-	append(&spots, Spot{"the d-pad", p.dpad, true})
+	append(&spots, Spot{"the d-pad", p.dpad, true}, Spot{"Analog", p.analog, false})
+	check(name, min(p.analog.hw, p.analog.hh) + p.slack >= ui.PAD_TARGET * density / 2 - 0.01, fmt.tprintf("%s: ANALOG is too small for a finger", what))
 	if sticks {
 		append(&spots, Spot{"left stick", p.sticks[0], true}, Spot{"right stick", p.sticks[1], true})
 	}
@@ -89,7 +90,7 @@ places_check :: proc(name, what: string, p: ui.Pad_Places, w, h: f32, inset: [4]
 			d := apart(a, b) / density
 			check(name, d >= 1, fmt.tprintf("%s: %s and %s are %.1f apart", what, a.name, b.name, d))
 		}
-		middle := a.name == "Select" || a.name == "Start" || a.name == "Menu"
+		middle := a.name == "Select" || a.name == "Start" || a.name == "Menu" || a.name == "Analog"
 		// Sideways a player who made them larger has them over it.
 		if h > w || strip >= 130 && !middle && size <= 1 {
 			check(name, apart(a, pic) >= 0, fmt.tprintf("%s: %s is %.1f into the picture", what, a.name, -apart(a, pic) / density))
@@ -100,7 +101,7 @@ places_check :: proc(name, what: string, p: ui.Pad_Places, w, h: f32, inset: [4]
 }
 
 @(private = "file")
-menus: int
+menus, analogs: int
 
 @(private = "file")
 test_pad_touch :: proc() {
@@ -111,6 +112,8 @@ test_pad_touch :: proc() {
 	check(name, core.pad_layout(1080, 2340).menu == {}, "no MENU where nothing is behind it")
 	core.touch_menu = proc() {menus += 1}
 	defer core.touch_menu = nil
+	core.touch_analog = proc() {analogs += 1}
+	defer core.touch_analog = nil
 	now: u64
 	put :: proc(kind: core.Finger_Kind, id: i64, p: [2]f32, w, h: i32, now: ^u64) {
 		core.finger_put(kind, id, p / {f32(w), f32(h)}, u32(now^ * 17))
@@ -146,6 +149,14 @@ test_pad_touch :: proc() {
 			check(name, core.touch_held() == {} && menus == was, fmt.tprintf("%d x %d: MENU waits for the lift", w, h))
 			put(.Up, 3, at, w, h, &now)
 			check(name, menus == was + 1, fmt.tprintf("%d x %d: MENU at %v", w, h, off))
+		}
+		// ANALOG acts on the lift too, and not as MENU.
+		if a := l.analog; true {
+			was_menu, was := menus, analogs
+			put(.Down, 3, a.xy, w, h, &now)
+			check(name, core.touch_held() == {} && analogs == was, "ANALOG waits for the lift")
+			put(.Up, 3, a.xy, w, h, &now)
+			check(name, analogs == was + 1 && menus == was_menu, fmt.tprintf("%d x %d: ANALOG", w, h))
 		}
 		check(name, menus >= 3, fmt.tprintf("%d x %d: MENU answered %d times", w, h, menus))
 		was := menus
