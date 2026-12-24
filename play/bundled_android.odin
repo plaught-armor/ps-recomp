@@ -30,7 +30,8 @@ bundled_discs :: proc() {
 		return
 	}
 	dir, _ := filepath.join({data, BUNDLED_DIR})
-	if err := os.make_directory_all(dir); err != nil && !os.is_dir(dir) {
+	// Not os.make_directory_all, which an app may not use here (core/mkdir.odin).
+	if err := core.make_dir_all(dir); err != nil && !os.is_dir(dir) {
 		fmt.eprintln("android: cannot make", dir, err)
 		return
 	}
@@ -53,6 +54,8 @@ bundled_discs :: proc() {
 		}
 		if added, _, wrote := library_add(path); !wrote || added == 0 {
 			fmt.eprintln("android: the library did not take", path)
+			// Copied and tried again at the next start.
+			_ = os.remove(path)
 		}
 	}
 }

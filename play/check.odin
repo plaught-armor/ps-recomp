@@ -149,7 +149,7 @@ check_begin :: proc() -> bool {
 	}
 	dir, ok := check_path("")
 	if !ok || check_asset == nil {return false}
-	if err := os.make_directory_all(dir); err != nil && !os.is_dir(dir) {
+	if err := core.make_dir_all(dir); err != nil && !os.is_dir(dir) {
 		fmt.eprintln("check: cannot make", dir, err)
 		return false
 	}
