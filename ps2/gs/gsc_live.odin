@@ -20,6 +20,13 @@ import "ps:core"
 @(private = "file")
 live: ^Gsc
 @(private = "file")
+kept: struct { // the picture to show, picked before the frame's end went to the GS's thread
+	on:  bool,
+	pic: u32,
+}
+@(private = "file")
+live_later: int // frames ended on the GS's thread (gsc_later)
+@(private = "file")
 live_ns: u64 // spent running the stream's records, the waits for the device not counted
 
 // Words of the stream that go to the consumer before the frame ends, so it
@@ -52,6 +59,7 @@ gsc_start :: proc(sure: bool, path: string, bands: int) -> bool {
 		}
 		clear(&gss.out)
 	}
+	gss.later = gsc_later
 	gss_go()
 	fmt.eprintfln("gs: drawing in compute shaders, ready in %.0f ms", time.duration_milliseconds(time.tick_since(t)))
 	return true
@@ -63,10 +71,26 @@ gsc_on :: proc() -> bool {return live != nil && gss_live}
 // The picture to show: the frame before the last one's, DISP_W words a row,
 // once the device has drawn it. ok is false when there is none.
 gsc_shown :: proc() -> (px: []u32, w, h: int, ok: bool) {
-	if !gsc_on() || !gsc_drawn(live, 1) {return}
-	i := (live.pic + GSC_PICS - 1) % GSC_PICS
+	if !gsc_on() {return}
+	i := kept.pic
+	if !kept.on {
+		if !gsc_drawn(live, 1) {return}
+		i = (live.pic + GSC_PICS - 1) % GSC_PICS
+	}
+	kept.on = false
 	size := live.pic_size[i]
 	return gsc_picture(i), int(size.x), int(size.y), size.x != 0 && size.y != 0
+}
+
+// gss.later: when the device has drawn all it was given, the last picture made
+// is the one to show, and nothing here is needed again before the next join.
+// Else the frame's end goes out first and the wait comes after, so the device
+// is never idle for it.
+@(private = "file")
+gsc_later :: proc() -> bool {
+	kept = {on = gst_on && !live.lost && gsc_drawn(live, 0, 0), pic = live.pic}
+	live_later += int(kept.on)
+	return kept.on
 }
 
 // At the end of the process: the compiling thread stopped, the driver's work
@@ -90,7 +114,7 @@ gsc_costs :: proc() -> (cpu, gpu: f64, frames: int) {
 // Two lines on the device's work so far.
 gsc_print :: proc() {
 	if live == nil {return}
-	if c, p, n := gsc_costs(); n > 0 {fmt.eprintfln("gsc: a frame: %.2f ms to record, %.2f ms on the GPU", c / f64(n), p / f64(n))}
+	if c, p, n := gsc_costs(); n > 0 {fmt.eprintfln("gsc: a frame: %.2f ms to record, %.2f ms on the GPU; %d of %d ended off the game's thread", c / f64(n), p / f64(n), live_later, n)}
 	s := &live.stats
 	n := max(gsc_gpu_n, 1)
 	fmt.eprintfln("gsc: %d submissions, %.2f ms of the GPU's each; %d batches, %d of them on %d pipelines of their own; %d dispatches, %d primitives, %d pixels in %d ordered steps, %d one by one",
