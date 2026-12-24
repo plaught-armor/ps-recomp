@@ -1,6 +1,7 @@
 package org.psrecomp.play;
 
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
@@ -8,8 +9,12 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.PowerManager;
 import android.os.StatFs;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
+import android.provider.Settings;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
@@ -17,7 +22,11 @@ import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.WindowInsets;
+import android.widget.CheckBox;
+import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
 import org.libsdl.app.SDLActivity;
 
@@ -34,7 +43,8 @@ import java.util.Locale;
  * (SDL_AndroidSendMessage). The discs picked are kept as documents
  * (Documents.java), each read where it is, or, if the player asks, from a copy
  * on the phone, and dropped on the launcher by URI, as a file dropped on its
- * window on a desktop is.
+ * window on a desktop is. Or the app looks for discs itself (find, Scan.java),
+ * each dropped by its path.
  *
  * A debuggable build (a dev build) takes the play environment from the
  * launching intent's string extras: each extra named PS_* is set as that
@@ -96,6 +106,7 @@ public class PlayActivity extends SDLActivity {
     // Back's question while it is up, else null.
     private AlertDialog backDialog;
     private static final int PICK_REQUEST = 1;
+    private static final int ACCESS_REQUEST = 2;
 
     private Documents documents;
 
@@ -259,12 +270,145 @@ public class PlayActivity extends SDLActivity {
         if (command != PICK) {
             return super.onUnhandledMessage(command, param);
         }
+        if (Build.VERSION.SDK_INT < 30) {
+            pick();
+            return true;
+        }
+        Look.show(Look.builder(this)
+                .setTitle("Insert a disc")
+                .setMessage("The app can look through this phone for PS1 and PS2 games, or you can pick a game's files yourself.")
+                .setPositiveButton("Find my games", (d, w) -> find())
+                .setNegativeButton("Pick files", (d, w) -> pick()));
+        return true;
+    }
+
+    private void pick() {
         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         pick.addCategory(Intent.CATEGORY_OPENABLE);
         pick.setType("*/*");
         pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         startActivityForResult(pick, PICK_REQUEST);
-        return true;
+    }
+
+    // Look through the phone's storage for discs. Other apps' files, a
+    // download among them, are only shown to an app the player gave "All
+    // files access" in the settings; it is asked for here and nowhere else.
+    private void find() {
+        if (Environment.isExternalStorageManager()) {
+            scan();
+            return;
+        }
+        Look.show(Look.builder(this)
+                .setTitle("Allow the app to look")
+                .setMessage("Android asks you to switch on \"Allow access to manage all files\" for ps-recomp. "
+                        + "The app only reads your files: it changes, deletes and sends none of them. "
+                        + "Come back here once it is on. You can switch it off again, but games played from where they are need it.")
+                .setPositiveButton("Open the setting", (d, w) -> {
+                    try {
+                        startActivityForResult(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                Uri.fromParts("package", getPackageName(), null)), ACCESS_REQUEST);
+                    } catch (ActivityNotFoundException e) {
+                        startActivityForResult(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), ACCESS_REQUEST);
+                    }
+                })
+                .setNegativeButton("Cancel", null));
+    }
+
+    private void scan() {
+        List<File> roots = new ArrayList<>();
+        for (StorageVolume v : getSystemService(StorageManager.class).getStorageVolumes()) {
+            if (v.getDirectory() != null) {
+                roots.add(v.getDirectory());
+            }
+        }
+        Scan scan = new Scan();
+        TextView count = new TextView(this);
+        count.setTextColor(Look.TEXT);
+        int pad = Math.round(20 * getResources().getDisplayMetrics().density);
+        count.setPadding(pad, pad / 2, pad, pad / 2);
+        AlertDialog dialog = Look.show(Look.builder(this)
+                .setTitle("Looking for games…")
+                .setView(count)
+                .setNegativeButton("Stop", null)
+                .setOnDismissListener(d -> scan.stop = true));
+        Runnable tick = new Runnable() {
+            @Override
+            public void run() {
+                if (dialog.isShowing()) {
+                    count.setText(scan.looked + " files looked at");
+                    count.postDelayed(this, 200);
+                }
+            }
+        };
+        tick.run();
+        new Thread(() -> {
+            scan.run(roots);
+            Log.i(TAG, "scan: " + scan.looked + " files, " + scan.discs.size() + " discs, " + scan.packed.size() + " packed");
+            runOnUiThread(() -> {
+                boolean stopped = scan.stop;
+                dialog.dismiss();
+                if (!stopped && !isFinishing()) {
+                    found(scan);
+                }
+            });
+        }, "ps-recomp scan").start();
+    }
+
+    // What the scan found: each disc with a tick to add it, then the files
+    // that cannot be opened and why.
+    private void found(Scan scan) {
+        int pad = Math.round(16 * getResources().getDisplayMetrics().density);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(pad, pad / 2, pad, pad / 2);
+        StringBuilder text = new StringBuilder("ps-recomp: games found on this phone\n");
+        List<CheckBox> ticks = new ArrayList<>();
+        for (Scan.Found f : scan.discs) {
+            String line = f.system + "  " + f.file.getName() + "  (" + megabytes(f.bytes) + ")";
+            CheckBox tick = new CheckBox(this);
+            tick.setText(line);
+            tick.setTextColor(Look.TEXT);
+            tick.setChecked(true);
+            list.addView(tick);
+            ticks.add(tick);
+            text.append(line).append('\n');
+        }
+        if (!scan.packed.isEmpty()) {
+            StringBuilder rest = new StringBuilder("Not ready to play:\n");
+            for (Scan.Found f : scan.packed) {
+                rest.append(f.file.getName()).append(": ").append(f.why).append('\n');
+            }
+            TextView view = new TextView(this);
+            view.setText(rest);
+            view.setTextColor(Look.TEXT);
+            view.setPadding(0, pad, 0, 0);
+            list.addView(view);
+            text.append(rest);
+        }
+        if (scan.discs.isEmpty() && scan.packed.isEmpty()) {
+            tell("No PS1 or PS2 games were found. " + scan.looked + " files were looked at.");
+            return;
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        int n = scan.discs.size();
+        AlertDialog.Builder b = Look.builder(this)
+                .setTitle(n == 0 ? "No game is ready to play" : n == 1 ? "1 game found" : n + " games found")
+                .setView(scroll)
+                .setNeutralButton("Share the list", (d, w) -> startActivity(Intent.createChooser(
+                        new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text.toString()),
+                        "Share the list")))
+                .setNegativeButton("Close", null);
+        if (n > 0) {
+            b.setPositiveButton("Add to my games", (d, w) -> {
+                for (int i = 0; i < n; i++) {
+                    if (ticks.get(i).isChecked()) {
+                        SDLActivity.onNativeDropFile(scan.discs.get(i).file.getPath());
+                    }
+                }
+            });
+        }
+        Look.show(b);
     }
 
     // The helps the game asked for. The rate goes with the surface, which is
@@ -318,6 +462,14 @@ public class PlayActivity extends SDLActivity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == ACCESS_REQUEST) {
+            if (Environment.isExternalStorageManager()) {
+                scan();
+            } else {
+                tell("The access is still off, so the app cannot look for games. You can pick a game's files yourself.");
+            }
+            return;
+        }
         if (request != PICK_REQUEST || result != RESULT_OK || data == null) {
             return;
         }

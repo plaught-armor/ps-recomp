@@ -380,8 +380,12 @@ launcher_choices :: proc(l: ^Launcher) -> []Setting_Choice {
 }
 
 // Whether the list's Remove takes disc d out of the library: a missing
-// disc, or a document (document.odin), the player's to drop.
+// disc, or a document (document.odin), the player's to drop, or on Android
+// one found on the phone's shared storage (Scan.java), whose file stays.
 launcher_removable :: proc(d: Library_Disc) -> bool {
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		if strings.has_prefix(d.info[.Path], "/storage/") {return true}
+	}
 	return d.missing || strings.has_prefix(d.info[.Path], DOCUMENT_SCHEME)
 }
 
