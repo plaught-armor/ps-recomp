@@ -144,9 +144,9 @@ export class Present {
 		const textures = new Map();
 		let at = PRESENT.TEXTURES;
 		for (let i = 0; i < w[PRESENT.NTEX_WORD]; i++) {
-			const [id, kind, tw, th, version, scale] = new Int32Array(this.buf, base + at, PRESENT.TEX_HEADER / 4);
-			const n = tw * th * 4;
-			textures.set(id, { kind, w: tw, h: th, version, scale, pixels: new Uint8Array(this.buf, base + at + PRESENT.TEX_HEADER, n) });
+			const [id, kind, tw, th, version, scale, x, y, w, h] = new Int32Array(this.buf, base + at, PRESENT.TEX_HEADER / 4);
+			const n = w * h * 4;
+			textures.set(id, { kind, w: tw, h: th, version, scale, area: [x, y, w, h], pixels: new Uint8Array(this.buf, base + at + PRESENT.TEX_HEADER, n) });
 			at += PRESENT.TEX_HEADER + n;
 		}
 		const f = new Float64Array(this.buf, base + PRESENT.STAMP_BYTE, 3);
@@ -256,7 +256,7 @@ export class Present {
 		let g = this.textures.get(id);
 		if (!g || g.w !== t.w || g.h !== t.h) {
 			if (g) gl.deleteTexture(g.gl);
-			g = { gl: gl.createTexture(), w: t.w, h: t.h, kind: t.kind, version: -1, scale: -1, used: this.drawn };
+			g = { gl: gl.createTexture(), w: t.w, h: t.h, kind: t.kind, version: -1, area: null, scale: -1, used: this.drawn };
 			gl.bindTexture(gl.TEXTURE_2D, g.gl);
 			gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, t.w, t.h);
 			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -272,12 +272,14 @@ export class Present {
 			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
 			g.scale = t.scale;
 		}
-		if (g.version === t.version) return;
+		const [x, y, w, h] = t.area;
+		if (g.version === t.version && within(t.area, g.area)) return;
 		g.version = t.version;
+		g.area = t.area;
 		this.images++;
 		if (this.sabUpload !== false) {
 			try {
-				gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_BYTE, t.pixels);
+				gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, t.pixels);
 				this.sabUpload = true;
 				return;
 			} catch {
@@ -287,8 +289,13 @@ export class Present {
 		if (this.scratch.length < t.pixels.length) this.scratch = new Uint8Array(t.pixels.length);
 		const copy = this.scratch.subarray(0, t.pixels.length);
 		copy.set(t.pixels);
-		gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_BYTE, copy);
+		gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, copy);
 	}
+}
+
+// Whether area a, [x, y, w, h], lies in area b.
+function within(a, b) {
+	return a[0] >= b[0] && a[1] >= b[1] && a[0] + a[2] <= b[0] + b[2] && a[1] + a[3] <= b[1] + b[3];
 }
 
 function link(gl) {
