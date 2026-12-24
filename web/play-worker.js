@@ -166,7 +166,8 @@ async function storeWorker(init) {
 // gpu: a MessagePort to the page's WebGPU GS (web/gs-gpu-page.js), which says
 // {ready} on it, true or false; when true the module streams its GS there
 // (PS_GSGPU, docs/gs-stream.md). gpuLater: the module does not wait for it:
-// the software GS draws until CONTROL.GPU_WORD is 1.
+// the software GS draws until CONTROL.GPU_WORD is 1. It starts the game then,
+// or at gpuUntil (performance.timeOrigin's clock) if that comes first.
 //
 // useStore: a test run (test mode's convert=1) that loads and stores /data
 // as a normal run does, not one from an empty /data.
@@ -180,9 +181,9 @@ async function storeWorker(init) {
 // failing, with error: the guest function a conversion was compiling when it
 // ended so, 0 for none (conversion in web/play.js).
 onmessage = async ({ data }) => {
-	const { wasm, args, env = {}, test = false, useStore = false, failSaves = true, control, audio, present, net: netBuffer, out = false, seed, disc: discName, stateMs, page, memoryMax, gpu = null, gpuLater = false } = data;
+	const { wasm, args, env = {}, test = false, useStore = false, failSaves = true, control, audio, present, net: netBuffer, out = false, seed, disc: discName, stateMs, page, memoryMax, gpu = null, gpuLater = false, gpuUntil = 0 } = data;
 	const { keepState = false, resume = null } = data;
-	const gpuReady = gpu && !gpuLater && new Promise((resolve) => {
+	const gpuReady = gpu && new Promise((resolve) => {
 		gpu.onmessage = ({ data: m }) => resolve(m.ready === true);
 	});
 	let wasi = null;
@@ -407,6 +408,11 @@ onmessage = async ({ data }) => {
 		const tee = test ? (samples) => ring.push(samples.slice()) : null;
 		const sdl = out ? null : new Sdl({ control, audio, present, post: (m) => postMessage(m), tee });
 		if (sdl) sdl.keeper = state;
+		if (gpu && gpuLater) {
+			// All else is ready: what is left of the wait.
+			const left = gpuUntil - performance.timeOrigin - performance.now();
+			if (left > 0) await Promise.race([gpuReady, new Promise((resolve) => setTimeout(resolve, left))]);
+		}
 		instance = await WebAssembly.instantiate(module, {
 			...wasi.imports,
 			...(memory && { env: { memory } }),

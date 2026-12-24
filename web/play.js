@@ -72,7 +72,7 @@ import { isPhone, Phone } from "./phone.js";
 import { Present } from "./present.js";
 import { forget, storedNames } from "./readers.js";
 import { own, TRY } from "./own.js";
-import { tryCommit, tryGpu, tryShow } from "./try.js";
+import { drawing, tryCommit, tryGpu, tryShow } from "./try.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -708,6 +708,9 @@ let present = null;
 // (web/try.js).
 const gpuWanted = params.get("gpu");
 let gpu = null; // web/gs-gpu-page.js's, for the run
+// How long a game's start waits for the graphics chip, at most (gpuhold= for
+// tests, in ms).
+const GPU_HOLD_MS = Number(params.get("gpuhold") ?? 6000);
 let done = null;
 let startedAt = 0; // performance.now() at start()
 let firstPresentMs = null; // from start() to the first frame seen
@@ -875,18 +878,23 @@ function vuConvert({ exe, vu0, vu1, buffer, gen }) {
 
 // The run's history, a second an entry while it runs: {t: seconds since
 // start, fps: frames presented, ticks: tick calls, silent: audio frames
-// played as silence}. The last REPORT_SECONDS only.
+// played as silence, chip: frames the graphics chip finished, when it draws,
+// paused: the page held the run at the second's end}. The last REPORT_SECONDS only.
 const REPORT_SECONDS = 600;
 const history = [];
-const sample = { at: 0, frames: 0, ticks: 0, silent: 0 }; // the second so far
+const sample = { at: 0, frames: 0, ticks: 0, silent: 0, chip: 0 }; // the second so far
 
 function record(now) {
 	const frames = Atomics.load(new Int32Array(shared.present, 0, 4), PRESENT.FRAMES_WORD);
 	sample.ticks++;
 	if (now - sample.at < 1000) return;
 	if (history.length === REPORT_SECONDS) history.shift();
-	history.push({ t: Math.round((now - startedAt) / 1000), fps: frames - sample.frames, ticks: sample.ticks, silent: audioStats.silent - sample.silent });
-	Object.assign(sample, { at: now, frames, ticks: 0, silent: audioStats.silent });
+	const chip = gpu?.shown ? gpu.finished() : null;
+	history.push({
+		t: Math.round((now - startedAt) / 1000), fps: frames - sample.frames, ticks: sample.ticks, silent: audioStats.silent - sample.silent,
+		...(chip !== null && { chip: chip - sample.chip }), ...(phone?.paused && { paused: true }),
+	});
+	Object.assign(sample, { at: now, frames, ticks: 0, silent: audioStats.silent, chip: chip ?? 0 });
 }
 
 // Visible hitches. A new image is a tick whose frame() uploaded a texture:
@@ -1052,7 +1060,10 @@ function start(msg) {
 	const canvas = $("screen");
 	const byItself = gpuWanted === null && phone !== null && !test && netRoom === null;
 	const gpuLater = byItself || gpuWanted === "later";
-	if (byItself) gpu = tryGpu({ screen: canvas, control: shared.control, system: phone.system, log });
+	// A game that starts while the graphics chip is checked would share the
+	// processor with that check, and stutter: it waits, but not for long.
+	const gpuUntil = byItself ? performance.timeOrigin + performance.now() + GPU_HOLD_MS : 0;
+	if (byItself) gpu = tryGpu({ screen: canvas, control: shared.control, system: phone.system, stallMs: Number(params.get("gpustall") ?? 0) || undefined, log, onState: (state) => phone.chip(state) });
 	else if (gpuWanted === "1" || gpuLater) gpu = gsGpuStart({ screen: canvas, later: gpuLater ? shared.control : null, opts: test ? JSON.parse(params.get("gpuopts") ?? "{}") : {}, waitMs: test ? Number(params.get("gpuwait") ?? 30000) : undefined, log });
 	present = new Present(canvas, shared.present);
 	canvas.focus();
@@ -1065,7 +1076,7 @@ function start(msg) {
 	$("report").disabled = false;
 	const say = new MessageChannel();
 	say.port1.onmessage = onMessage;
-	worker.postMessage({ ...msg, ...shared, memoryMax, stateMs: KEEP_MS, page: say.port2, gpu: gpu?.port, gpuLater }, [say.port2, ...(gpu ? [gpu.port] : [])]);
+	worker.postMessage({ ...msg, ...shared, memoryMax, stateMs: KEEP_MS, page: say.port2, gpu: gpu?.port, gpuLater, gpuUntil }, [say.port2, ...(gpu ? [gpu.port] : [])]);
 	showStates();
 	for (const b of $("stored").querySelectorAll("button")) b.disabled = true;
 }
@@ -1089,7 +1100,11 @@ async function testState() {
 		store: storeInfo,
 		persisted,
 		states: { ...keptInfo },
-		gpu: gpu && { ready: gpu.ready, stats: gpu.stats },
+		gpu: gpu && gpu.report(),
+		draws: phone ? { ...drawing } : null, // who draws, and why the graphics chip does not
+		how: { ...how },
+		page: phone && phone.report(),
+		seconds: Math.round((performance.now() - startedAt) / 1000),
 		firstPresentMs,
 		convertMs,
 		convertLeft,
@@ -1133,6 +1148,7 @@ function issueReport(fit) {
 			`Isolated: ${crossOriginIsolated}, memory: ${memoryBucket() ?? "?"} GiB, first frame: ${firstPresentMs ?? "?"} ms, frames: ${Atomics.load(new Int32Array(shared.present, 0, 4), PRESENT.FRAMES_WORD)}`,
 			`Audio: ${audioContext?.state ?? "none"}, ${audioStats.silent} silent frames`,
 			`Disc read: ${storeInfo ? JSON.stringify({ ...storeInfo, name: undefined }).slice(0, 200) : "?"}`,
+			`Drawn by: ${gpu?.shown ? "the graphics chip" : `the processor (${drawing.why || drawing.state})`}, paused: ${phone?.paused ? "yes" : "no"}`,
 			`Exit: ${done ? JSON.stringify(done).slice(0, 200) : "running"}`,
 			"",
 			`Fps a second, fps x seconds (from t ${kept[0]?.t ?? 0} s): ${kept.map((r) => (r.n > 1 ? `${r.fps}x${r.n}` : r.fps)).join(" ")}`,

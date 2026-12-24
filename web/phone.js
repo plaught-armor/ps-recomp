@@ -161,6 +161,7 @@ export class Phone {
 		this.host = null; // attach's
 		this.state = "home"; // home, busy, play or ended
 		this.paused = false;
+		this.pauses = []; // [from, to] of each, to null while it lasts
 		this.quitting = false;
 		this.busy = null; // the work shown: {stop}
 		this.disc = null; // the running stored disc's name
@@ -1141,6 +1142,21 @@ export class Phone {
 		if (this.state !== "busy") this.working({ title: "", step: "Starting the game" });
 	}
 
+	// What the graphics chip does while the game waits for it (play.js).
+	chip(state) {
+		if (this.state !== "busy" || this.drew !== false) return;
+		const head = $("busy-title").textContent;
+		if (state === "checking") this.working({ title: head, step: "Checking the graphics chip", note: "This takes a few seconds." });
+		else if (state !== "drawing") this.working({ title: head, step: "Starting the game" });
+	}
+
+	// For a player's report: what is open, and when the game stood still, in
+	// seconds since the page was opened.
+	report() {
+		const at = (t) => (t === null ? null : Math.round(t / 100) / 10);
+		return { state: this.state, paused: this.paused, menuOpen: !$("menu").hidden, hidden: document.hidden, now: at(performance.now()), pauses: this.pauses.map(([a, b]) => [at(a), at(b)]) };
+	}
+
 	// Each animation frame. drew: the game has shown a picture.
 	tick(now, drew) {
 		this.controller(now);
@@ -1226,6 +1242,8 @@ export class Phone {
 	pause() {
 		if (this.state !== "play" || this.paused) return;
 		this.paused = true;
+		this.pauses.push([performance.now(), null]);
+		if (this.pauses.length > 100) this.pauses.shift();
 		this.pad.release();
 		this.hold(true);
 		this.context?.suspend().catch(() => {});
@@ -1250,6 +1268,7 @@ export class Phone {
 	resume() {
 		if (!this.paused) return;
 		this.paused = false;
+		this.pauses.at(-1)[1] = performance.now();
 		$("menu").hidden = true;
 		if (this.settings.full) this.fullscreen(true);
 		document.getElementById("screen").focus({ preventScroll: true });

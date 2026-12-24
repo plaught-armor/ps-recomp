@@ -37,7 +37,11 @@ loaded sends all of it again.
 Before the WebGPU GS draws a game nobody asked it to draw, it draws the
 scenes of `web/gs-gpu-check.js`, whose local memory and picture must be the
 software GS's; `web/gs-gpu-trust.js` keeps what came of it for the device,
-the browser and the page's version.
+the browser and the page's version. A game's start waits for that, and for
+the shaders on later starts, but 6 seconds at most: then it begins on the
+software GS and changes over. While the game is not paused and the page is in
+sight, a consumer that owes frames or readbacks and moves on nothing for 2
+seconds is given up, and the software GS draws.
 
 Native builds write streams to files (`.gss`, below) from the software GS,
 for a consumer's tests: `gs_stream write <dir>`, and `write <dir>` of

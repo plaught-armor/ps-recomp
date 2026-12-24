@@ -39,7 +39,7 @@ const server = createServer((req, res) => {
 	} catch {
 		return res.writeHead(404).end();
 	}
-	if (fault && path.endsWith(".wgsl")) body = Buffer.from(fault(path, body.toString()));
+	if (fault && /\.(wgsl|js)$/.test(path)) body = Buffer.from(fault(path, body.toString()));
 	res.writeHead(200, { "Content-Type": TYPES[extname(path)] ?? "application/octet-stream", "Content-Length": body.length }).end(req.method === "HEAD" ? undefined : body);
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -47,17 +47,35 @@ const url = `http://127.0.0.1:${server.address().port}/`;
 const CHIP = ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader", "--enable-unsafe-swiftshader", "--enable-features=Vulkan", "--use-vulkan=swiftshader", "--use-angle=swiftshader"];
 const LONG = 600000;
 
+// SwiftShader needs seconds for a frame, which the page would take for a
+// graphics chip that stopped.
+const STALL = "&gpustall=60000";
+
 let browser, context;
 async function open(args = CHIP) {
 	browser = await chromium.launch({ args });
 	context = await browser.newContext({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true, userAgent: devices["Galaxy S9+"].userAgent });
 }
-async function library() {
+async function library(query = STALL) {
 	const page = await context.newPage();
 	page.on("pageerror", (e) => check(false, `a page's error: ${e.message}`));
-	await page.goto(`${url}?launcher=0`);
+	await page.goto(`${url}?launcher=0${query}`);
 	await page.waitForFunction(() => window.crossOriginIsolated && document.getElementById("ph-built").textContent.includes("Built") && document.querySelector("#ph-sel h2").textContent !== "", null, { timeout: 60000 });
 	return page;
+}
+// What "Save a report" saves, its GitHub tab kept shut.
+async function report(page) {
+	await page.evaluate(() => {
+		window.open = () => null;
+		const url = URL.createObjectURL;
+		URL.createObjectURL = (blob) => {
+			blob.text?.().then((t) => (window.savedReport = t));
+			return url(blob);
+		};
+		document.getElementById("report").click();
+	});
+	await page.waitForFunction(() => window.savedReport, null, { timeout: LONG });
+	return JSON.parse(await page.evaluate(() => window.savedReport));
 }
 // Plays a disc without its native code, whose making is another test's.
 async function play(page, name = "Windward_Light_PS2.iso", how = "#ph-go") {
@@ -96,7 +114,7 @@ const CASES = {
 	async right() {
 		await open();
 		let page = await play(await library());
-		check((await draws(page)).startsWith("Drawn by the processor "), "right: the game begins at once, on the processor", await draws(page));
+		check((await draws(page)).startsWith("Drawn by the processor "), "right: the game waits a few seconds, then begins on the processor", await draws(page));
 		check(await says(page, /check's pictures are right/), "right: the check passes", await log(page));
 		check(await says(page, /frame \d+: the host's GPU draws/), "right: the running game changes over", await log(page));
 		await page.waitForFunction(() => document.getElementById("try-draws").textContent === "Drawn by the graphics chip.", null, { timeout: LONG });
@@ -117,6 +135,66 @@ const CASES = {
 		check(await says(page, /frame \d+: the host's GPU draws/), "right: the second run changes over too", await log(page));
 		check(!(await log(page)).includes("the check's pictures"), "right: and checks nothing again");
 		check(await moves(page, "right-continued"), "right: its picture moves");
+		return page;
+	},
+	// The check ends while the game waits for it: the graphics chip draws from
+	// the first frame, on the next start with no check.
+	async held() {
+		await open();
+		let page = await library(`${STALL}&gpuhold=600000`);
+		const room = page.waitForFunction(() => /Checking the graphics chip/.test(document.getElementById("ph-busy-step").textContent), null, { timeout: LONG }).then(() => true, () => false);
+		await play(page);
+		check(await room, "held: the room says what it waits for");
+		check(await says(page, /frame 0: the host's GPU draws/, 60000), "held: the graphics chip draws from the first frame", await log(page));
+		check(await moves(page, "held"), "held: its picture moves");
+		await page.click("#ph-menu-open");
+		await page.waitForTimeout(2500);
+		const r = await report(page);
+		check(r.page.paused && r.page.menuOpen && r.page.pauses.length === 1 && r.page.pauses[0][0] < r.page.now, "held: the report says the game is paused, since when, and the menu open", r.page);
+		check(r.draws.state === "drawing" && r.gpu.shown && r.gpu.stream.framesSent > 0 && r.gpu.stream.framesFinished > 0 && r.gpu.stats.frames > 0, "held: who draws, and the graphics chip's frames sent and finished", r.gpu);
+		check(r.gpu.ready.makeMs > 0 && r.gpu.ready.checkMs > 0, "held: how long its shaders and the check took", r.gpu.ready);
+		await page.close();
+		page = await play(await library(`${STALL}&gpuhold=600000`));
+		check(await says(page, /frame 0: the host's GPU draws/, 60000) && !(await log(page)).includes("the check's pictures"), "held: the next start draws at once, with no check", await log(page));
+		return page;
+	},
+	// A graphics chip that is slow to say it is done, and to give memory back.
+	async slow() {
+		fault = (name, t) => (name === "gs-gpu-worker.js"
+			? t.replace("gs.device.queue.onSubmittedWorkDone()", "gs.device.queue.onSubmittedWorkDone().then(() => new Promise((r) => setTimeout(r, 400)))")
+				.replace("await gs.readPages(pages, shadow);", "await new Promise((r) => setTimeout(r, 700));\n$&") : t);
+		await open();
+		const page = await library();
+		await pick(page, "on");
+		await play(page);
+		check(await says(page, /frame \d+: the host's GPU draws/), "slow: it draws", await log(page));
+		check(await moves(page, "slow"), "slow: its picture moves");
+		await page.waitForTimeout(20000);
+		await page.click("#ph-menu-open");
+		check(await page.waitForFunction(() => /Your place is kept/.test(document.getElementById("ph-kept").textContent), null, { timeout: LONG }).then(() => true, () => false), "slow: a place is kept");
+		await page.click("#ph-resume");
+		check(await moves(page, "slow-on"), "slow: and the game goes on");
+		check(!/software GS draws/.test(await log(page)), "slow: with the graphics chip still", await log(page));
+		return page;
+	},
+	// One that stops: no frame ends any more, and the page gives it up, but
+	// not while the game is paused.
+	async stops() {
+		fault = (name, t) => (name === "gs-gpu-worker.js"
+			? t.replace("gs.device.queue.onSubmittedWorkDone()", "(frames > 3 ? new Promise(() => {}) : gs.device.queue.onSubmittedWorkDone())") : t);
+		await open();
+		const page = await library("&gpustall=15000");
+		await page.evaluate(() => localStorage.setItem("try graphics", "on"));
+		await play(page);
+		await page.waitForFunction(() => document.getElementById("try-draws").textContent === "Drawn by the graphics chip.", null, { timeout: LONG });
+		await page.click("#ph-menu-open");
+		await page.waitForTimeout(25000);
+		check(!/finished nothing/.test(await log(page)), "stops: a paused game is not taken for a stopped graphics chip", await log(page));
+		await page.click("#ph-resume");
+		check(await says(page, /finished nothing for \d+ ms.*: the software GS draws/), "stops: it is found and said", await log(page));
+		check(await says(page, /consumer is gone: the software GS draws/), "stops: the processor takes over", await log(page));
+		check(await moves(page, "stops"), "stops: and the game goes on");
+		check(/finished nothing/.test(await draws(page)), "stops: Options says why", await draws(page));
 		return page;
 	},
 	// A shader that draws a wrong picture.
