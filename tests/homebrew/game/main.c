@@ -283,6 +283,11 @@ static void motes_draw(void) {
 			for (; i < MOTES && n < 50; i++) {
 				Mote *m = &motes[i];
 				if (m->life >= m->span || m->glow != glow || m->span == 0) continue;
+				// fades out before it can fill the screen
+				float away = 0;
+				for (int k = 0; k < 3; k++) away += (m->p[k] - cam.eye[k]) * cam.dir[k];
+				float near = fclamp((away - 1) / (1 + m->size), 0, 1);
+				if (near <= 0) continue;
 				if (!begun) {
 					draw_state(PRIM_SPRITE | PRIM_ABE | (glow ? 0 : PRIM_FGE), glow ? &tx_glow : &tx_puff, glow ? BLEND_ADD : BLEND_MIX, TEST_Z, 0);
 					dl_consts(0, cam.clip, 4);
@@ -293,7 +298,7 @@ static void motes_draw(void) {
 				a = 4 * a * (1 - a);
 				memcpy(b.pos[n], m->p, 12);
 				b.pos[n][3] = m->size;
-				b.color[n] = (m->color & 0xffffff) | (u32)((m->color >> 24) * a) << 24;
+				b.color[n] = (m->color & 0xffffff) | (u32)((m->color >> 24) * a * near) << 24;
 				b.uv[n * 4] = b.uv[n * 4 + 1] = 0, b.uv[n * 4 + 2] = b.uv[n * 4 + 3] = 4096;
 				n++;
 			}

@@ -126,6 +126,7 @@ void world_sky(void) {
 	draw_mesh(clouds, m);
 	// the sun, over the clouds
 	draw_state(PRIM_SPRITE | PRIM_ABE, &tx_glow, BLEND_ADD, TEST_ZALWAYS, 0);
+	dl_consts(0, cam.clip, 4);
 	Batch b = batch(POINTS, 2);
 	for (int i = 0; i < 2; i++) {
 		b.pos[i][0] = cam.eye[0] + SUN[0] * 340, b.pos[i][1] = cam.eye[1] * 0.3f + 128, b.pos[i][2] = cam.eye[2] + SUN[2] * 340;

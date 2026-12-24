@@ -201,10 +201,11 @@ points_loop:
 	NOP	NOP
 	NOP	NOP
 	NOP	NOP
-	SUB.xy VF29, VF15, VF25	MOVE.zw VF29, VF15
-	ADD.xy VF30, VF15, VF25	MOVE.zw VF30, VF15
-	NOP	NOP
-	NOP	NOP
+	; not beside the SUB and ADD: of two writes to one register the lower is dropped, fields and all
+	SUB.xy VF29, VF15, VF25	NOP
+	ADD.xy VF30, VF15, VF25	NOP
+	NOP	MOVE.zw VF29, VF15
+	NOP	MOVE.zw VF30, VF15
 	FTOI4 VF29, VF29	SQ VF26, 0(VI07)
 	FTOI4 VF30, VF30	ISUBIU VI03, VI03, 1
 	NOP	IADDIU VI07, VI07, 6
