@@ -4,57 +4,84 @@
 //   - that it is a test version, and its commit;
 //   - free games in the library: files in free/, which WEB_FREE gives the
 //     build;
-//   - a switch for the new graphics (?gpu=, web/gs-gpu.js), off at first.
+//   - the WebGPU GS (web/gs-gpu.js) for PS2 discs, by itself where a check
+//     of its pictures passes (web/gs-gpu-trust.js), and its switch.
 // TRY is {name, free: [{name, disc, system, serial, cover, files: [{name,
 // size}]}]}, disc the file play opens. In the normal player, where TRY is
 // null, every function here does nothing. Its page is the phone's on every
 // device (web/phone.js).
+import { gsGpuStart } from "./gs-gpu-page.js";
+import { Trust } from "./gs-gpu-trust.js";
 import { own, TRY } from "./own.js";
 
-const KEY = own("graphics"); // "1" or "exact", as ?gpu= takes them; none: off
+const KEY = own("graphics"); // "on" or "off"; anything else: automatic
+const CHECK = own("graphics-check"); // web/gs-gpu-trust.js's
 
 function saved() {
 	try {
-		return localStorage.getItem(KEY);
+		const v = localStorage.getItem(KEY);
+		return v === "on" || v === "off" ? v : "auto";
 	} catch {
-		return null;
+		return "auto";
 	}
 }
 
-// What the switch gives a run. A run that continues draws the old way: its
-// place holds the old graphics' memory. A PS1 disc has no use for it.
-export const tryGpu = (resume, system) => (TRY && !resume && system !== "ps1" && navigator.gpu ? saved() : null);
+const version = () => fetch("commit.txt").then((r) => (r.ok ? r.text() : "?")).then((t) => t.trim());
 
-const make = (tag, set = {}, ...inner) => {
+// The WebGPU GS for a run (web/gs-gpu-page.js), or null where the switch or
+// the disc has none. control: the control buffer; the game does not wait.
+export function tryGpu({ screen, control, system, log }) {
+	if (!TRY) return null;
+	const mode = saved();
+	if (system === "ps1") says("off", PS1);
+	else if (mode === "off") says("off", "the graphics chip is off in Options");
+	else return gsGpuStart({ screen, later: control, trust: new Trust(CHECK, version, mode === "on"), log, onState: says });
+	return null;
+}
+
+// Which of the two draws, for the options of a running game.
+const DRAWS = {
+	making: "Drawn by the processor until the graphics chip is ready.",
+	checking: "Drawn by the processor while the graphics chip is checked.",
+	drawing: "Drawn by the graphics chip.",
+};
+const PS1 = "a PS1 disc";
+const draws = make("p", { id: "try-draws" });
+export let drawing = { state: "off", why: "" };
+function says(state, why) {
+	drawing = { state, why };
+	draws.textContent = DRAWS[state] ?? `Drawn by the processor: ${why}.`;
+	draws.hidden = why === PS1; // which has no choice
+}
+
+function make(tag, set = {}, ...inner) {
 	const e = Object.assign(document.createElement(tag), set);
 	e.append(...inner);
 	return e;
+}
+
+const FOUND = {
+	right: "Automatic: this device's graphics chip was checked, its pictures are right, and it draws PS2 discs.",
+	wrong: "Automatic: the check failed on this device, so the processor draws PS2 discs.",
+	"": "Automatic: the first PS2 disc you play checks the graphics chip's pictures. If they are right it draws, and if not the processor does.",
 };
 
 function graphics() {
 	const none = !navigator.gpu;
-	const now = none ? null : saved();
-	const on = make("input", { type: "checkbox", id: "try-gpu", checked: now !== null, disabled: none });
-	const exact = make("input", { type: "checkbox", id: "try-exact", checked: now === "exact" });
-	const row = (text, input) => make("label", { className: "ph-opt" }, make("span", {}, text), input);
-	const more = row("Exact picture, much slower in some games", exact);
-	more.hidden = now === null;
-	const change = () => {
-		more.hidden = !on.checked;
+	const pick = make("select", { id: "try-gpu", disabled: none },
+		...[["auto", "Automatic"], ["on", "On"], ["off", "Off"]].map(([value, textContent]) => make("option", { value, textContent })));
+	pick.value = none ? "off" : saved();
+	pick.addEventListener("change", () => {
 		try {
-			if (on.checked) localStorage.setItem(KEY, exact.checked ? "exact" : "1");
-			else localStorage.removeItem(KEY);
+			if (pick.value === "auto") localStorage.removeItem(KEY);
+			else localStorage.setItem(KEY, pick.value);
 		} catch {
-			// No storage: it stays off.
+			// No storage: it stays automatic.
 		}
-	};
-	on.addEventListener("change", change);
-	exact.addEventListener("change", change);
-	return make("div", { id: "try-graphics" }, row("New graphics for PS2 discs", on), more,
-		make("p", {}, none ? "This browser does not have what they need (WebGPU), so PS2 discs are drawn as before." :
-			"The graphics chip draws PS2 discs, not the processor. " +
-			"A PS2 game started with them on keeps no place to continue from; saves on its memory card are kept as ever. " +
-			"Continue uses the old graphics, and if the new ones cannot start, the old ones draw."));
+	});
+	return make("div", { id: "try-graphics" }, make("label", { className: "ph-opt" }, make("span", {}, "Graphics chip draws PS2 discs"), pick),
+		make("p", {}, none ? "This browser does not have what that needs (WebGPU), so the processor draws." :
+			`${FOUND[new Trust(CHECK, version).verdict()]} The game never waits for it, and the processor draws whenever it cannot. Changes count from the next game you start.`));
 }
 
 // Reads a free game's files as the pick of a disc would give them;
@@ -87,6 +114,7 @@ export function tryShow() {
 	if (!TRY) return;
 	document.getElementById("ph-version").hidden = false;
 	document.getElementById("ph-more").prepend(graphics());
+	document.getElementById("ph-options").append(draws);
 }
 
 export function tryCommit(text) {

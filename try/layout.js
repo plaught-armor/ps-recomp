@@ -23,6 +23,9 @@ export const CONTROL = {
 	// while it does.
 	PAUSE_WORD: 6,
 	HELD_WORD: 7,
+	// The page's WebGPU GS is ready to draw a run that began without it
+	// (web/gs-gpu-page.js, gpuLater in web/play-worker.js).
+	GPU_WORD: 8,
 	PADS: 64,
 	PAD_SIZE: 128,
 	PADS_MAX: 4,
