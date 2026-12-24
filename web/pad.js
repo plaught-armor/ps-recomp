@@ -96,10 +96,10 @@ export const FACE = [
 const KINDS = { dpad: [4, 5, 6, 7], face: [3, 1, 0, 2], lstick: [17], rstick: [18], l1: [8], r1: [9], l2: [10], r2: [11], l3: [12], r3: [13], select: [14], start: [15], analog: [21] };
 const RING = 17, CAP = 18, CAP_PART = { x: 0, y: 0, w: 0.62, h: 0.62 };
 const DPAD = 16, MENU = 19, PICTURE = 20, ANALOG_ON = 22, UNIT = 23;
-// The controls a pad without sticks has not.
-const OF_STICKS = new Set(["lstick", "rstick", "l3", "r3"]);
+// The controls a PS1 pad in digital mode has not. Its left stick is the d-pad.
+const OF_ANALOG = new Set(["rstick", "l3", "r3"]);
 
-const HAS = { sticks: true, analog: false };
+const HAS = { both: true, analog: false };
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -108,11 +108,12 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 // menu: {x, y, hw, hh}, slack, controls: [{...CONTROLS row, x, y (its middle), hw, hh
 // (half its size), u (its scale), off, gone (this pad has it not; off too), at
 // and fr (a face button's middle and radius, of hw)}]}. places: the launcher's,
-// {w, h, safe, size, sticks} to its rows of [x, y, hw, hh], else this file's
-// own. has: what the pad has, {sticks, analog} (TouchPad.setHas).
+// {w, h, safe, size} to its rows of [x, y, hw, hh], else this file's own.
+// has: what the pad has, {both, analog} (TouchPad.setHas); no part has another
+// place for it.
 export function padLayout(w, h, safe, settings = DEFAULTS, places = null, has = HAS) {
-	const gone = (id) => (id === "analog" ? !has.analog : !has.sticks && OF_STICKS.has(id));
-	if (places) return placed(w, h, safe, settings, places, has, gone);
+	const gone = (id) => (id === "analog" ? !has.analog : !has.both && OF_ANALOG.has(id));
+	if (places) return placed(w, h, safe, settings, places, gone);
 	const portrait = h > w;
 	const user = clamp(settings.size, 0.8, 1.3);
 	let u = clamp(Math.min(w, h) / 393, 0.9, 1.35) * user;
@@ -196,8 +197,8 @@ function menuAt(p, mine, w, h, safe) {
 }
 
 // The launcher's places, with what the player moved.
-function placed(w, h, safe, settings, places, has, gone) {
-	const portrait = h > w, rows = places(w, h, safe, clamp(settings.size, 0.8, 1.3), has.sticks);
+function placed(w, h, safe, settings, places, gone) {
+	const portrait = h > w, rows = places(w, h, safe, clamp(settings.size, 0.8, 1.3));
 	const [u, slack] = rows[UNIT], own = settings.layout?.[portrait ? "portrait" : "landscape"] ?? {};
 	const [px, py, pw, ph] = rows[PICTURE];
 	const controls = CONTROLS.map((c) => {
@@ -396,17 +397,20 @@ export class TouchPad {
 		if (this.layout) this.place();
 	}
 
-	// What the pad has (as the app's, psx/host/touch.odin): the sticks, with L3
-	// and R3, and the PS1's ANALOG, lit with the sticks. The parts move, so a
-	// finger that is down holds nothing more.
-	setHas(sticks, analog) {
-		if (sticks === this.has.sticks && analog === this.has.analog) return;
-		this.has = { sticks, analog };
-		const down = [...this.fingers.keys()];
-		this.release();
-		for (const id of down) this.fingers.set(id, { kind: "none", bits: 0 });
-		this.nodes.get("analog").box.classList.toggle("lit", sticks);
-		if (this.layout) this.place();
+	// What the pad has (as the app's, psx/host/touch.odin): both sticks with L3
+	// and R3, or the left stick alone, and the PS1's ANALOG, lit with both. No
+	// part moves, so a finger keeps what it holds that is still there.
+	setHas(both, analog) {
+		if (both === this.has.both && analog === this.has.analog) return;
+		this.has = { both, analog };
+		this.nodes.get("analog").box.classList.toggle("lit", both);
+		if (!this.layout) return;
+		this.place();
+		for (const [id, f] of this.fingers) {
+			if (f.stick?.off || (f.kind === "analog" && !analog)) this.fingers.set(id, { kind: "none", bits: 0 });
+			else if (f.kind === "button" && !both) f.bits &= ~(bit(B.L3) | bit(B.R3));
+		}
+		this.apply(performance.now());
 	}
 
 	// What is drawn of a control: {the picture's kind, its element, whether it
@@ -442,7 +446,7 @@ export class TouchPad {
 		const skin = (this.ps1 ? 1 : 0) + (c.over ? 2 : 0), sizing = this.editing && this.drags?.size > 0;
 		if (c.gone) return;
 		for (const a of this.nodes.get(c.id).art) {
-			if (c.id === "analog") a.lit = this.has.sticks;
+			if (c.id === "analog") a.lit = this.has.both;
 			const p = a.kind === CAP ? CAP_PART : a.kind === RING ? c.parts[0] : c.parts.find((p) => p.kind === a.kind);
 			const w = p.w * 2 * c.hw * PAD_ROOM, h = p.h * 2 * c.hh * PAD_ROOM;
 			Object.assign(a.e.style, { width: `${w}px`, height: `${h}px`, left: `calc(50% + ${p.x * c.hw - w / 2}px)`, top: `calc(50% + ${p.y * c.hh - h / 2}px)` });
@@ -534,6 +538,7 @@ export class TouchPad {
 		const before = this.layout?.portrait;
 		this.layout = padLayout(w, h, this.safe(), this.settings, this.places, this.has);
 		if (before !== undefined && before !== this.layout.portrait) this.release();
+		for (const f of this.fingers.values()) if (f.stick) f.stick = this.control(f.stick.id);
 		for (const c of this.layout.controls) {
 			const { box } = this.nodes.get(c.id);
 			box.style.width = `${2 * c.hw}px`;

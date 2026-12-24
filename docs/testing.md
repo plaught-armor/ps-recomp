@@ -869,8 +869,10 @@ either. It ends without a network. `node tests/wasi/try.mjs <normal dir>
 
 `tests/wasi/sticks.mjs` plays a PS1 disc that holds the DualShock in analog
 mode, one that leaves the pad alone and a PS2 disc: the touch pad has the
-sticks, L3, R3 and ANALOG each when the app's would (psx/host/touch.odin
-pad_mode_follow), and the player's own places stay. `node
+right stick, L3, R3 and ANALOG each when the app's would (psx/host/touch.odin
+pad_mode_follow), the left stick walks in digital mode, ANALOG moves no part
+and takes the left stick from no finger, and the player's own places stay.
+`node
 tests/wasi/sticks.mjs <page dir> out-sticks <locked .cue> <free .cue> <PS2
 disc>`; the free disc is the PS1 homebrew without its pad set-up.
 

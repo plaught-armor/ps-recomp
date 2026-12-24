@@ -62,10 +62,11 @@ The play page has a page of its own for a touch screen, the
 - On Android, **Install** adds the page as an app, with the discs you already
   added. On an iPhone or iPad, tap Share, then **Add to Home Screen**, before
   you add discs: the app there keeps its own.
-- The touch pad has every button and both sticks; a PS1 game's has the
-  sticks, L3 and R3 while the game reads the DualShock's, and the ANALOG
-  button, its lamp lit with them, while the game leaves that to you. A stick's middle is where
-  your thumb lands. The pad is black for a PS2 disc and light grey for a PS1
+- The touch pad has every button and both sticks. A PS1 game's has the left
+  stick alone, which is the d-pad then, until the game reads the DualShock's
+  sticks: the right one, L3 and R3 come with that. While the game leaves it to
+  you, the pad has the ANALOG button, its lamp lit with both sticks. A stick's
+  middle is where your thumb lands. The pad is black for a PS2 disc and light grey for a PS1
   one. A finger slides from one button to the next, and one
   between two face buttons holds both.
 - **Menu**, the red light, pauses the game: move, size, hide or

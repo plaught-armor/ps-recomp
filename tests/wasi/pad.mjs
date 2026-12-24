@@ -47,9 +47,9 @@ const SCREENS = [
 ];
 
 // What a pad has: a PS2's, and a PS1's in each mode (TouchPad.setHas).
-const HAS = [["", { sticks: true, analog: false }], [" and ANALOG", { sticks: true, analog: true }], [", no sticks", { sticks: false, analog: false }], [", no sticks, ANALOG", { sticks: false, analog: true }]];
+const HAS = [["", { both: true, analog: false }], [" and ANALOG", { both: true, analog: true }], [", the left stick", { both: false, analog: false }], [", the left stick, ANALOG", { both: false, analog: true }]];
 const there = (l) => l.controls.filter((c) => !c.gone);
-const parts = (l, has) => 8 + (has.sticks ? 4 : 0) + (has.analog ? 1 : 0) === there(l).length && l.controls.every((c) => !c.gone || c.off);
+const parts = (l, has) => 9 + (has.both ? 3 : 0) + (has.analog ? 1 : 0) === there(l).length && l.controls.every((c) => c.id !== "lstick" || !c.gone) && l.controls.every((c) => !c.gone || c.off);
 
 for (const [screen, w, h, safe] of SCREENS) for (const [what, has] of HAS) {
 	const L = padLayout(w, h, safe, DEFAULTS, null, has), name = screen + what;
@@ -79,13 +79,16 @@ const wasm = process.argv[2];
 if (wasm) {
 	const m = (await WebAssembly.instantiate(readFileSync(wasm), {})).instance.exports;
 	m.init(0);
-	const places = (w, h, safe, size, sticks) => {
-		const all = new Float32Array(m.memory.buffer, m.place(w, h, safe.top, safe.right, safe.bottom, safe.left, 1, size, sticks ? 1 : 0), 96);
+	const places = (w, h, safe, size) => {
+		const all = new Float32Array(m.memory.buffer, m.place(w, h, safe.top, safe.right, safe.bottom, safe.left, 1, size, 1), 96);
 		return Array.from({ length: 24 }, (_, i) => [...all.subarray(4 * i, 4 * i + 4)]);
 	};
 	for (const [name, w, h, safe] of SCREENS) for (const size of [0.8, 1, 1.3]) for (const [what, has] of HAS) {
 		const L = padLayout(w, h, safe, { ...DEFAULTS, size }, places, has), say = (t) => `${name}${what}, size ${size}, the launcher's: ${t}`;
 		check(parts(L, has), say(`its parts are ${there(L).map((c) => c.id)}`));
+		// Every part is where it is with both sticks and ANALOG.
+		const full = padLayout(w, h, safe, { ...DEFAULTS, size }, places, HAS[1][1]);
+		check(there(L).every((c) => { const f = full.controls.find((f) => f.id === c.id); return ["x", "y", "hw", "hh"].every((k) => c[k] === f[k]); }), say("no part has another place"));
 		const all = [...there(L), { id: "menu", kind: "bar", ...L.menu }];
 		for (const c of all) {
 			const box = [c.x - c.hw, c.y - c.hh, w - c.x - c.hw, h - c.y - c.hh];
