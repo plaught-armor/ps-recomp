@@ -10,8 +10,9 @@
 // at a join, so the back thread reads slot lines the front wrote long ago
 // and the two cores do not trade the lines entry by entry. The front waits
 // for the ring to drain (gst_join) before anything that reads back-end
-// state: a local-to-host readback, the vblank's scanout and present,
-// snapshots, compat probes, and quit.
+// state: a local-to-host readback, the vblank's scanout and present (but for
+// the compute GS's, which can go on without: gsc_ahead), snapshots, compat
+// probes, and quit.
 //
 // Ownership while the thread runs. Back thread: state.regs, ctx_gen, xfer,
 // skip_*, screen, scan_fresh, the hw renderer and its caches (hw_cluts,
@@ -52,7 +53,11 @@ Gst_Kind :: enum u8 {
 	Packed, // a: kind | reg << 16 | (nreg & 15) << 20 | n << 32, b: REGS; n qwords follow
 	Q_Reset, // a GIFtag: Q = 1.0
 	Frame, // the GS stream's consumer runs what is there, a frame's end
+	Scanout, // a vblank the EE's thread did not wait at (gsc_ahead_frame): its Scan_Regs fill the next SCANOUT_SLOTS
 }
+
+@(private = "file")
+SCANOUT_SLOTS :: (size_of(Scan_Regs) + 15) / 16
 
 GST_SPAN :: 4096 // the most qwords in one Packed entry
 
@@ -157,6 +162,17 @@ gst_temp :: proc() {
 @(private)
 gst_frame :: proc() {
 	gst_push(u64(Gst_Kind.Frame) << 8, 0)
+	gst_flush()
+}
+
+// A vblank's scanout, for the back thread to do where it stands in the order
+// of things.
+@(private)
+gst_scanout :: proc(r: ^Scan_Regs) #no_bounds_check {
+	h := gst_span(SCANOUT_SLOTS + 1)
+	gst.ring[h & GST_MASK] = {u64(Gst_Kind.Scanout) << 8, 0}
+	(^Scan_Regs)(&gst.ring[(h + 1) & GST_MASK])^ = r^
+	gst.ph = h + SCANOUT_SLOTS + 1
 	gst_flush()
 }
 
@@ -317,6 +333,11 @@ gst_run :: proc() {
 			case .Frame:
 				gss.consume()
 				t += 1
+			case .Scanout:
+				r := (^Scan_Regs)(&gst.ring[(t + 1) & GST_MASK])^
+				scanout_now(&r)
+				gsc_ahead_ended()
+				t += SCANOUT_SLOTS + 1
 			}
 			if t - last >= GST_PUB {
 				gst_publish(t)

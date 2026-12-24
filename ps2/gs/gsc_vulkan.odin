@@ -58,7 +58,8 @@ Slot :: struct {
 	arena, unis: Buf,
 	heads:       Buf,
 	set:         vk.DescriptorSet,
-	busy:        bool,
+	busy:        bool, // atomic once the watcher runs, which clears it
+	n:           u64, // its submission, counted from 1
 	frame:       u64, // the frame it ends or is part of
 }
 
@@ -111,11 +112,29 @@ gv: struct {
 	jobs_lock:  sync.Mutex,
 	jobs_sema:  sync.Sema,
 	quit:       bool,
+	// The watching thread (gsc_watch): it waits for each submission in turn.
+	watcher:    ^thread.Thread,
+	watched:    int, // the slot it waits for
+	sent_sema:  sync.Sema,
+	unwatch:    bool,
 	own:        int, // pipelines of their own to wait for (gsc_own), -1 as opts say
 	print:      u64, // what the cache file is good for
 	verdict:    Gsc_Verdict,
 	saved:      int, // the cache's size when it was last written
 	runs_back:  [dynamic][3]u32, // page, pages, where in `back`
+}
+
+// Submissions sent, and those the device has done as far as the watcher knows.
+// gsc_tick moves when gsc_done does, or a frame's end (gsc_ahead_ended).
+@(private)
+gsc_sent, gsc_done: u64
+@(private)
+gsc_tick: sync.Futex
+
+@(private)
+gsc_bump :: proc() {
+	sync.atomic_add(&gsc_tick, 1)
+	sync.futex_broadcast(&gsc_tick)
 }
 
 // The nanoseconds the GPU worked on submissions known done, and how many.
@@ -273,6 +292,12 @@ gsc_close :: proc(g: ^Gsc) {
 	}
 	d := core.vkc.device
 	vk.DeviceWaitIdle(d)
+	if gv.watcher != nil {
+		sync.atomic_store(&gv.unwatch, true)
+		sync.sema_post(&gv.sent_sema)
+		thread.join(gv.watcher)
+		thread.destroy(gv.watcher)
+	}
 	save()
 	for _, p in gv.pipes {
 		if p.pipe != 0 {vk.DestroyPipeline(d, p.pipe, nil)}
@@ -539,13 +564,29 @@ barrier :: proc(cmd: vk.CommandBuffer, from, to: vk.PipelineStageFlags, wrote, u
 // Learns what a finished slot has to say; false when it is not finished.
 @(private = "file")
 done :: proc(g: ^Gsc, s: ^Slot, patience: u64) -> bool {
-	if !s.busy {return true}
+	if !sync.atomic_load(&s.busy) {return true}
 	t0 := time.tick_now()
 	defer gsc_wait_ns += u64(time.tick_since(t0))
+	if gv.watcher != nil {
+		for sync.atomic_load(&s.busy) {
+			if g.lost || patience == 0 {return false}
+			v := sync.atomic_load(&gsc_tick)
+			if sync.atomic_load(&s.busy) {sync.futex_wait_with_timeout(&gsc_tick, u32(v), 100 * time.Millisecond)}
+		}
+		return true
+	}
+	return fence(g, s, patience)
+}
+
+@(private = "file")
+fence :: proc(g: ^Gsc, s: ^Slot, patience: u64) -> bool {
 	r := vk.WaitForFences(core.vkc.device, 1, &s.fence, true, patience)
 	if r == .TIMEOUT && patience == 0 {return false}
 	if !fail(g, r, "vkWaitForFences") {return false}
-	s.busy = false
+	defer {
+		sync.atomic_store(&gsc_done, s.n)
+		sync.atomic_store(&s.busy, false)
+	}
 	if gv.times != 0 {
 		t: [2]u64
 		i := u32(uintptr(s) - uintptr(&gv.slots[0])) / size_of(Slot) * 2
@@ -559,6 +600,25 @@ done :: proc(g: ^Gsc, s: ^Slot, patience: u64) -> bool {
 		}
 	}
 	return true
+}
+
+// From now on a thread of its own waits for the submissions, in order, so that
+// any other learns of one the moment it is done (gsc_tick), whatever the one
+// that sends them is at.
+@(private)
+gsc_watch :: proc(g: ^Gsc) -> bool {
+	if !wait_all(g) {return false}
+	gv.watched = gv.at
+	gv.watcher = thread.create_and_start_with_poly_data(g, proc(g: ^Gsc) {
+		for ;; gv.watched = (gv.watched + 1) % SLOTS {
+			sync.sema_wait(&gv.sent_sema)
+			if sync.atomic_load(&gv.unwatch) {return}
+			ok := fence(g, &gv.slots[gv.watched], WAIT)
+			gsc_bump()
+			if !ok {return}
+		}
+	}, context)
+	return gv.watcher != nil
 }
 
 @(private = "file")
@@ -597,7 +657,10 @@ end :: proc(g: ^Gsc, s: ^Slot) -> bool {
 		pCommandBuffers    = &s.cmd,
 	}
 	fail(g, vk.QueueSubmit(core.vkc.queue, 1, &info, s.fence), "vkQueueSubmit") or_return
-	s.busy = true
+	gsc_sent += 1
+	s.n = gsc_sent
+	sync.atomic_store(&s.busy, true)
+	if gv.watcher != nil {sync.sema_post(&gv.sent_sema)}
 	return true
 }
 

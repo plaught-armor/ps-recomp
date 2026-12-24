@@ -140,12 +140,11 @@ display_track_set :: proc(t: Display_Track) {
 // The set resets when a buffer's width, format or height changes, or a
 // fifth base appears (the game moved its buffers).
 @(private)
-track_display :: proc(pmode: u64) {
+track_display :: proc(r: ^Scan_Regs) {
 	flipped := false
 	for circ in u32(0) ..< 2 {
-		if pmode & (1 << circ) == 0 {continue}
-		dispfb := gs_priv(0x70 + circ * 0x20)
-		display := gs_priv(0x80 + circ * 0x20)
+		if r[0] & (1 << circ) == 0 {continue}
+		dispfb, display := r[2 + 2 * circ], r[3 + 2 * circ]
 		b := Shown {
 			fbp = u32(dispfb & 0x1ff) * 32,
 			fbw = u32(dispfb >> 9) & 0x3f,
@@ -222,55 +221,78 @@ shown_read_blocks :: proc(lo, hi: u32) {
 
 // Copy the active read circuit into `screen`; returns the visible size.
 scanout :: proc() -> (w, h: int) {
-	if !gss_on {return scanout_sw()}
+	r := scan_regs()
+	when ODIN_ARCH != .wasm32 {
+		if gsc_ahead_on() {
+			gsc_ahead_frame(&r)
+			rect, _, on := scan_circuit(&r)
+			return on ? min(rect.w, DISP_W) : 0, on ? min(rect.h, DISP_H) : 0
+		}
+	}
+	return scanout_now(&r)
+}
+
+// scanout with the registers r, on the thread the GS runs on or once it has
+// nothing left to do.
+@(private)
+scanout_now :: proc(r: ^Scan_Regs) -> (w, h: int) {
+	if !gss_on {return scanout_sw(r)}
 	gss.scan_on = false
-	w, h = scanout_sw()
-	gss_frame(gss.scan_on, gss.scan)
+	w, h = scanout_sw(r)
+	gss_frame(gss.scan_on, gss.scan, r)
 	return
 }
 
+// What the registers show: circuit 1 if on, else 2, whole, and whether the
+// picture is one field's of two (frame_fields). on is false with both off.
 @(private)
-scanout_sw :: proc() -> (w, h: int) {
+scan_circuit :: proc(r: ^Scan_Regs) -> (rect: Scan_Rect, fields, on: bool) {
+	if r[0] & 3 == 0 {return}
+	circ := r[0] & 1 != 0 ? 0 : 1
+	dispfb, display := r[2 + 2 * circ], r[3 + 2 * circ]
+	rect = {
+		fbp = u32(dispfb & 0x1ff) * 32,
+		fbw = u32(dispfb >> 9) & 0x3f,
+		psm = u32(dispfb >> 15) & 0x1f,
+		dbx = u32(dispfb >> 32) & 0x7ff,
+		dby = u32(dispfb >> 43) & 0x7ff,
+		w   = int((display >> 32 & 0xfff + 1) / (display >> 23 & 0xf + 1)),
+		h   = int((display >> 44 & 0x7ff + 1) / (display >> 27 & 3 + 1)),
+	}
+	// Interlaced frame mode (SMODE2 INT and FFMD): DH counts both fields,
+	// but each field reads the same buffer lines, so it is half as tall.
+	fields = r[1] & 3 == 3
+	if fields {rect.h /= 2}
+	return rect, fields, true
+}
+
+@(private)
+scanout_sw :: proc(r: ^Scan_Regs) -> (w, h: int) {
 	band_join()
 	scan_fresh = true
-	pmode := gs_priv(0x00)
-	track_display(pmode)
-	circ: u32 = pmode & 1 != 0 ? 0 : 1
-	if pmode & 3 == 0 {
+	track_display(r)
+	rect, fields, on := scan_circuit(r)
+	if !on {
 		scan_ok = false
 		if hw_on {hw_frame(0, 0, 0, 0, 0, 0, 0)}
 		return 0, 0
 	}
-	dispfb := gs_priv(0x70 + circ * 0x20)
-	display := gs_priv(0x80 + circ * 0x20)
-	fbp := u32(dispfb & 0x1ff) * 32
-	fbw := u32(dispfb >> 9) & 0x3f
-	psm := u32(dispfb >> 15) & 0x1f
-	dbx := u32(dispfb >> 32) & 0x7ff
-	dby := u32(dispfb >> 43) & 0x7ff
-	magh := u32(display >> 23) & 0xf
-	magv := u32(display >> 27) & 3
-	dw := u32(display >> 32) & 0xfff
-	dh := u32(display >> 44) & 0x7ff
-	w = int((dw + 1) / (magh + 1))
-	h = int((dh + 1) / (magv + 1))
-	// Interlaced frame mode (SMODE2 INT and FFMD): DH counts both fields,
-	// but each field reads the same buffer lines, so it is half as tall.
-	frame_fields = gs_priv(0x20) & 3 == 3
-	if frame_fields {h /= 2}
-	key := (dispfb &~ 0x1ff) ~ display << 1 ~ pmode << 7 // ignore page flips
+	frame_fields = fields
+	circ := r[0] & 1 != 0 ? 0 : 1
+	display := r[3 + 2 * circ]
+	key := (r[2 + 2 * circ] &~ 0x1ff) ~ display << 1 ~ r[0] << 7 // ignore page flips
 	if key != disp_logged {
 		disp_logged = key
 		fmt.eprintfln("gs: display c%d fbp %x fbw %d psm %x at %d,%d size %dx%d (mag %d,%d)",
-			circ + 1, fbp, fbw, psm, dbx, dby, w, h, magh, magv)
+			circ + 1, rect.fbp, rect.fbw, rect.psm, rect.dbx, rect.dby, rect.w, rect.h, display >> 23 & 0xf, display >> 27 & 3)
 	}
-	w, h = min(w, DISP_W), min(h, DISP_H)
+	w, h = min(rect.w, DISP_W), min(rect.h, DISP_H)
+	rect.w, rect.h = w, h
 	if hw_on {
 		scan_ok = false
-		hw_frame(psm, fbp, fbw, dbx, dby, w, h)
+		hw_frame(rect.psm, rect.fbp, rect.fbw, rect.dbx, rect.dby, w, h)
 		return
 	}
-	rect := Scan_Rect{fbp, fbw, psm, dbx, dby, w, h}
 	if gss_on {gss.scan, gss.scan_on = rect, true}
 	if skip_readout { // headless, no picture due: the size is enough
 		scan_ok = false

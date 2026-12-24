@@ -3,7 +3,11 @@
 // The compute GS (gsc.odin) as a game's: it reads the GS stream where the
 // producer writes it, on whichever thread runs the GS (gst.odin's, unless
 // PS_GST=0), and its picture is shown a frame late, so the device has a whole
-// frame's time for each. Before a device is trusted without being asked for,
+// frame's time for each. In a game that is played (gsc_ahead) the EE's thread
+// does not wait at a vblank for the GS's or the device: it hands the scanout
+// over and shows the last picture made, or while the device is slower than
+// that the one before, so a game's heavy frame has two frames' time and the
+// three work side by side. Before a device is trusted without being asked for,
 // it draws a few small scenes that must come out as the software GS draws
 // them (gsc_check).
 package ps2_gs
@@ -14,6 +18,8 @@ import "core:fmt"
 import "core:hash/xxhash"
 import "core:os"
 import "core:slice"
+import "core:strings"
+import "core:sync"
 import "core:time"
 import "ps:core"
 
@@ -26,6 +32,30 @@ kept: struct { // the picture to show, picked before the frame's end went to the
 }
 @(private = "file")
 live_later: int // frames ended on the GS's thread (gsc_later)
+@(private = "file")
+ahead: struct {
+	on:     bool,
+	// The EE's thread's.
+	given:  int, // vblanks handed over
+	hold:   int, // vblanks yet to show the picture two back, a steady distance
+	late:   int, // vblanks that did
+	lock:   sync.Mutex, // for the rest: the GS's thread writes it
+	ended:  int, // vblanks it has got through
+	ends:   [AHEAD_ENDS]Ahead_End, // the last ones, by their number
+}
+@(private = "file")
+Ahead_End :: struct {
+	after: u64, // the last submission sent then: the picture is made once that is done
+	pic:   u32,
+}
+@(private = "file")
+AHEAD_ENDS :: 4
+// Vblanks the picture two back is shown for from the last time the device was
+// slow: changing at each would make the motion uneven.
+@(private = "file")
+AHEAD_HOLD :: 60
+// The EE's thread shows a picture while the device may make the next two.
+#assert(GSC_PICS >= 3 && AHEAD_ENDS >= 3)
 @(private = "file")
 live_ns: u64 // spent running the stream's records, the waits for the device not counted
 
@@ -73,13 +103,72 @@ gsc_on :: proc() -> bool {return live != nil && gss_live}
 gsc_shown :: proc() -> (px: []u32, w, h: int, ok: bool) {
 	if !gsc_on() {return}
 	i := kept.pic
-	if !kept.on {
+	if ahead.on {
+		i = ahead_pick() or_return
+	} else if !kept.on {
 		if !gsc_drawn(live, 1) {return}
 		i = (live.pic + GSC_PICS - 1) % GSC_PICS
 	}
 	kept.on = false
 	size := live.pic_size[i]
 	return gsc_picture(i), int(size.x), int(size.y), size.x != 0 && size.y != 0
+}
+
+// The EE's thread goes on at each vblank from now on, without waiting for the
+// GS's. For a game in a window, with nothing that reads the GS at a vblank.
+gsc_ahead :: proc() {
+	if !gsc_on() || !gst_on || core.env("GS_AHEAD") == "0" {return}
+	gst_join(.Vblank)
+	if !gsc_watch(live) {return}
+	gss.later = nil
+	ahead.on = true
+}
+
+gsc_ahead_on :: proc() -> bool {return ahead.on && gsc_on()}
+
+// The EE's thread, at a vblank: its scanout for the GS's thread to do.
+@(private)
+gsc_ahead_frame :: proc(r: ^Scan_Regs) {
+	ahead.given += 1
+	gst_scanout(r)
+}
+
+// The GS's thread, that scanout done and what it drew sent.
+@(private)
+gsc_ahead_ended :: proc() {
+	sync.lock(&ahead.lock)
+	ahead.ended += 1
+	ahead.ends[ahead.ended % AHEAD_ENDS] = {gsc_sent, live != nil ? live.pic : 0}
+	sync.unlock(&ahead.lock)
+	gsc_bump()
+}
+
+// Whether vblank n's picture is made.
+@(private = "file")
+ahead_made :: proc(n: int) -> bool {
+	sync.guard(&ahead.lock)
+	return n <= ahead.ended && (n < 1 || ahead.ends[n % AHEAD_ENDS].after <= sync.atomic_load(&gsc_done))
+}
+
+// The picture to show at the vblank just handed over, waiting for it when the
+// GS is further behind than that.
+@(private = "file")
+ahead_pick :: proc() -> (pic: u32, ok: bool) {
+	n := ahead.given - 1
+	if !ahead_made(n) {ahead.hold = AHEAD_HOLD} else if ahead.hold > 0 {ahead.hold -= 1}
+	if ahead.hold > 0 {
+		n -= 1
+		ahead.late += 1
+	}
+	for {
+		v := sync.atomic_load(&gsc_tick)
+		if ahead_made(n) {break}
+		if !gsc_on() || live.lost {return}
+		sync.futex_wait_with_timeout(&gsc_tick, u32(v), 100 * time.Millisecond)
+	}
+	if n < 1 {return}
+	sync.guard(&ahead.lock)
+	return ahead.ends[n % AHEAD_ENDS].pic, true
 }
 
 // gss.later: when the device has drawn all it was given, the last picture made
@@ -98,6 +187,9 @@ gsc_later :: proc() -> bool {
 gsc_stop :: proc() {
 	if live == nil {return}
 	context.allocator = runtime.heap_allocator()
+	b := strings.builder_make()
+	gsc_report(&b)
+	report_end = strings.to_string(b)
 	g := live
 	live = nil
 	gsc_close(g)
@@ -109,6 +201,25 @@ gsc_stop :: proc() {
 gsc_costs :: proc() -> (cpu, gpu: f64, frames: int) {
 	if !gsc_on() {return}
 	return f64(live_ns) / 1e6, f64(gsc_gpu_ns) / 1e6, int(live.frames)
+}
+
+@(private = "file")
+report_end: string // gsc_report's lines as gsc_stop found them: the last report comes after it
+
+// The compute GS's lines in a player's report: what a vblank had of each.
+gsc_report :: proc(b: ^strings.Builder) {
+	if live == nil {
+		strings.write_string(b, report_end)
+		return
+	}
+	if !gsc_on() || live.frames == 0 {return}
+	s, n := &live.stats, f64(live.frames)
+	a :: proc(v: u64, n: f64) -> f64 {return f64(v) / n}
+	fmt.sbprintfln(b, "Drawing, a frame: %.1f submissions, %.0f batches, %.0f dispatches, %.0f primitives, %.0f uploads, %.0f snapshots, %.0f ordered (%.0f steps), %.0f one by one",
+		a(s.submits, n), a(s.batches, n), a(s.dispatches, n), a(s.prims, n), a(s.uploads, n), a(s.snaps, n), a(s.ordered, n), a(s.steps, n), a(s.serial, n))
+	fmt.sbprintfln(b, "Its thread waited %.1f ms a frame for the chip; read back %d times for the game, %d for colours, %d for copies; the game waited %.1f ms a frame for those",
+		f64(gsc_wait_ns) / 1e6 / n, gss_stats.rb_host, gss_stats.rb_clut, gss_stats.rb_copy, f64(gst_stats.wait_ns[.Readback]) / 1e6 / n)
+	if ahead.on {fmt.sbprintfln(b, "Shown two frames late %d times of %d", ahead.late, ahead.given)}
 }
 
 // Two lines on the device's work so far.

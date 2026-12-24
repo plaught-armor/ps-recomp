@@ -71,6 +71,9 @@ kept: struct {
 // and each one's time since the start in ms. nil times none.
 report_parts_hook: proc() -> (names: [REPORT_PARTS]string, ms: [REPORT_PARTS]f64)
 
+// A console's own lines on the whole run, nil none.
+report_lines_hook: proc(b: ^strings.Builder)
+
 // The game's thread, once a vblank (perf_frame).
 @(private)
 report_frame :: proc(work, field: time.Duration, late: bool) {
@@ -178,6 +181,10 @@ report_text :: proc(allocator := context.temp_allocator) -> string {
 	for i in max(kept.stopped - REPORT_STOPS, 0) ..< kept.stopped {
 		s := kept.stops[i % REPORT_STOPS]
 		fmt.sbprintf(&b, "%s %.0f ms at %s", ":" if i == max(kept.stopped - REPORT_STOPS, 0) else ",", s.ms, report_clock(s.at))
+	}
+	if report_lines_hook != nil {
+		fmt.sbprintln(&b)
+		report_lines_hook(&b)
 	}
 	fmt.sbprint(&b, "\n\nTime, speed %, skipped, late, work ms (worst), longest wait ms, sound out, MHz, heat")
 	for n in names {if n != "" {fmt.sbprintf(&b, ", %s", n)}}

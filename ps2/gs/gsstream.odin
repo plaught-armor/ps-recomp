@@ -704,7 +704,7 @@ gss_replaced :: proc() {
 // The end of scanout: SCANOUT and FRAME records. live: waits while the
 // consumer is GSS_AHEAD frames behind.
 @(private)
-gss_frame :: proc(on: bool, r: Scan_Rect) {
+gss_frame :: proc(on: bool, r: Scan_Rect, regs: ^Scan_Regs) {
 	later := gss_live && gss.later != nil && gss.later()
 	if gss.any_dirty {gss_uploads()}
 	if !skip_present {
@@ -716,8 +716,7 @@ gss_frame :: proc(on: bool, r: Scan_Rect) {
 			gss.scan_prev = r
 		}
 		p[9] = gss.frame_seq + 1
-		for off, i in ([7]u32{0x00, 0x20, 0x70, 0x80, 0x90, 0xa0, 0xe0}) {
-			v := gs_priv(off)
+		for v, i in regs {
 			p[10 + 2 * i], p[11 + 2 * i] = u32(v), u32(v >> 32)
 		}
 		if on && !gss_live {
@@ -757,8 +756,9 @@ gss_no_screen :: proc() -> bool {return gss_live && !core.headless}
 
 // `screen` as the last scanout's picture, for a host about to read it.
 gss_screen :: proc() {
-	if !gss_live || !gss.scan_on {return}
-	when ODIN_ARCH != .wasm32 {gst_join(.Vblank)} // the frame's end may be running (gst_frame)
+	if !gss_live {return}
+	when ODIN_ARCH != .wasm32 {gst_join(.Vblank)} // the frame's end may be running (gst_frame, gst_scanout)
+	if !gss.scan_on {return}
 	r := gss.scan
 	gss_need_rect(r.psm, r.fbp, r.fbw, r.dbx, r.dby, u32(r.w), u32(r.h), .Screen)
 	scan_fill(r)

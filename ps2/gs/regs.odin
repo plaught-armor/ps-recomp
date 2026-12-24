@@ -222,6 +222,19 @@ gs_priv :: proc(off: u32) -> u64 #no_bounds_check {
 	return (^u64)(&mem.gsregs[off & (len(mem.gsregs) - 8)])^
 }
 
+// The ones a scanout reads (SCANOUT's words 10 on, docs/gs-stream.md), in
+// order: PMODE, SMODE2, DISPFB1, DISPLAY1, DISPFB2, DISPLAY2, BGCOLOR.
+@(private, rodata)
+SCAN_REGS := [7]u32{0x00, 0x20, 0x70, 0x80, 0x90, 0xa0, 0xe0}
+@(private)
+Scan_Regs :: [7]u64
+
+@(private)
+scan_regs :: proc() -> (r: Scan_Regs) {
+	for off, i in SCAN_REGS {r[i] = gs_priv(off)}
+	return
+}
+
 // Emulated state, saved and restored by snapshots (snap.odin).
 gs_snap :: proc() {
 	core.snap_add(&state)

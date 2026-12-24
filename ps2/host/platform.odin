@@ -341,7 +341,12 @@ platform_init :: proc(title: cstring) -> bool {
 	audio_tick = last
 	prof_t0, prof_c0 = last, cpu.prof_now()
 	core.perf_parts_hook = perf_parts
-	when ODIN_ARCH != .wasm32 {core.report_parts_hook = report_parts}
+	when ODIN_ARCH != .wasm32 {
+		core.report_parts_hook, core.report_lines_hook = report_parts, gs.gsc_report
+		// Nothing but the picture is wanted of the GS at a vblank, unless
+		// a run compares, records or repeats it.
+		if !core.headless && !gs.replays && !core.compat.on && !gs.tex_hook_on {gs.gsc_ahead()}
+	}
 	if v, ok := core.env_lookup("SHOT"); ok {
 		for item in strings.split(v, ",", context.temp_allocator) {
 			if f, ok2 := strconv.parse_int(item); ok2 && f > 0 {append(&shots, f)}
@@ -497,7 +502,7 @@ vblank_work :: proc() {
 	free_all(context.temp_allocator)
 	mark := time.tick_now()
 	when ODIN_ARCH != .wasm32 {
-		gs.gst_join(.Vblank)
+		if !gs.gsc_ahead_on() {gs.gst_join(.Vblank)}
 		if gs.gst_on {gs.gst_temp()}
 	}
 	shown_mark(.GS_WAIT, &mark)
