@@ -29,13 +29,17 @@ function saved() {
 const version = () => fetch("commit.txt").then((r) => (r.ok ? r.text() : "?")).then((t) => t.trim());
 
 // The WebGPU GS for a run (web/gs-gpu-page.js), or null where the switch or
-// the disc has none. control: the control buffer; the game does not wait.
-export function tryGpu({ screen, control, system, log }) {
+// the disc has none. control: the control buffer; the game does not wait
+// for it, or not for long. stallMs: gsGpuStart's, for tests.
+export function tryGpu({ screen, control, system, stallMs, log, onState }) {
 	if (!TRY) return null;
 	const mode = saved();
 	if (system === "ps1") says("off", PS1);
 	else if (mode === "off") says("off", "the graphics chip is off in Options");
-	else return gsGpuStart({ screen, later: control, trust: new Trust(CHECK, version, mode === "on"), log, onState: says });
+	else return gsGpuStart({ screen, later: control, trust: new Trust(CHECK, version, mode === "on"), stallMs, log, onState: (state, why) => {
+		says(state, why);
+		onState(state);
+	} });
 	return null;
 }
 
@@ -81,7 +85,7 @@ function graphics() {
 	});
 	return make("div", { id: "try-graphics" }, make("label", { className: "ph-opt" }, make("span", {}, "Graphics chip draws PS2 discs"), pick),
 		make("p", {}, none ? "This browser does not have what that needs (WebGPU), so the processor draws." :
-			`${FOUND[new Trust(CHECK, version).verdict()]} The game never waits for it, and the processor draws whenever it cannot. Changes count from the next game you start.`));
+			`${FOUND[new Trust(CHECK, version).verdict()]} A game waits at most a few seconds for it, and the processor draws whenever it cannot. Changes count from the next game you start.`));
 }
 
 // Reads a free game's files as the pick of a disc would give them;

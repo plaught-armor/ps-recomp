@@ -285,6 +285,10 @@ body.phone > main { display: none; }
 	position: absolute; left: 50%; top: max(4rem, calc(env(safe-area-inset-top) + 3.5rem)); transform: translateX(-50%); width: max-content; max-width: 80%; box-sizing: border-box;
 	padding: 0.625rem 1rem; border: 1px solid var(--line); border-radius: 3px; background: #1c1c1fe6; color: var(--text); text-align: center; pointer-events: none;
 }
+#phone #ph-rate {
+	position: absolute; left: 4px; bottom: 4px; z-index: 1; margin: 0; padding: 2px 6px; background: #000000b0; color: #fff;
+	font: 0.75rem/1.35 ui-monospace, monospace; white-space: pre-line; pointer-events: none;
+}
 #ph-edit {
 	position: absolute; left: 50%; top: max(0.75rem, env(safe-area-inset-top)); transform: translateX(-50%); width: min(17rem, 80%);
 	display: grid; gap: 0.5rem; padding: 0.75rem;
