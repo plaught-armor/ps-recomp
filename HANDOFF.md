@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 24 December 2026, 00:44 UTC. It is updated, and the branches are
+Last updated 24 December 2026, 00:54 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -25,8 +25,9 @@ message, so the next one to read it knows why.
 The owner may carry on from their own computer from here. Two parts were still
 being worked on in the cloud session at the time above: showing a frame with less
 work in the Android app (PRESENT, from `claude/launcher-look`), and on
-`claude/phone-try` the web page's first seconds: on the owner's phone the check of
-the graphics chip takes 3.8 s and the game crawls beside it. VU1 on a core of its
+`claude/phone-try` two things in the web page: a phone that stored the
+old free PS2 disc keeps it, with its flashing sky, until the page learns to replace
+it; then PS1 speed. VU1 on a core of its
 own (`claude/phone-vu1thread`, 41c2a9d) is exact but gains only a few percent: off,
 not merged. Leave those until their rows below say done.
 
@@ -63,7 +64,7 @@ not merged. Leave those until their rows below say done.
 | `claude/phone-speedpage` | A page that times the WebGPU GS on a device and checks its pictures, on scenes recorded from the free discs. Version 1 timed other things | Version 2 done at c1951d7. Result below. It contains `phone-gsgpu` |
 | `claude/launcher-look` | The console look: the launcher as a platform-free package drawn as low-poly 3D (menu, loading room, panels), the same bytes native and as `launcher.wasm`; touch controls in the common emulator layout with a MENU button | Done at 26598e1 with `android-app` 5608fac merged in, see `handoff/launcher.md`. On top of phone-join and card206. Now at 18ecb19: `android-app` 65c8691 (the faster VU code) and `touch-close` 8381a5b are in it. Test APK 1396 given to the owner. 1395 ran on the owner's phone but the free game was missing from its library: `bundled_discs` used `os.make_directory_all`, which Android refuses there (`core/mkdir.odin`); fixed in ca8733d and tested on Linux under folders with Android's rights. 1396 ran on the owner's phone: the game shows and plays. The owner saw the sky flash while moving, a fault of the disc itself (tests/homebrew, fixed in 460aea3, merged here); test APK 1398 brings the fixed disc and was not run on Android. Its source as arm64 Linux under qemu: seven PS2 discs and two hidden ones have the same state every frame as on x86-64. 149 hidden scenes exact on software Vulkan. The loading room shows how far a conversion is, and a conversion now ends with the run it is for |
 | `claude/touch-close` | The sticks right under the d-pad and the buttons, asked for by the owner after trying the page | Done at 8381a5b, in `launcher-look` and `phone-try` |
-| `claude/phone-try` | The web player with the launcher itself as its library, panels and loading room, and a test version with a store of its own that can sit beside the normal player | Done at 2a57944 (PS2 discs on the graphics chip by themselves after a picture check; Automatic, On or Off in Options), live in `try/` since gh-pages b6115de, see `handoff/webtry.md`. The picture equals the native launcher's. Contains card206, so not for main or `phone-join` before the owner's playtest. Has `launcher-look` up to 96fcf09 only. With the owner's yes it is on gh-pages at 92769b0, as `try/` and `try/bof4/`, beside the normal player, which is unchanged. **A normal `deploy.sh` run empties gh-pages first and would delete `try/`: ask the owner before running it** |
+| `claude/phone-try` | The web player with the launcher itself as its library, panels and loading room, and a test version with a store of its own that can sit beside the normal player | Done at 2593175 (PS2 discs on the graphics chip by themselves after a picture check; Automatic, On or Off in Options; the first start waits for that check, 6 s at most, as it took 3.8 s on the owner's phone with the game crawling beside it; back to software when the chip finishes nothing for 2 s; the report says who draws and what the chip finished), live in `try/` since gh-pages 9e9c57d, not yet seen on a phone, see `handoff/webtry.md`. The picture equals the native launcher's. Contains card206, so not for main or `phone-join` before the owner's playtest. Has `launcher-look` up to 96fcf09 only. With the owner's yes it is on gh-pages at 92769b0, as `try/` and `try/bof4/`, beside the normal player, which is unchanged. **A normal `deploy.sh` run empties gh-pages first and would delete `try/`: ask the owner before running it** |
 | bof4-recomp `claude/browser-join` | Breath of Fire IV on that page | Done at 7430bd9; the real disc was not there, so the game was not seen running |
 
 Inside `claude/phone-join`, each a merge commit of its own: the owner's card217

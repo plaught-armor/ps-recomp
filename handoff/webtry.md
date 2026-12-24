@@ -1,6 +1,6 @@
 # The test version for phones
 
-On gh-pages since 92769b0, 23 December 2026; since b6115de, 24 December, it is 2a57944: PS2 discs go to the graphics chip by themselves once a picture check passes, and the sticks stand by the buttons. What is written below was for e41bda7. The branches are pushed. Folders named here were on the cloud session.
+On gh-pages since 92769b0, 23 December 2026; since b6115de, 24 December, it is 2a57944: PS2 discs go to the graphics chip by themselves once a picture check passes, and the sticks stand by the buttons; since 9e9c57d, the same day, 2593175: a first start waits for that check. What is written below was for e41bda7. The branches are pushed. Folders named here were on the cloud session.
 
 ## What is here
 
