@@ -95,7 +95,7 @@ export const FACE = [
 // first gives its place, or HOLLOW the d-pad's and the face buttons' own.
 const KINDS = { dpad: [4, 5, 6, 7], face: [3, 1, 0, 2], lstick: [17], rstick: [18], l1: [8], r1: [9], l2: [10], r2: [11], l3: [12], r3: [13], select: [14], start: [15], analog: [21] };
 const RING = 17, CAP = 18, CAP_PART = { x: 0, y: 0, w: 0.62, h: 0.62 };
-const DPAD = 16, MENU = 19, PICTURE = 20, ANALOG_ON = 22, UNIT = 23;
+const DPAD = 16, MENU = 19, PICTURE = 20, ANALOG_ON = 22, UNIT = 24;
 // The controls a PS1 pad in digital mode has not. Its left stick is the d-pad.
 const OF_ANALOG = new Set(["rstick", "l3", "r3"]);
 

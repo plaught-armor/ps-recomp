@@ -7,8 +7,9 @@ import sdl "vendor:sdl2"
 // Fast-forward: the player hurries through what a game does not let them skip.
 // The console runs as fast as the machine can, at most FAST_MAX times its own
 // speed, silent, and shows what pictures it has time for. The game sees none of
-// it: each of its frames runs as ever. Switched in Android's menu (back.odin),
-// by the pad's MENU button while it is on, and by F4. Never in netplay.
+// it: each of its frames runs as ever. Switched in Android's menu (back.odin) and
+// the play page's (fast_wasm.odin), by the pad's MENU button while it is on, and
+// by F4. Never in netplay.
 FAST_MAX :: 8
 
 // The game's thread's.

@@ -73,6 +73,9 @@ The play page has a page of its own for a touch screen, the
   fade the controls, the sticks' dead zone, vibration, full screen and which
   way up the screen stays (each only where the browser allows it), and Quit.
 - A game controller hides the touch pad while it is connected.
+- **MENU**, then **Fast forward**, hurries through what a game does not let you
+  skip: up to 8 times the console's speed, silent. MENU shows two arrows
+  meanwhile and brings back normal speed (F4 on a keyboard does both).
 - Leaving the page pauses the game until you tap Resume. **Quit game** stores
   the settings and saves, as when a game stops.
 - No sound on an iPhone? Silent mode silences web pages too. The menu can
