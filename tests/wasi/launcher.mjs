@@ -271,6 +271,15 @@ for (const size of Object.keys(SIZES)) {
 	};
 	await menu();
 	check(await shows(page, "Paused"), `${size}: the game's menu`, await words(page));
+	// Fast-forward from the menu: MENU says so, and brings back normal speed.
+	const says = (l) => page.waitForFunction((l) => document.getElementById("ph-menu-open").ariaLabel === l && document.getElementById("ph-launcher").hidden, l, { timeout: 10000 }).then(() => true, () => false);
+	await tap(page, "Fast forward");
+	check(await says("Normal speed"), `${size}: the game is fast-forwarded`, await words(page));
+	await shot("fast");
+	await menu();
+	check(await says("Menu"), `${size}: MENU brings back normal speed`, await words(page));
+	await menu();
+	check(await shows(page, "Paused"), `${size}: then MENU is the game's menu again`, await words(page));
 	// A slow machine may hold the run before its state is written: once more.
 	if (!await shows(page, "Your place is kept", 8000)) {
 		await tap(page, "Resume");
@@ -280,6 +289,9 @@ for (const size of Object.keys(SIZES)) {
 	check(await shows(page, "Your place is kept", 8000), `${size}: which says the place is kept`, await words(page));
 	await shot("menu");
 	if (touch) {
+		// Sideways it is under the menu's edge: brought into sight first.
+		await page.evaluate(() => [...document.querySelectorAll("#ph-list button")].find((e) => e.textContent.startsWith("Stick dead zone")).focus());
+		await page.waitForTimeout(600);
 		await tap(page, "Stick dead zone");
 		check((await words(page)).some((w) => /^Stick dead zone: (?!30)/.test(w.label)), `${size}: a slider of the menu moves`, await words(page));
 	}

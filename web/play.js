@@ -1052,6 +1052,7 @@ function start(msg) {
 	// A state holds the console and not a port's own variables, so a port
 	// keeps none and continues none.
 	if (PORT) msg = { ...msg, env: { ...portEnv(), ...msg.env }, keepState: false, resume: null };
+	if (phone) phone.keeps = !!msg.keepState;
 	if (netRoom !== null) {
 		msg = { ...msg, env: { ...msg.env } };
 		msg.net = startNet(msg.env);

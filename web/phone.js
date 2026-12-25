@@ -168,6 +168,7 @@ export class Phone {
 		this.disc = null; // the running stored disc's name
 		this.rate = new Rate();
 		this.fast = false; // the game is fast-forwarded
+		this.keeps = false; // the run keeps its place (play.js start)
 		this.system = null; // the running disc's console: "ps1", "ps2" or null
 		this.items = []; // the library: {key, name (null: Insert a disc), free}
 		this.sel = null; // the selected one's key, or CONTINUE
@@ -1317,6 +1318,9 @@ export class Phone {
 		this.wake(false);
 		this.toast("");
 		this.quiet = 0;
+		// As many lines as when it is kept, a moment later: the buttons under it
+		// must not move away from a finger.
+		if (this.keeps && $("kept").hidden) this.keeping("Save in the game before you leave: your place is not kept yet.");
 		$("send").disabled = !this.host.hasGamedata();
 		this.open("menu", $("resume"));
 		this.takePicture();
@@ -1335,7 +1339,11 @@ export class Phone {
 
 	// A state of the run was kept (web/store-worker.js), or, null, none can be.
 	kept(state) {
-		$("kept").textContent = state ? "Your place is kept: you can close this page and continue later." : "Your place cannot be kept just now. Save in the game before you leave.";
+		this.keeping(state ? "Your place is kept: you can close this page and continue later." : "Your place cannot be kept just now. Save in the game before you leave.");
+	}
+
+	keeping(text) {
+		$("kept").textContent = text;
 		$("kept").hidden = this.state !== "play";
 	}
 
