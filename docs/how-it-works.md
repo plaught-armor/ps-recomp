@@ -163,7 +163,13 @@ the test server's signalling (`tests/wasi/serve.py --net`); the public
 page has no signalling server.
 
 With a finger as the main pointer (`?phone=1` or `0` says so for a test) the
-page is `web/phone.js`'s: a start screen, the play stage and a menu. Its
+page is `web/phone.js`'s: a library, the play stage and a menu. The library,
+its panels, the loading room and the touch controls' pictures are drawn by the
+launcher itself, built as `launcher.wasm`
+([launcher-module.md](launcher-module.md)); `web/launcher.js` is its host. The
+page draws only when it asks, and not at all while a game runs. The page's
+panels stay HTML, which the module is told of and which a press in it presses;
+without the module, or by `?launcher=0`, that HTML is what shows. Its
 touch pad (`web/pad.js`) is one more gamepad: each touch event writes the
 buttons and sticks into the control buffer's first pad slot, which a real
 gamepad takes when there is one. A picked disc is copied into the store by

@@ -81,7 +81,7 @@ const wide = (p) => p.f.evaluate(() => document.documentElement.scrollWidth - in
 	const text = await p.f.textContent("#text");
 	console.log(text.replace(/^/gm, "     | "));
 	check(!/WRONG|stopped:/.test(text) && /all of them right|every picture was right/.test(text), "every picture is the software GS's");
-	check((text.match(/chip ms: 16 rows [\d.]+, 16 squares [\d.]+, 8 rows [\d.]+, 8 squares [\d.]+, 16 all colours [\d.]+$/gm) ?? []).length === (scenes ? scenes.split(",").length : 6), "every way to draw has its time in every scene");
+	check((text.match(/chip ms: 8 by 4 [\d.]+, 8 by 8 [\d.]+, 16 by 4 [\d.]+, 16 by 8 [\d.]+, 8 by 4 all colours [\d.]+$/gm) ?? []).length === (scenes ? scenes.split(",").length : 6), "every way to draw has its time in every scene");
 	check((await wide(p)) <= 0, "no sideways scroll");
 	await p.page.screenshot({ path: path.join(shots, "result.png") });
 	await p.f.evaluate(() => (navigator.clipboard.writeText = async (t) => void (window.copied = t)));

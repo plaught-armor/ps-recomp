@@ -545,6 +545,12 @@ touch_apply :: proc(l: Pad_Layout, e: Touch_Event, now: u64) {
 				}
 				return
 			}
+			if f.analog {
+				if touch_analog != nil && pad_on_analog(l, p.x, p.y) {
+					touch_analog()
+				}
+				return
+			}
 			if f.screen && !f.dragging && e.ms - f.at <= TOUCH_TAP_MS {
 				port_call(.Tap, l, &f, f.start)
 			}

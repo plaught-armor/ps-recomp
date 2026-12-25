@@ -3,6 +3,7 @@
 // so the image is never read whole; a test page's URL is read by HTTP
 // Range requests; a stored disc (below) through OPFS sync access handles.
 
+import { opfsRoot } from "./own.js";
 import { dataFiles, Journal, notFound, recover } from "./store.js";
 
 export const fileReader = (f) => {
@@ -39,7 +40,7 @@ const STORE_SPARE = 256 << 20;
 const mib = (n) => `${Math.ceil(n / 2 ** 20)} MiB`;
 
 async function discsDir() {
-	return (await navigator.storage.getDirectory()).getDirectoryHandle(DISCS, { create: true });
+	return (await opfsRoot()).getDirectoryHandle(DISCS, { create: true });
 }
 
 // The names of the stored discs. A broken copy is skipped, not removed: it
@@ -195,6 +196,39 @@ async function fetchOk(url) {
 	const r = await fetch(url);
 	if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
 	return r;
+}
+
+// The stored disc `name`'s files, for a look into them (web/disc-info.js).
+export async function storedFiles(name) {
+	const files = [];
+	for await (const [file, h] of (await (await discsDir()).getDirectoryHandle(name)).entries()) {
+		if (h.kind === "file" && file !== MARK) files.push(await h.getFile());
+	}
+	return files;
+}
+
+// How many saves each memory card of a disc holds: dir is the disc's
+// directory in /data, "discs/<id>". A PS1 card is an image whose directory
+// marks the first block of each save (psx/bios/memcard.odin), a PS2 one a
+// directory with one for each save (ps2/iop/mcserv.odin).
+export async function cardSaves(dir) {
+	const out = [0, 0];
+	try {
+		let at = await opfsRoot();
+		for (const name of `data/${dir}/cards`.split("/")) at = await at.getDirectoryHandle(name);
+		for await (const [name, h] of at.entries()) {
+			const [, kind, n] = /^(slot|memcard)(\d)(?:\.mcd)?$/.exec(name) ?? [];
+			if (kind === "slot" && h.kind === "file") {
+				const b = new Uint8Array(await (await h.getFile()).slice(0, 16 * 128).arrayBuffer());
+				for (let f = 1; f < 16; f++) if (b[f * 128] === 0x51) out[n - 1]++;
+			} else if (kind === "memcard" && h.kind === "directory") {
+				for await (const e of h.values()) if (e.kind === "directory") out[n]++;
+			}
+		}
+	} catch {
+		// No card yet.
+	}
+	return out;
 }
 
 // The stored disc `name` for Wasi: {disc: Map of name -> reader, close()},

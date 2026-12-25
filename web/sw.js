@@ -28,13 +28,16 @@
 // and paths outside SHELL (test discs, the test server's POSTs and
 // signal queue), go to the network as they always did.
 //
-// A port's build (its COMMIT has a `+`, web/build.sh) may be served beside
-// the player's or another port's, on one origin, whose caches all scopes
-// share: its cache is named for its scope, and only its own are deleted.
-const PREFIX = COMMIT.includes("+") ? `ps-port-${new URL("./", self.location).pathname} ` : "ps-recomp-";
+// A port's build (its COMMIT has a `+`, web/build.sh) and a test version
+// (OWN, its name, else "") may be served beside the player's or another
+// port's, on one origin, whose caches all scopes share: its cache is named
+// for its scope, and only its own are deleted.
+const PREFIX = OWN || COMMIT.includes("+") ? `ps-port-${new URL("./", self.location).pathname} ` : "ps-recomp-";
 const CACHE = PREFIX + COMMIT;
 const CACHING = !COMMIT.includes("-dirty");
 const SCOPE = new URL("./", self.location).pathname;
+// The one file the page can do without: it has a library of its own then.
+const SPARE = "launcher.wasm";
 const CHECK_MS = 2000;
 let stale = false;
 
@@ -61,7 +64,9 @@ self.addEventListener("install", (e) => {
 	e.waitUntil((async () => {
 		// addAll stores nothing unless every fetch is ok.
 		const cache = await caches.open(CACHE);
-		await cache.addAll(SHELL.map((name) => new Request(name, { cache: "reload" })));
+		const fresh = (name) => new Request(name, { cache: "reload" });
+		await cache.addAll(SHELL.filter((name) => name !== SPARE).map(fresh));
+		if (SHELL.includes(SPARE)) await cache.add(fresh(SPARE)).catch(() => {});
 		const commit = (await (await cache.match("commit.txt")).text()).trim();
 		if (commit !== COMMIT) {
 			await caches.delete(CACHE);

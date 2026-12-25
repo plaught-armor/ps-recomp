@@ -10,8 +10,8 @@ foreign import ps_band "system:ps_band"
 foreign ps_band {
 	// Give a consumer the stream's control block at ctl (docs/gs-stream.md):
 	// it sets ctl.consumer to 1 before or after this returns true. false when
-	// the host has none. In ps_band, the module every host of a wasm build
-	// already gives (web/band.js).
+	// the host has none. nil: only whether there is one now. In ps_band, the
+	// module every host of a wasm build already gives (web/band.js).
 	@(link_name = "gs_attach")
 	gss_host_attach :: proc(ctl: ^Gss_Ctl) -> b32 ---
 }
@@ -20,9 +20,14 @@ foreign ps_band {
 @(private)
 GSS_RING :: 1 << 21
 
+// Whether the host has a consumer now, for a run that began on the software
+// GS (PS_GSGPU=later).
+gss_live_ready :: proc() -> bool {return bool(gss_host_attach(nil))}
+
 // Streams to the host's consumer from now on, the software GS drawing
-// nothing. False, with nothing changed, when the host has none. bands: the
-// workers the software GS starts with if the consumer is lost later.
+// nothing: at the start, or later between two frames, its band workers
+// stopped then. False, with nothing changed, when the host has none. bands:
+// the workers the software GS starts with if the consumer is lost later.
 gss_live_start :: proc(bands: int) -> bool {
 	gss_make()
 	if core.host_allocator.procedure != nil {context.allocator = core.host_allocator}
@@ -55,6 +60,7 @@ gss_live_start :: proc(bands: int) -> bool {
 		gss.ctl, gss.ring = nil, nil
 		return false
 	}
+	band_set(1)
 	gss_go()
 	return true
 }

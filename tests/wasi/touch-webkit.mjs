@@ -108,6 +108,10 @@ try {
 	// The start screen: a made-up disc is copied and listed.
 	await size(430, 900);
 	await call("POST", `${S}/url`, { url: `http://127.0.0.1:${PORT}/play.html?phone=1` });
+	await until("the launcher's library", `return !!document.querySelector("#phone.face") && [...document.querySelectorAll("#ph-list button")].some((b) => b.textContent === "Insert a disc")`);
+	const seen = await run(`const c = document.getElementById("ph-launcher"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; return [c.width, c.height, new Set(new Uint32Array(d.buffer)).size]`);
+	check(seen[2] > 500, "the launcher draws the page's library", seen);
+	await call("POST", `${S}/url`, { url: `http://127.0.0.1:${PORT}/play.html?phone=1&launcher=0` });
 	await until("the start screen", `return document.getElementById("ph-built").textContent.includes("Built")`);
 	await sleep(500);
 	await shot("start");

@@ -20,14 +20,14 @@ const SCENES = [
 	["heavy", "A crowd in fog, made up to be heavy"],
 ].filter(([id]) => !q.has("scenes") || q.get("scenes").split(",").includes(id));
 // Ways to draw the same picture (web/gs-gpu.js's options): the size of the
-// tiles a frame is cut into, whether a tile is walked in rows or in squares of
-// 4x4 pixels, and "all colours", which colours what later shapes hide too.
+// tiles a frame is cut into, of the cells in them whose pixels share a list
+// of shapes, and "all colours", which colours what later shapes hide too.
 const WAYS = [
-	["16 rows", {}],
-	["16 squares", { quads: true }],
-	["8 rows", { tile: 8 }],
-	["8 squares", { tile: 8, quads: true }],
-	["16 all colours", { late: false }],
+	["8 by 4", {}],
+	["8 by 8", { cell: 8 }],
+	["16 by 4", { tile: 16 }],
+	["16 by 8", { tile: 16, cell: 8 }],
+	["8 by 4 all colours", { late: false }],
 ].filter(([id]) => !q.has("ways") || q.get("ways").split(",").includes(id));
 // Shares of the work, to learn what the rest costs, in the scenes that differ
 // most: each needs shaders of its own.

@@ -207,7 +207,7 @@ from the jobs beside it.
 | `names` | `recomp --names`' pieces: the difflib port's ratio, matching blocks and opcodes equal Python difflib's, a body's relocated fields masked and its calls kept, canonical names, SDK versions from PsIIlib strings |
 | `gs_hw` | The Vulkan GS against the software GS, bit for bit, at scales 1 to 3, run twice each: sprites that sample the buffers they draw: the frame as CT32 (decoded, and too big to decode at scale 3), as PSMT8 through a CLUT, in region repeat, on the top pages wrapping to page 0, sampled past its buffer's width, and the depth buffer as a texture; and a decoded texture sampled again after PSMT8 rows uploaded over it at an odd width, and after one page of it uploaded again; and two sprites on one state, the second sampling what the first drew. Without a Vulkan device it prints `gs_hw: skip, no Vulkan device` and exits 0, which is a skip, not a pass |
 | `gs_band` | Banded software drawing on 1, 2, 4 and 8 workers against drawing in order, bit for bit, on random streams that reach each hazard that makes a join |
-| `gsgpu` | The WebGPU GS (`web/gs-gpu.js`) against recorded GS streams (`.gss`), every word of local memory and every picture, in Chromium with Playwright on SwiftShader; not in the block above, since it needs a browser and takes seconds a file. `node tests/gsgpu/run.mjs <.gss or folder>...`; `--specialize off`, `sync` (the default) or `async` picks the pipelines, `--soft` the integer f32 arithmetic, `--tile 16`, `--cell 8` and `--no-late` the ways of drawing `web/gs-gpu.js` lists, `--worker` goes through `web/gs-gpu-worker.js` and its ring, `--bench <frames>` times `web/gs-gpu-bench.js`. `edge.mjs <folder>` writes streams of the cases it draws in ways of their own, their results from `tests/gs_stream/gs.mjs`; `cpu.mjs` times the recording alone. `play.mjs <page dir> <disc.iso> <out dir>` plays a disc on the play page with the software GS and with the WebGPU GS and compares `PS_SHOT`'s pictures word for word; it fails when the pictures are black or the GPU did not draw them. SwiftShader needs up to half a minute a frame, so its `play.wasm` is built with `-define:PS_GSS_PATIENCE=600` |
+| `gsgpu` | The WebGPU GS (`web/gs-gpu.js`) against recorded GS streams (`.gss`), every word of local memory and every picture, in Chromium with Playwright on SwiftShader; not in the block above, since it needs a browser and takes seconds a file. `node tests/gsgpu/run.mjs <.gss or folder>...`; `--specialize off`, `sync` (the default) or `async` picks the pipelines, `--soft` the integer f32 arithmetic, `--tile 16`, `--cell 8` and `--no-late` the ways of drawing `web/gs-gpu.js` lists, `--worker` goes through `web/gs-gpu-worker.js` and its ring, `--bench <frames>` times `web/gs-gpu-bench.js`. `edge.mjs <folder>` writes streams of the cases it draws in ways of their own, their results from `tests/gs_stream/gs.mjs`; `cpu.mjs` times the recording alone. `check.mjs` puts faults into the shaders that the page's own check (`web/gs-gpu-check.js`) must find. `play.mjs <page dir> <disc.iso> <out dir>` plays a disc on the play page with the software GS and with the WebGPU GS and compares `PS_SHOT`'s pictures word for word; it fails when the pictures are black or the GPU did not draw them. SwiftShader needs up to half a minute a frame, so its `play.wasm` is built with `-define:PS_GSS_PATIENCE=600` |
 | `gsc` | The compute GS on Vulkan (`ps2/gs/gsc.odin`) against recorded GS streams (`.gss`, `.gss.gz`), every word of local memory and every picture. Not in the block above, since it needs the recordings: `gs_stream write <dir>`, `gsgpu/edge.mjs <dir>`. `odin build tests/gsc -collection:ps=.`, then `gsc <.gss or folder>...`; `--specialize off`, `sync` (the default) or `async` picks the pipelines, `--soft` the integer f32 arithmetic, `--cpu` times the recording alone. Any Vulkan 1.1 device does; without one, Mesa's lavapipe (`VK_ICD_FILENAMES`), and `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` checks its use |
 | `gs_stream` | The GS stream (docs/gs-stream.md) on random scenes of every primitive, format and test: a player that sees only the records leaves the software GS's memory and pictures, played from a recording and live, with every readback's bytes the same. Built for wasm32, `run.mjs` drains the ring on another thread with a consumer in JavaScript (`gs.mjs`), then loses it, and the software GS must draw on; then it runs once more on a host with no consumer |
 | `gs_texpack` | The texture pack's checks: every PS2 alpha from 0 to 0x80 survives a dump and a pack load; only file names in the pack's form (a texture format, a power-of-2 size up to 1024, a patch inside its texture) are read, any other is refused |
@@ -253,7 +253,7 @@ from the jobs beside it.
 | `psx_cdrom` | CD-ROM second response timing: each command's comes its full measured delay after the first is acknowledged (GetID, Stop, Pause from psx-spx; Init, ReadTOC, Standby, seeks from PCSX-Redux, seeks growing with distance); Pause's comes at once when the drive is paused, late while it reads, and later at single speed than at double |
 | `psx_cdrom_audio` | Sound the drive plays by itself, from an image made in the test: XA audio goes on past data sectors no program takes, and a CD-DA track plays its own samples with reports and ends with INT4 |
 | `psx_mdec` | The MDEC: a block ends at its last coefficient with no end code, and the data port gives a colour macroblock's four blocks one after the other where DMA1 gives its rows |
-| `psx_pads` | The controller ports through SIO0: a DualShock put in analog mode, its motors mapped, a second player on port 2, and a multitap polled all at once and a socket at a time |
+| `psx_pads` | The controller ports through SIO0: a DualShock put in analog mode, its motors mapped, a second player on port 2, and a multitap polled all at once and a socket at a time; the left stick presses the d-pad in digital mode, and in analog mode only in a port |
 | `psx_plain` | The plain interpreter (`PS_PLAIN`): the load delay slot, a program's own exception handler for an overflow and an unaligned load, both in delay slots, a BIOS call by a jump, and calls nested 100000 deep left by a jump |
 | `psx_pass_irq` | An interrupt pending as a frozen-time pass begins waits until the pass is over |
 | `psx_access_cycles` | The cycles a PS1 load or store off RAM, an mtc0 to SR and a syscall see, interpreted and learned alike, in the coroutine model, under FLAT and built for `wasi_wasm32` (`run.mjs`, Node 24 or newer, the learned function as wasm32 code): every instruction before it and its own, right after a label the block before falls into, in a delay slot, and as a load and the instruction after it |
@@ -714,7 +714,8 @@ node tests/launcher/run.mjs launcher.wasm <directory>
 
 `tests/wasi/pad.mjs` checks the touch pad's layout on 16 screens (every
 control in the safe area, 48 px or more, none over another or, upright, over
-the picture) and its sums, under Node alone. `tests/wasi/touch.mjs` drives
+the picture) and its sums, under Node alone; given a `launcher.wasm`, the same
+of the places the page has from it. `tests/wasi/touch.mjs` drives
 the page in Chromium's touch emulation (an iPhone 15 Pro's, an iPad's and a
 small Android's screen, both ways up) with host.wasm in place of play.wasm:
 several fingers at once, slides, the sticks' range, what reaches the control
@@ -806,7 +807,8 @@ play.wasm imports its memory, shared (web/build.sh), and a test built for
 wasi_wasm32 that a run.mjs runs takes the same flags, as a wasm32 native
 blob imports a shared memory (recomp/native/wasm.odin). With `PS_BANDS=n`
 above 1 the software GS's band workers run on a pool of n worker_threads
-(`tests/wasi/bandlink.mjs`), as the page's run on Workers (web/band.js);
+(`tests/wasi/bandlink.mjs`), as the page's run on Workers (web/band.js), and
+with `PS_CORES=2n` PS1's raster threads run on up to n of them;
 the hashes are the same at every n. With `PS_GSGPU=1` the consumer of
 `tests/gs_stream` draws from the GS stream instead, slowly
 (docs/gs-stream.md).
@@ -860,6 +862,44 @@ ways (hidden, pagehide, hidden from the open menu, hidden while the state
 before is written), ends the process once the run is held, and continues it
 from the start screen: `node tests/wasi/leave.mjs <page dir> out-leave
 <free disc that draws>...`.
+
+`tests/wasi/try.mjs` serves a normal player and a test version of it
+(`WEB_TRY`, docs/browser.md) from one plain static host, and does in each what
+a player does: each step leaves every file, setting, cached file and service
+worker of the other as it was, also after Remove, Forget and an update of
+either. It ends without a network. `node tests/wasi/try.mjs <normal dir>
+<test dir> out-try [<port dir>]`, with save.mjs's disc as out-try/save.iso.
+
+`tests/wasi/sticks.mjs` plays a PS1 disc that holds the DualShock in analog
+mode, one that leaves the pad alone and a PS2 disc: the touch pad has the
+right stick, L3, R3 and ANALOG each when the app's would (psx/host/touch.odin
+pad_mode_follow), the left stick walks in digital mode, ANALOG moves no part
+and takes the left stick from no finger, and the player's own places stay.
+`node
+tests/wasi/sticks.mjs <page dir> out-sticks <locked .cue> <free .cue> <PS2
+disc>`; the free disc is the PS1 homebrew without its pad set-up.
+
+`tests/wasi/renew.mjs` plays an earlier version of a free game, then has the
+site give a newer one: it takes the old one's place with the saves on its
+memory card, asks first when a place in the game would be lost, and plays the
+old one while the new cannot be fetched. `node tests/wasi/renew.mjs <test dir>
+<old disc> out-renew`.
+
+`tests/wasi/launcher.mjs` uses the page as the launcher draws it (launcher.wasm,
+[launcher-module.md](launcher-module.md)) on a phone's screen both ways up and
+in a desktop window. It writes down each call the page makes of the module, has
+`tests/launcher/replay` make them of the same launcher built natively, and
+compares that picture with the page's canvas, every point. It also tries
+the list of buttons a screen reader gets, the tab key, the file picker, a disc
+played and gone on from, every touch control, a start without a network, and a
+module that is missing or breaks:
+
+```sh
+odin build tests/launcher/replay -collection:ps=. -out:replay
+PLAYWRIGHT=<playwright's directory> node tests/wasi/launcher.mjs <a WEB_TRY and WEB_FREE build> ./replay out-launcher
+```
+
+The other tests of the phone's page use its HTML library, by `launcher=0`.
 
 `tests/wasi/state.mjs` checks the states Continue goes on from: a run that
 went on from one is the same machine, byte for byte on a PS1 disc, as one

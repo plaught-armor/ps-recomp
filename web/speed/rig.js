@@ -14,15 +14,15 @@ export const at = (list, share) => {
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function makeRig(canvas, shaders) {
-	const g = await GsGpu.make({ timestamps: true, canvas, shaders, specialize: "sync" });
+	const g = await GsGpu.make({ timestamps: true, canvas, shaders, specialize: "sync", cells: [4, 8] });
 	const i = g.info ?? {};
 	const done = () => g.device.queue.onSubmittedWorkDone();
 	const check = () => {
 		if (g.error) throw g.error;
 		if (g.lost) throw new Error("the graphics chip stopped answering");
 	};
-	// A way of drawing: gs-gpu.js's tile, quads, late and part.
-	const mode = (way) => Object.assign(g.opts, { tile: 16, quads: false, late: true, part: 0 }, way);
+	// A way of drawing: gs-gpu.js's tile, cell, late and part.
+	const mode = (way) => Object.assign(g.opts, { tile: 8, cell: 4, late: true, part: 0 }, way);
 	const frame = (scene, k) => {
 		const [from, to] = scene.frames[k % scene.frames.length];
 		const t = performance.now();
@@ -94,8 +94,12 @@ export async function makeRig(canvas, shaders) {
 		// drawing are made: how many seconds it took.
 		async warm(scene, way) {
 			mode(way);
-			g.writeVram(scene.before);
 			const t = performance.now();
+			g.opts.specialize = "ahead";
+			for (let k = 0; k < scene.frames.length; k++) frame(scene, k);
+			await g.settled();
+			g.opts.specialize = "sync";
+			g.writeVram(scene.before);
 			for (let k = 0; k < scene.frames.length; k++) {
 				frame(scene, k);
 				await done();

@@ -275,8 +275,8 @@ async function drive(name, b) {
 		await until("a third run starts", has("webport: run 3"));
 		await sleep(3000);
 		await b.kill();
-		await b.go("?phone=1");
-		await until("the phone's page has the port's name and options", () => b.js("return document.querySelector('#ph-home h1').textContent === 'Test port' && !!document.querySelector('#ph-home #port-options select')"));
+		await b.go("?phone=1&launcher=0");
+		await until("the phone's page has the port's name and options", () => b.js("return document.querySelector('#ph-home h1').textContent === 'Test port' && !!document.querySelector('#ph-opts #port-options select')"));
 		await b.shot(join(out, `${name}-phone.png`));
 		check(await b.js("return document.getElementById('ph-continue').hidden"), `${name}: nothing to continue from`);
 		await b.pick(OTHER, "#ph-disc");
@@ -284,6 +284,17 @@ async function drive(name, b) {
 		await b.js("document.getElementById('ph-play').click()");
 		await until("the wrong disc is refused on the phone's page", () => b.js("const n = document.getElementById('ph-problem'); return n.checkVisibility() && n.textContent.includes('TEST-00001') && n.textContent.includes('TEST-00002')"));
 		await b.shot(join(out, `${name}-phone-refused.png`));
+		// The same drawn by the launcher, and there to stay.
+		await b.go("?phone=1");
+		const says = (t) => `return [...document.querySelectorAll('#ph-list > *')].some((e) => e.textContent.includes('${t}'))`;
+		await until("the launcher draws the phone's page", () => b.js(says("Insert a disc")));
+		await b.pick(OTHER, "#ph-disc");
+		// Its own Play, by its Cancel: the library has one until it is drawn.
+		await until("a picked disc can be played there", () => b.js("return [...document.querySelectorAll('#ph-list button')].some((e) => e.textContent === 'Cancel') && !document.getElementById('ph-chosen').hidden"));
+		await b.js("[...document.querySelectorAll('#ph-list button')].find((e) => e.textContent === 'Play').click()");
+		await until("the wrong disc is refused there", () => b.js(says("TEST-00002")));
+		await sleep(2000);
+		check(await b.js(says("TEST-00002")), `${name}: and the page goes on saying so`);
 		await b.go();
 		await until("only the port's own disc is kept", () => b.js("const t = [...document.querySelectorAll('#stored button')].map((x) => x.textContent); return t.length === 2 && t[0].includes('port.iso')"));
 		await b.js("document.querySelector('#stored button').click()");

@@ -813,6 +813,7 @@ place :: proc "c" (w, h, top, right, bottom, left, density, size: f32, sticks: i
 	places[ui.Pad_Part.Hollow] = four(p.dpad)
 	places[ui.Pad_Part.Ring], places[ui.Pad_Part.Knob] = four(p.sticks[0]), four(p.sticks[1])
 	places[ui.Pad_Part.Body] = four(p.picture)
+	places[ui.Pad_Part.Analog] = four(p.analog)
 	places[len(ui.Pad_Part)] = {p.u, p.slack, 0, 0}
 	return &places
 }

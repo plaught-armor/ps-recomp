@@ -6,7 +6,10 @@
 //
 //     node tests/gsgpu/play.mjs <page dir> <disc.iso> <out dir>
 //         [--shots 60,120,...] [--seconds n] [--mode sw|gpu]... [--lose]
-//         [--no-webgpu] [--window] [--specialize off|async]
+//         [--no-webgpu] [--window] [--specialize off|async] [--later]
+//
+// --later: the game begins on the software GS, at its own speed, and the
+// WebGPU GS takes over once it is ready; shots must come after that, too.
 //
 // <page dir> is web/build.sh's out dir; on SwiftShader build play.wasm with
 // -define:PS_GSS_PATIENCE=600, or a slow frame counts as a lost GPU. Exits 1 when a picture differs or a
@@ -20,7 +23,7 @@ import path from "node:path";
 
 const [dir, disc, out, ...rest] = process.argv.slice(2);
 if (!out) throw new Error("usage: play.mjs <page dir> <disc.iso> <out dir> [options]");
-let shots = "60,120,180,240,300", seconds = 600, modes = [], lose = false, none = false, window_ = false, specialize = "off";
+let shots = "60,120,180,240,300", seconds = 600, modes = [], lose = false, none = false, window_ = false, specialize = "off", later = false;
 for (let i = 0; i < rest.length; i++) {
 	if (rest[i] === "--shots") shots = rest[++i];
 	else if (rest[i] === "--seconds") seconds = +rest[++i];
@@ -28,6 +31,7 @@ for (let i = 0; i < rest.length; i++) {
 	else if (rest[i] === "--specialize") specialize = rest[++i];
 	else if (rest[i] === "--no-webgpu") none = true;
 	else if (rest[i] === "--lose") lose = true;
+	else if (rest[i] === "--later") later = true;
 	else if (rest[i] === "--window") window_ = true;
 	else throw new Error(`unknown option ${rest[i]}`);
 }
@@ -81,8 +85,9 @@ for (const mode of modes) {
 	const q = new URLSearchParams({ test: "1", store: "url", input: "0", seconds: String(seconds), disc: `disc/${discName}` });
 	const last = Math.max(...shots.split(",").map(Number));
 	for (const e of window_ ? [] : ["PS_HEADLESS=1", `PS_SHOT=${shots}`, `PS_FRAMES=${last + 1}`]) q.append("env", e);
+	if (later) q.append("env", "PS_PACE_FROM=1");
 	if (mode === "gpu") {
-		q.set("gpu", "1");
+		q.set("gpu", later ? "later" : "1");
 		q.set("gpuopts", JSON.stringify({ specialize }));
 		q.set("gpuwait", "300000"); // SwiftShader compiles slowly
 	}

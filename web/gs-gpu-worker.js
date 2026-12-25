@@ -3,13 +3,18 @@
 // runs it on web/gs-gpu.js and answers readbacks and frames. The canvas is
 // an OffscreenCanvas, so no picture passes through the page.
 //
-// Messages in: {make: {canvas, opts}}, then {run: {memory, control}} once the
+// Messages in: {make: {canvas, opts, check}}, then {run: {memory, control}} once the
 // module asks for a consumer: its memory and the control block's byte address
 // (web/gs-gpu-page.js); {start: {memory, control, canvas, opts}}: both at
 // once; {size: {w, h}}: the canvas's size in device pixels;
-// {view: {aspect, filter}}; {stop}; {lose}, for tests. Out: {ready: info}, {failed: message}
+// {view: {aspect, filter}}; {stop}; {lose}, for tests; {capture: port}: the
+// picture shown, {w, h, data} or null, to that port. check: it draws the
+// check's scenes first (web/gs-gpu-check.js). Out: {checked: what is wrong or
+// "", ms}, {ready: {info, probed, soft, makeMs, checkMs}}, {failed: message}
 // (WebGPU missing or lost: the producer is told through the control block and
-// goes back to the software GS), {stats} each STATS_MS, {stopped}.
+// goes back to the software GS), {stats} at the first frame and then each
+// STATS_MS, {stopped}.
+import { check as checkScenes } from "./gs-gpu-check.js";
 import { GsGpu, OP, VRAM_WORDS } from "./gs-gpu.js";
 
 const MAGIC = 0x31525347; // "GSR1"
@@ -82,6 +87,10 @@ async function run(sab, control) {
 	const stop = new Set([OP.READBACK, OP.SCANOUT, OP.FRAME]);
 	let tail = Atomics.load(ctl, C.TAIL) >>> 0;
 	let frames = 0, shown = 0, busy = 0, since = performance.now();
+	const first = since;
+	// Of the frames finished: how many, and the time from handing one to the
+	// graphics chip to its end, the longest and the sum since the last stats.
+	let finished = 0, ended = 0, sum = 0, longest = 0;
 	Atomics.store(ctl, C.CONSUMER, ATTACHED);
 	Atomics.notify(ctl, C.CONSUMER);
 	postMessage({ attached: true });
@@ -119,13 +128,22 @@ async function run(sab, control) {
 		} else if (op === OP.FRAME) {
 			gs.submit();
 			frames++;
-			gs.device.queue.onSubmittedWorkDone().then(() => reply(C.FRAME, seq), die);
+			const sent = performance.now();
+			gs.device.queue.onSubmittedWorkDone().then(() => {
+				const ms = performance.now() - sent;
+				finished++;
+				ended++;
+				sum += ms;
+				longest = Math.max(longest, ms);
+				reply(C.FRAME, seq);
+			}, die);
 		}
 		busy += performance.now() - t;
-		if (performance.now() - since > STATS_MS) {
-			postMessage({ stats: { frames, busyMs: busy, ms: performance.now() - since, ...gs.stats } });
-			since = performance.now();
-			busy = 0;
+		if (performance.now() - since > STATS_MS || (frames === 1 && op === OP.FRAME)) {
+			const now = performance.now();
+			postMessage({ stats: { t: now - first, frames, finished, busyMs: busy, ms: now - since, chipMs: ended ? sum / ended : null, chipMaxMs: longest, ...gs.stats } });
+			since = now;
+			busy = ended = sum = longest = 0;
 		}
 	}
 	if (!dead) {
@@ -137,17 +155,25 @@ async function run(sab, control) {
 
 const shared = (memory) => (memory instanceof SharedArrayBuffer ? memory : memory.buffer);
 
-async function make(canvas, opts) {
+async function make(canvas, opts, check = false) {
+	const t = performance.now();
 	gs = await GsGpu.make({ ...opts, canvas, onError: die });
+	const made = performance.now();
+	if (check && !dead) {
+		const checked = await checkScenes(gs);
+		if (dead) return;
+		postMessage({ checked, ms: performance.now() - t });
+		if (checked !== "") return;
+	}
 	if (dead) return;
 	const i = gs.info;
-	postMessage({ ready: { info: [i?.vendor, i?.architecture].filter(Boolean).join(" "), probed: gs.probed, soft: gs.soft } });
+	postMessage({ ready: { info: [i?.vendor, i?.architecture].filter(Boolean).join(" "), probed: gs.probed, soft: gs.soft, makeMs: Math.round(made - t), checkMs: check ? Math.round(performance.now() - made) : null } });
 }
 
 onmessage = async ({ data }) => {
 	try {
 		if (data.make) {
-			await make(data.make.canvas, data.make.opts);
+			await make(data.make.canvas, data.make.opts, data.make.check);
 		} else if (data.run) {
 			await run(shared(data.run.memory), data.run.control);
 		} else if (data.start) {
@@ -160,6 +186,8 @@ onmessage = async ({ data }) => {
 			gs.view.canvas.height = data.size.h;
 		} else if (data.view && gs?.view) {
 			Object.assign(gs.view, data.view);
+		} else if (data.capture) {
+			data.capture.postMessage(dead || !gs ? null : await gs.readScreen());
 		} else if (data.lose) { // for tests: as a lost device
 			die(new Error("lost on request"));
 		} else if (data.stop) {

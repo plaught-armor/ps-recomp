@@ -1,12 +1,14 @@
 // The controller ports through SIO0 (psx/bios/sio.odin): a DualShock on port
 // 1 that a game switches to analog mode and whose motors it maps, a second
 // player on port 2, and a multitap once there are more than two, polled as
-// one (socket A asked for all four) and a socket at a time.
+// one (socket A asked for all four) and a socket at a time. The left stick is
+// the d-pad in digital mode, and in analog mode a port's alone.
 package main
 
 import "core:fmt"
 import "core:os"
 import bios "ps:psx/bios"
+import host "ps:psx/host"
 
 Player :: struct {
 	held:        u16,
@@ -42,6 +44,17 @@ talk :: proc(port: u32, send: ..u8) -> []u8 {
 		if bios.sio0_read(4, 4) & 0x80 == 0 {break}
 	}
 	return out[:]
+}
+
+// Whether the left stick, held up, presses the d-pad's Up too.
+steps :: proc(what: string, want: bool) {
+	host.pad_mode = bios.pad_mode
+	host.auto_stick = {0, -1}
+	held := host.pad_buttons()
+	if held != (0x1000 if want else 0) || host.sticks().left.y > -0.9 {
+		fmt.eprintfln("FAIL psx_pads: the left stick up, %s: %4x held, %v", what, held, host.sticks())
+		os.exit(1)
+	}
 }
 
 main :: proc() {
@@ -85,9 +98,13 @@ main :: proc() {
 	mode("let go", true, false)
 	bios.pad_analog_press(0)
 	mode("ANALOG", false, false)
+	steps("digital", true)
 	check(talk(0, 1, 0x42, 0, 0, 0), {0xff, 0x41, 0x5a, 0xf7, 0xbf}, "digital after ANALOG")
 	bios.pad_analog_press(0)
 	check(talk(0, 1, 0x42, 0, 0, 0)[:3], {0xff, 0x73, 0x5a}, "analog after ANALOG")
+	steps("analog", false)
+	host.stick_always_steps = true
+	steps("analog, a port's", true)
 
 	players[1] = {held = 0x0001, there = true}
 	check(talk(1, 1, 0x42, 0, 0, 0), {0xff, 0x41, 0x5a, 0xff, 0xfe}, "player 2 on port 2")

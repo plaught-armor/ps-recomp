@@ -71,13 +71,15 @@ import { gsGpuStart } from "./gs-gpu-page.js";
 import { isPhone, Phone } from "./phone.js";
 import { Present } from "./present.js";
 import { forget, storedNames } from "./readers.js";
+import { own, TRY } from "./own.js";
+import { drawing, tryCommit, tryGpu, tryShow } from "./try.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const test = params.get("test") === "1";
 // The phone's page (web/phone.js): its start screen, touch pad and menu. Null
-// with a mouse, where the page below is all.
-const phone = isPhone(params) ? new Phone() : null;
+// with a mouse, where the page below is all, but in a test version.
+const phone = isPhone(params) || (TRY && !test && params.get("phone") !== "0") ? new Phone(isPhone(params)) : null;
 const errors = [];
 const violation = (e) => errors.push(`csp: ${e.effectiveDirective} blocked ${e.blockedURI || "inline"}`);
 document.addEventListener("securitypolicyviolation", violation);
@@ -104,11 +106,16 @@ function scrollLog() {
 // SharedArrayBuffer.
 async function isolate() {
 	if (crossOriginIsolated) {
+		// Another build's worker, of a folder above this one, isolates this
+		// page too, but keeps none of it for offline: this folder's own takes
+		// the page over (sw.js claims it).
+		const by = navigator.serviceWorker?.controller;
+		if (by && by.scriptURL !== new URL("sw.js", location.href).href) navigator.serviceWorker.register("sw.js").catch((e) => errors.push(`service worker: ${e.message}`));
 		if (typeof SharedArrayBuffer === "function") return true;
 		// A reload cannot help: the browser withholds it even when isolated.
 		return refuse("The page is cross-origin isolated, but this browser does not provide SharedArrayBuffer");
 	}
-	const KEY = "ps-recomp-sw-reload";
+	const KEY = own("ps-recomp-sw-reload");
 	if (navigator.serviceWorker && !sessionStorage.getItem(KEY)) {
 		try {
 			await navigator.serviceWorker.register("sw.js");
@@ -447,9 +454,10 @@ const leftNote = (left) => left.length === 0 ? "" : `${left.length} function${le
 // A port's page (web/port.js) does the same for a disc just picked, whose
 // files are given: they are stored as the conversion reads them. A port's
 // first run is so converted too, its patches in it.
-function playStored(name, resume = null, files = null) {
+// carry: play-worker.js's.
+function playStored(name, resume = null, files = null, carry = null) {
 	let from = files ? { files, store: name } : { stored: name };
-	const play = () => start({ wasm: "play.wasm", args: [`/disc/${name}`], ...from, disc: name, keepState: true, resume });
+	const play = () => start({ wasm: "play.wasm", args: [`/disc/${name}`], ...from, disc: name, keepState: true, resume, carry });
 	if (commit === null) return play();
 	$("start").disabled = true;
 	for (const b of $("stored").querySelectorAll("button")) b.disabled = true;
@@ -493,7 +501,7 @@ function playStored(name, resume = null, files = null) {
 				$("start").disabled = false;
 				if (phone) {
 					$("port-note").hidden = true; // the phone's page says it in its own box
-					phone.refused(name, $("port-note").textContent);
+					phone.notThis(name, $("port-note").textContent);
 				}
 				return (files ? forget(name).catch(() => {}) : Promise.resolve()).then(showStored);
 			}
@@ -696,9 +704,14 @@ async function startAudio(rate) {
 
 let worker = null;
 let present = null;
-// ?gpu=1: the WebGPU GS draws PS2 games where the browser has it.
+// ?gpu=1: the WebGPU GS draws PS2 games where the browser has it, from their
+// first frame; gpu=later: once it is ready, as a test version does by itself
+// (web/try.js).
 const gpuWanted = params.get("gpu");
 let gpu = null; // web/gs-gpu-page.js's, for the run
+// How long a game's start waits for the graphics chip, at most (gpuhold= for
+// tests, in ms).
+const GPU_HOLD_MS = Number(params.get("gpuhold") ?? 6000);
 let done = null;
 let startedAt = 0; // performance.now() at start()
 let firstPresentMs = null; // from start() to the first frame seen
@@ -717,6 +730,10 @@ function onMessage({ data }) {
 		return;
 	}
 	if (data.audio !== undefined) return startAudio(data.audio);
+	if (data.saved !== undefined) return phone?.saved(data.saved);
+	if (data.carried !== undefined) return phone?.carried(data.carried);
+	if (data.bands !== undefined) return void (how.bands = data.bands);
+	if (data.compiled !== undefined) return void (how.compiled += data.compiled);
 	if (data.gamedata !== undefined) {
 		gamedata = data.gamedata;
 		$("send").disabled = false;
@@ -764,6 +781,15 @@ function onMessage({ data }) {
 	audioContext?.close();
 	audioContext = null;
 	phone?.ended(done, errors.at(-1));
+}
+
+const how = { bands: 0, compiled: 0 }; // what the play Worker said, for the speed line
+// The phone page's "Show speed" line: how the run keeps up, who draws, how
+// many threads the software GS has, and how much of the game's code is
+// compiled.
+function speedLine(rate) {
+	return `${Math.round(rate.fps)} fps, ${Math.round(rate.onTime)}% on time\n${gpu?.shown ? "graphics chip" : "processor"} draws, ` +
+		`threads: ${how.bands > 1 ? how.bands : "no"}, compiled: ${how.compiled > 0 ? how.compiled : "no"}`;
 }
 
 // The states the run has kept: how many, the last one's {frame, time, bytes,
@@ -854,18 +880,23 @@ function vuConvert({ exe, vu0, vu1, buffer, gen }) {
 
 // The run's history, a second an entry while it runs: {t: seconds since
 // start, fps: frames presented, ticks: tick calls, silent: audio frames
-// played as silence}. The last REPORT_SECONDS only.
+// played as silence, chip: frames the graphics chip finished, when it draws,
+// paused: the page held the run at the second's end}. The last REPORT_SECONDS only.
 const REPORT_SECONDS = 600;
 const history = [];
-const sample = { at: 0, frames: 0, ticks: 0, silent: 0 }; // the second so far
+const sample = { at: 0, frames: 0, ticks: 0, silent: 0, chip: 0 }; // the second so far
 
 function record(now) {
 	const frames = Atomics.load(new Int32Array(shared.present, 0, 4), PRESENT.FRAMES_WORD);
 	sample.ticks++;
 	if (now - sample.at < 1000) return;
 	if (history.length === REPORT_SECONDS) history.shift();
-	history.push({ t: Math.round((now - startedAt) / 1000), fps: frames - sample.frames, ticks: sample.ticks, silent: audioStats.silent - sample.silent });
-	Object.assign(sample, { at: now, frames, ticks: 0, silent: audioStats.silent });
+	const chip = gpu?.shown ? gpu.finished() : null;
+	history.push({
+		t: Math.round((now - startedAt) / 1000), fps: frames - sample.frames, ticks: sample.ticks, silent: audioStats.silent - sample.silent,
+		...(chip !== null && { chip: chip - sample.chip }), ...(phone?.paused && { paused: true }),
+	});
+	Object.assign(sample, { at: now, frames, ticks: 0, silent: audioStats.silent, chip: chip ?? 0 });
 }
 
 // Visible hitches. A new image is a tick whose frame() uploaded a texture:
@@ -1029,7 +1060,13 @@ function start(msg) {
 	$("start").disabled = true;
 	$("log").textContent = "";
 	const canvas = $("screen");
-	if (gpuWanted === "1") gpu = gsGpuStart({ screen: canvas, opts: test ? JSON.parse(params.get("gpuopts") ?? "{}") : {}, waitMs: test ? Number(params.get("gpuwait") ?? 30000) : undefined, log });
+	const byItself = gpuWanted === null && phone !== null && !test && netRoom === null;
+	const gpuLater = byItself || gpuWanted === "later";
+	// A game that starts while the graphics chip is checked would share the
+	// processor with that check, and stutter: it waits, but not for long.
+	const gpuUntil = byItself ? performance.timeOrigin + performance.now() + GPU_HOLD_MS : 0;
+	if (byItself) gpu = tryGpu({ screen: canvas, control: shared.control, system: phone.system, stallMs: Number(params.get("gpustall") ?? 0) || undefined, log, onState: (state) => phone.chip(state) });
+	else if (gpuWanted === "1" || gpuLater) gpu = gsGpuStart({ screen: canvas, later: gpuLater ? shared.control : null, opts: test ? JSON.parse(params.get("gpuopts") ?? "{}") : {}, waitMs: test ? Number(params.get("gpuwait") ?? 30000) : undefined, log });
 	present = new Present(canvas, shared.present);
 	canvas.focus();
 	phone?.started(canvas, gpu?.picture);
@@ -1041,7 +1078,7 @@ function start(msg) {
 	$("report").disabled = false;
 	const say = new MessageChannel();
 	say.port1.onmessage = onMessage;
-	worker.postMessage({ ...msg, ...shared, memoryMax, stateMs: KEEP_MS, page: say.port2, gpu: gpu?.port }, [say.port2, ...(gpu ? [gpu.port] : [])]);
+	worker.postMessage({ ...msg, ...shared, memoryMax, stateMs: KEEP_MS, page: say.port2, gpu: gpu?.port, gpuLater, gpuUntil }, [say.port2, ...(gpu ? [gpu.port] : [])]);
 	showStates();
 	for (const b of $("stored").querySelectorAll("button")) b.disabled = true;
 }
@@ -1065,7 +1102,11 @@ async function testState() {
 		store: storeInfo,
 		persisted,
 		states: { ...keptInfo },
-		gpu: gpu && { ready: gpu.ready, stats: gpu.stats },
+		gpu: gpu && gpu.report(),
+		draws: phone ? { ...drawing } : null, // who draws, and why the graphics chip does not
+		how: { ...how },
+		page: phone && phone.report(),
+		seconds: Math.round((performance.now() - startedAt) / 1000),
 		firstPresentMs,
 		convertMs,
 		convertLeft,
@@ -1109,6 +1150,7 @@ function issueReport(fit) {
 			`Isolated: ${crossOriginIsolated}, memory: ${memoryBucket() ?? "?"} GiB, first frame: ${firstPresentMs ?? "?"} ms, frames: ${Atomics.load(new Int32Array(shared.present, 0, 4), PRESENT.FRAMES_WORD)}`,
 			`Audio: ${audioContext?.state ?? "none"}, ${audioStats.silent} silent frames`,
 			`Disc read: ${storeInfo ? JSON.stringify({ ...storeInfo, name: undefined }).slice(0, 200) : "?"}`,
+			`Drawn by: ${gpu?.shown ? "the graphics chip" : `the processor (${drawing.why || drawing.state})`}, paused: ${phone?.paused ? "yes" : "no"}`,
 			`Exit: ${done ? JSON.stringify(done).slice(0, 200) : "running"}`,
 			"",
 			`Fps a second, fps x seconds (from t ${kept[0]?.t ?? 0} s): ${kept.map((r) => (r.n > 1 ? `${r.fps}x${r.n}` : r.fps)).join(" ")}`,
@@ -1259,8 +1301,10 @@ async function sendGamedata() {
 
 async function main() {
 	portShow(phone !== null);
+	if (phone) tryShow();
 	fetch("commit.txt").then((r) => (r.ok ? r.text() : "?")).then((t) => {
 		$("sha").textContent = t.trim();
+		if (phone) tryCommit(t.trim());
 		// A port's build adds its own version, `+<hash>` (web/build.sh).
 		commit = /^([0-9a-f]{40})(?:\+[0-9a-f]+)?$/.exec(t.trim())?.[1] ?? null;
 	});
@@ -1275,10 +1319,12 @@ async function main() {
 		playFiles: (list, resume) => playPicked(resume, list, false),
 		loadStates: (forget) => loadStates(forget).then(() => ({ list: states, stale: staleStates })),
 		ago,
-		image, canStore, saveReport, sendDialog,
+		image, canStore, saveReport, sendDialog, padType,
 		hasGamedata: () => gamedata !== null,
 		log: () => $("log").textContent,
-		capture: () => present?.capture(),
+		capture: async () => (await gpu?.capture()) ?? present?.capture(),
+		frames: () => Atomics.load(new Int32Array(shared.present, 0, 4), PRESENT.FRAMES_WORD),
+		speedLine,
 		redraw: () => (present = new Present($("screen"), shared.present)),
 	});
 	$("disc").addEventListener("change", (e) => pick(e.target.files));

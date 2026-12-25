@@ -28,7 +28,6 @@ package psx_render
 
 import "core:mem"
 import "base:intrinsics"
-import "core:os"
 import "core:sync"
 import "core:thread"
 import "core:time"
@@ -382,15 +381,11 @@ raster_spare :: proc(job: proc(band, bands: i32, data: rawptr), data: rawptr) {
 raster_pool :: proc() -> i32 {
 	if !raster.started {
 		raster.started = true
-		// Without threads (core.THREADS) one band, as on wasm, where the
-		// core count is 1: more would only run one after another.
+		// Without threads one band: more would only run one after another.
 		raster.bands = 1
-		if core.THREADS {
-			raster.threads = i32(clamp(os.get_processor_core_count() / 2, 1, MAX_THREADS))
-			raster.bands = raster.threads * BANDS_PER_THREAD
-			for _ in 0 ..< raster.threads {
-				thread.start(thread.create(raster_worker))
-			}
+		if POOL {
+			raster.threads = pool_start()
+			raster.bands = max(raster.threads * BANDS_PER_THREAD, 1)
 		}
 	}
 	return raster.bands
@@ -399,7 +394,7 @@ raster_pool :: proc() -> i32 {
 // Run job(i, bands, data) for i in 0 ..< n, on as many threads at once.
 @(private)
 raster_launch :: proc(job: proc(band, bands: i32, data: rawptr), data: rawptr, n: i32) {
-	if !core.THREADS || io.preload_child {
+	if raster.threads == 0 || io.preload_child {
 		// No pool threads (none started, or a forked child): run the jobs in
 		// turn.
 		for i in 0 ..< n {
@@ -454,7 +449,7 @@ fly_stats: struct {
 // target or the stream, drawn their own ways.
 @(private)
 raster_fly :: proc() -> bool {
-	if !core.THREADS || io.preload_child || io.events_frozen || gpu_vk.on || stream_on() || prim_queue.prim_n > 0 {
+	if !POOL || io.preload_child || io.events_frozen || gpu_vk.on || stream_on() || prim_queue.prim_n > 0 {
 		return false
 	}
 	if depth_walk.on || raster.touch.ghosts || len(raster.draws) == 0 && len(raster.wide) == 0 {
@@ -572,6 +567,13 @@ raster_fly_read :: #force_inline proc(x, y, w, h: i32) {
 	if raster.flying && fly_meets(x, y, w, h, false) {
 		raster_wait()
 	}
+}
+
+// Whether a batch is in flight that draws none of VRAM's pixels x, y, w x h,
+// at any resolution, and nothing else waits to be drawn: they can be read
+// while it goes on.
+raster_apart :: proc(x, y, w, h: i32) -> bool {
+	return raster.flying && !raster_queued() && !fly_meets(x, y, w, h, false)
 }
 
 // Before the CPU writes VRAM's pixels x, y, w x h: wait for the batch in
@@ -1000,8 +1002,9 @@ raster_run :: proc() {
 	raster.kept[raster.keep] = 0
 }
 
+// A pool thread's work, forever.
 @(private)
-raster_worker :: proc(_: ^thread.Thread) {
+raster_work :: proc() {
 	core.perf_thread()
 	for {
 		sync.sema_wait(&raster.go)
@@ -1149,13 +1152,14 @@ rect_issue :: proc(t: ^Target, e: ^Plot_Env, m: ^Prim_Mode, x, y, w, h, r, g, b,
 		if x0 > x1 || y0 > y1 {
 			return
 		}
+		k := t.shift // the area in t's pixels
 		d := Draw {
 			kind = .Rect,
 			env  = e^,
 			m    = m^,
 		}
 		d.rect = {x, y, w, h, r, g, b, u, v}
-		raster_queue(t, &d, x0, y0, x1, y1)
+		raster_queue(t, &d, x0 << k, y0 << k, ((x1 + 1) << k) - 1, ((y1 + 1) << k) - 1)
 		return
 	}
 	// Drawn now, outside a walk: after the batch in flight.
@@ -1182,13 +1186,14 @@ line_issue :: proc(t: ^Target, e: ^Plot_Env, m: ^Prim_Mode, a, b: Vertex) {
 		if x0 > x1 || y0 > y1 {
 			return
 		}
+		k := t.shift // the area in t's pixels
 		d := Draw {
 			kind = .Line,
 			env  = e^,
 			m    = m^,
 		}
 		d.line = {a, b}
-		raster_queue(t, &d, x0, y0, x1, y1)
+		raster_queue(t, &d, x0 << k, y0 << k, ((x1 + 1) << k) - 1, ((y1 + 1) << k) - 1)
 		return
 	}
 	// Drawn now, outside a walk: after the batch in flight.

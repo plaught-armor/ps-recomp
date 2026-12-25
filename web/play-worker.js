@@ -156,6 +156,10 @@ async function storeWorker(init) {
 // no store and no window; /data holds only seed (path -> bytes), and done
 // carries what the module wrote there as files.
 //
+// carry: the /data directory of an earlier version of the disc, whose memory
+// cards this one takes when it has none (web/wasi.js); {carried: its own}
+// says that it did.
+//
 // disc: the name the disc's states are kept under, with keepState: whether
 // the run keeps states to continue from (web/state.js), every stateMs (a
 // test's; else its own time). resume: the run to continue (web/store.js
@@ -165,16 +169,24 @@ async function storeWorker(init) {
 //
 // gpu: a MessagePort to the page's WebGPU GS (web/gs-gpu-page.js), which says
 // {ready} on it, true or false; when true the module streams its GS there
-// (PS_GSGPU, docs/gs-stream.md).
+// (PS_GSGPU, docs/gs-stream.md). gpuLater: the module does not wait for it:
+// the software GS draws until CONTROL.GPU_WORD is 1. It starts the game then,
+// or at gpuUntil (performance.timeOrigin's clock) if that comes first.
 //
 // useStore: a test run (test mode's convert=1) that loads and stores /data
 // as a normal run does, not one from an empty /data.
 //
+// bands: how many band workers can draw. compiled: so many functions of the
+// disc's own code run compiled from now on, more than before.
+//
+// saved: the run wrote one of its disc's memory cards, in this directory of
+// /data.
+//
 // failing, with error: the guest function a conversion was compiling when it
 // ended so, 0 for none (conversion in web/play.js).
 onmessage = async ({ data }) => {
-	const { wasm, args, env = {}, test = false, useStore = false, failSaves = true, control, audio, present, net: netBuffer, out = false, seed, disc: discName, stateMs, page, memoryMax, gpu = null } = data;
-	let { keepState = false, resume = null } = data;
+	const { wasm, args, env = {}, test = false, useStore = false, failSaves = true, control, audio, present, net: netBuffer, out = false, seed, disc: discName, stateMs, page, memoryMax, gpu = null, gpuLater = false, gpuUntil = 0, carry = null } = data;
+	const { keepState = false, resume = null } = data;
 	const gpuReady = gpu && new Promise((resolve) => {
 		gpu.onmessage = ({ data: m }) => resolve(m.ready === true);
 	});
@@ -328,6 +340,7 @@ onmessage = async ({ data }) => {
 				const ver = new TextEncoder().encode(String(n));
 				ops.unshift({ path: `${disc[1]}/${CARDS_VER}`, size: ver.length, parts: [[0, ver]] });
 				state?.cards();
+				postMessage({ saved: disc[1] });
 			}
 			const rec = front.put(ops);
 			writer.port.postMessage({ rec }, [rec.buffer]);
@@ -336,7 +349,8 @@ onmessage = async ({ data }) => {
 		// Learned code, then the native blob, is compiled in the pace sleep
 		// before the run first calls it (web/native.js warm); PS_WARM=0
 		// turns that off.
-		const native = new Native({ log: (text) => postMessage({ log: text }) });
+		const native = new Native({ log: (text) => postMessage({ log: text }), made: (functions) => postMessage({ compiled: functions }) });
+		if (!out) postMessage({ bands: bands === null ? 0 : nBands });
 		// The runtime's own raster procs go first: ps2/gs/warm_wasm.odin.
 		let gsWarm = null;
 		const idle = env.PS_WARM === "0" ? null : (deadline) => {
@@ -344,17 +358,14 @@ onmessage = async ({ data }) => {
 			native.warm(deadline);
 		};
 		let band = bands?.imports ?? NO_BAND;
-		if (gpu && memory && (await gpuReady)) {
-			env.PS_GSGPU ??= "1";
-			band = { ...band, gs_attach: (control) => {
-				gpu.postMessage({ memory, control });
+		if (gpu && memory && (gpuLater || (await gpuReady))) {
+			env.PS_GSGPU ??= gpuLater ? "later" : "1";
+			const word = new Int32Array(control);
+			band = { ...band, gs_attach: (block) => {
+				if (block === 0) return Atomics.load(word, CONTROL.GPU_WORD);
+				gpu.postMessage({ memory, control: block });
 				return 1;
 			} };
-			// The GS's memory is the GPU's then, and not in a state.
-			if (keepState) postMessage({ log: "gs: WebGPU: no place to continue from is kept in this run\n" });
-			if (resume) postMessage({ continued: { ok: false } });
-			keepState = false;
-			resume = null;
 		}
 		wasi = new Wasi({ args: [wasm.replace(/\.wasm$/, ""), ...args], env, disc: disc.disc, log, changed, idle });
 		// /data from the store (readers.js), but in test mode, whose runs start
@@ -365,6 +376,8 @@ onmessage = async ({ data }) => {
 				const files = await dataLoad();
 				stored = files.map(([path]) => path);
 				wasi.seed(files, true);
+				wasi.carry = carry;
+				wasi.carried = (dir) => postMessage({ carried: dir });
 				// A conversion that fails stores nothing (failSaves): its
 				// changes wait for its end. A run's go as they are made.
 				if (failSaves) {
@@ -401,6 +414,11 @@ onmessage = async ({ data }) => {
 		const tee = test ? (samples) => ring.push(samples.slice()) : null;
 		const sdl = out ? null : new Sdl({ control, audio, present, post: (m) => postMessage(m), tee });
 		if (sdl) sdl.keeper = state;
+		if (gpu && gpuLater) {
+			// All else is ready: what is left of the wait.
+			const left = gpuUntil - performance.timeOrigin - performance.now();
+			if (left > 0) await Promise.race([gpuReady, new Promise((resolve) => setTimeout(resolve, left))]);
+		}
 		instance = await WebAssembly.instantiate(module, {
 			...wasi.imports,
 			...(memory && { env: { memory } }),

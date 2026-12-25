@@ -535,6 +535,7 @@ export class GsGpu {
 		this.texSets = new Map();
 		this.pipes = new Map();
 		this.compiling = 0;
+		this.ownMax = Infinity; // own pipelines made at most (gs-gpu-check.js)
 		this.screenAt = 0; // which half of `screen` holds the last picture
 		this.shown = null;
 		this.unknownOps = new Set();
@@ -888,6 +889,7 @@ export class GsGpu {
 		const s = [k.a & ~k.da, k.b & ~k.db, k.da, k.db, +k.big | (+k.tri << 1) | (+k.snap << 2) | (+k.needF << 3) | (+k.needZ << 4), k.wide * k.tall, +k.late, k.part, k.cell].join();
 		let e = this.pipes.get(s);
 		if (!e) {
+			if (this.pipes.size >= this.ownMax) return fallback;
 			if (this.pipes.size >= MAX_PIPELINES * 4) this.pipes.clear();
 			this.pipes.set(s, (e = { uses: 0, pipe: null, state: 0 }));
 		}
