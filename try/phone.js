@@ -167,6 +167,8 @@ export class Phone {
 		this.busy = null; // the work shown: {stop}
 		this.disc = null; // the running stored disc's name
 		this.rate = new Rate();
+		this.fast = false; // the game is fast-forwarded
+		this.keeps = false; // the run keeps its place (play.js start)
 		this.system = null; // the running disc's console: "ps1", "ps2" or null
 		this.items = []; // the library: {key, name (null: Insert a disc), free}
 		this.sel = null; // the selected one's key, or CONTINUE
@@ -351,6 +353,10 @@ export class Phone {
 		tap("busy-stop", () => this.busy?.stop?.());
 		tap("busy-direct", () => this.busy?.direct?.());
 		tap("resume", () => (this.state === "ended" ? this.leave() : this.resume()));
+		tap("fast", () => {
+			this.speed();
+			this.resume();
+		});
 		tap("quit", () => this.quit());
 		tap("report", () => this.host.saveReport());
 		tap("send", () => this.host.sendDialog());
@@ -373,9 +379,9 @@ export class Phone {
 		$("menu-open").addEventListener("touchend", (e) => {
 			e.preventDefault();
 			const { clientX: x, clientY: y } = e.changedTouches[0], r = $("menu-open").getBoundingClientRect();
-			if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) this.pause();
+			if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) this.menu();
 		});
-		tap("menu-open", () => this.pause());
+		tap("menu-open", () => this.menu());
 		this.wireOptions(tap);
 		document.addEventListener("visibilitychange", () => this.visible(!document.hidden));
 		addEventListener("pagehide", () => this.visible(false));
@@ -1229,6 +1235,11 @@ export class Phone {
 		if (this.state !== "play") return;
 		const has = Atomics.load(this.host.ctl, CONTROL.PAD_WORD);
 		if (has) this.pad.setHas((has & 1) !== 0, (has & 2) !== 0);
+		const fast = Atomics.load(this.host.ctl, CONTROL.FAST_ON_WORD) === 1;
+		if (fast !== this.fast) {
+			this.fast = fast;
+			this.arrange();
+		}
 		this.pad.tick(now);
 		if (this.paused || !this.settings.speed) {
 			this.rate.pause();
@@ -1271,15 +1282,15 @@ export class Phone {
 		$("menu-open").classList.toggle("picked", this.pad.editing && this.pad.picked === "menu");
 		$("opacity").max = this.face && !L.portrait ? "0.6" : "1"; // as they are drawn
 		$("opacity").value = String(this.pad.settings.opacity[this.pad.orient()]);
-		if (!this.face) return;
+		$("menu-open").setAttribute("aria-label", this.fast ? "Normal speed" : "Menu");
+		if (!this.face) return void ($("menu-open").querySelector("span").textContent = this.fast ? "Normal speed" : "Menu");
 		// The Menu light and the pad's body are the launcher's too.
-		const { hw, hh, over } = L.menu, skin = (this.system === "ps1" ? 1 : 0) + (over || !pad ? 2 : 0), key = `${skin} ${hw} ${hh}`;
+		const { hw, hh, over } = L.menu, skin = (this.system === "ps1" ? 1 : 0) + (over || !pad ? 2 : 0), key = `${skin} ${hw} ${hh} ${this.fast}`;
 		if (key === this.painted) return;
 		this.painted = key;
-		const art = this.face.pad(19, 2 * hw * PAD_ROOM, 2 * hh * PAD_ROOM, skin, false);
+		const art = this.face.pad(this.fast ? 23 : 19, 2 * hw * PAD_ROOM, 2 * hh * PAD_ROOM, skin, false);
 		Object.assign(art.style, { width: `${2 * hw * PAD_ROOM}px`, height: `${2 * hh * PAD_ROOM}px` });
 		$("menu-open").replaceChildren(art);
-		$("menu-open").setAttribute("aria-label", "Menu");
 		$("body").replaceChildren(this.face.pad(20, 4, 4, skin & 1, false));
 	}
 
@@ -1297,6 +1308,7 @@ export class Phone {
 
 	pause() {
 		if (this.state !== "play" || this.paused) return;
+		$("fast").textContent = this.fast ? "Normal speed" : "Fast forward";
 		this.paused = true;
 		this.pauses.push([performance.now(), null]);
 		if (this.pauses.length > 100) this.pauses.shift();
@@ -1306,14 +1318,32 @@ export class Phone {
 		this.wake(false);
 		this.toast("");
 		this.quiet = 0;
+		// As many lines as when it is kept, a moment later: the buttons under it
+		// must not move away from a finger.
+		if (this.keeps && $("kept").hidden) this.keeping("Save in the game before you leave: your place is not kept yet.");
 		$("send").disabled = !this.host.hasGamedata();
 		this.open("menu", $("resume"));
 		this.takePicture();
 	}
 
+	// The pad's MENU: a game that is fast-forwarded is first back at its speed.
+	menu() {
+		if (this.fast && !this.paused) this.speed();
+		else this.pause();
+	}
+
+	// Fast-forward on or off (core/fast_wasm.odin), which arrange shows.
+	speed() {
+		Atomics.add(this.host.ctl, CONTROL.FAST_WORD, 1);
+	}
+
 	// A state of the run was kept (web/store-worker.js), or, null, none can be.
 	kept(state) {
-		$("kept").textContent = state ? "Your place is kept: you can close this page and continue later." : "Your place cannot be kept just now. Save in the game before you leave.";
+		this.keeping(state ? "Your place is kept: you can close this page and continue later." : "Your place cannot be kept just now. Save in the game before you leave.");
+	}
+
+	keeping(text) {
+		$("kept").textContent = text;
 		$("kept").hidden = this.state !== "play";
 	}
 
@@ -1363,7 +1393,7 @@ export class Phone {
 		$("menu-text").textContent = done.code === 0 ? "" : plain(lines);
 		$("menu-text").hidden = done.code === 0;
 		$("resume").textContent = "Back to your games";
-		for (const id of ["edit-open", "quit", "options", "menu-open"]) $(id).hidden = true;
+		for (const id of ["fast", "edit-open", "quit", "options", "menu-open"]) $(id).hidden = true;
 		$("send").disabled = !this.host.hasGamedata();
 		this.open("menu", $("resume"));
 	}

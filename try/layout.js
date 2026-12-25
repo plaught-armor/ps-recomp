@@ -31,6 +31,10 @@ export const CONTROL = {
 	// ANALOG button. Main bumps ANALOG_WORD as that is pressed.
 	PAD_WORD: 9,
 	ANALOG_WORD: 10,
+	// Fast-forward (core/fast_wasm.odin): main bumps FAST_WORD to switch it,
+	// and the Worker stores whether it is on.
+	FAST_WORD: 11,
+	FAST_ON_WORD: 14,
 	PADS: 64,
 	PAD_SIZE: 128,
 	PADS_MAX: 4,

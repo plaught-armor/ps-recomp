@@ -92,6 +92,8 @@ export class Sdl {
 		this.queue = []; // events: functions writing one into an SDL_Event
 		this.focus = 0;
 		this.padPage = null; // the module's pad_page
+		this.fastPage = null; // and its fast_page
+		this.fast = null; // FAST_WORD as it last took it
 		this.analog = 0; // ANALOG_WORD as it last took it
 		this.pads = Array.from({ length: CONTROL.PADS_MAX }, () => ({
 			connected: false, instance: -1, open: false, buttons: 0, axes: new Int16Array(PAD_AXES),
@@ -117,6 +119,7 @@ export class Sdl {
 		this.page = this.memory.grow(1) * 65536;
 		this.top = this.page + NUM_SCANCODES;
 		this.padPage = instance.exports.pad_page ?? null;
+		this.fastPage = instance.exports.fast_page ?? null;
 	}
 
 	u8() {
@@ -217,6 +220,13 @@ export class Sdl {
 			const n = Atomics.load(this.ctl, CONTROL.ANALOG_WORD);
 			Atomics.store(this.ctl, CONTROL.PAD_WORD, this.padPage(n - this.analog));
 			this.analog = n;
+		}
+		if (this.fastPage) {
+			// Off at first: a game continued from a kept place may have been fast.
+			const n = Atomics.load(this.ctl, CONTROL.FAST_WORD), odd = (n - (this.fast ?? n)) & 1;
+			const want = this.fast === null ? 0 : odd ? 1 - this.fastPage(-1) : -1;
+			Atomics.store(this.ctl, CONTROL.FAST_ON_WORD, this.fastPage(want));
+			this.fast = n;
 		}
 	}
 
