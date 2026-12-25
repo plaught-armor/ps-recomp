@@ -236,6 +236,7 @@ scanout :: proc() -> (w, h: int) {
 // nothing left to do.
 @(private)
 scanout_now :: proc(r: ^Scan_Regs) -> (w, h: int) {
+	hurry_vblank()
 	if !gss_on {return scanout_sw(r)}
 	gss.scan_on = false
 	w, h = scanout_sw(r)
@@ -290,7 +291,14 @@ scanout_sw :: proc(r: ^Scan_Regs) -> (w, h: int) {
 	rect.w, rect.h = w, h
 	if hw_on {
 		scan_ok = false
+		present := skip_present
+		skip_present ||= hurry.hide
 		hw_frame(rect.psm, rect.fbp, rect.fbw, rect.dbx, rect.dby, w, h)
+		skip_present = present
+		return
+	}
+	if hurry.hide {
+		scan_ok, scan_fresh = false, false
 		return
 	}
 	if gss_on {gss.scan, gss.scan_on = rect, true}

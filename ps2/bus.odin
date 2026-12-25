@@ -170,6 +170,8 @@ hw_write :: proc(addr: u32, v: u64, size: int) {
 		case 0x1080:
 			gs.state.siglbl = v
 			return
+		case 0x70, 0x90:
+			gs.hurry_flip(u32(o >> 5) & 1 ~ 1, v)
 		}
 		(^u64)(&mem.gsregs[o &~ 7])^ = v
 		return

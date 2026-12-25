@@ -87,6 +87,10 @@ public class PlayActivity extends SDLActivity {
     private static final int BACK_SKIP = 4;
     // The launcher's: go on with a check that was stopped.
     static final int BACK_CHECK = 5;
+    // Fast-forward from now on, or no longer.
+    private static final int BACK_FAST = 6;
+    // The hint for whether the game is fast-forwarded (core.FAST_HINT).
+    private static final String FAST_HINT = "PS_FAST";
     // The hint the game sets as it starts (core.BACK_HINT): Back asks the
     // player rather than closing the app.
     private static final String BACK_HINT = "PS_BACK_HOLDS";
@@ -190,8 +194,8 @@ public class PlayActivity extends SDLActivity {
         return new String[0];
     }
 
-    // In a game, Back holds the console and asks whether to go back to the
-    // library; in the launcher it closes what is open over the list, else
+    // In a game, Back holds the console and asks what the player wants: the
+    // library, a report, fast-forward; in the launcher it closes what is open over the list, else
     // the app, as SDL's does. targetSdk 35
     // keeps the system calling onBackPressed (predictive back is the default
     // only from targetSdk 36), on SDK 37 too. A back key reaching the
@@ -222,8 +226,15 @@ public class PlayActivity extends SDLActivity {
             return;
         }
         backDialog = Look.show(Look.builder(this)
-                .setTitle("Back to the library?")
-                .setMessage("Play since your last save is lost.")
+                .setTitle("Paused")
+                .setMessage("Going to the library ends the game: play since your last save is lost.")
+                .setView(Look.choice(this,
+                        SDLActivity.nativeGetHintBoolean(FAST_HINT, false) ? "Normal speed" : "Fast forward",
+                        () -> {
+                            AlertDialog asked = backDialog;
+                            backAnswer(BACK_FAST);
+                            asked.dismiss();
+                        }))
                 .setNegativeButton("Keep playing", (d, w) -> backAnswer(BACK_KEEP))
                 // The game is held until the report is closed.
                 .setNeutralButton("Save a report", (d, w) -> {
@@ -254,7 +265,8 @@ public class PlayActivity extends SDLActivity {
     private void backAnswer(int code) {
         backDialog = null;
         Log.i(TAG, code == BACK_LIBRARY ? "back: to the library"
-                : code == BACK_SKIP ? "back: next scene" : "back: keep playing");
+                : code == BACK_SKIP ? "back: next scene"
+                : code == BACK_FAST ? "back: another speed" : "back: keep playing");
         nativeBack(code);
     }
 

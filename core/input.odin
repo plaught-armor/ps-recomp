@@ -433,6 +433,7 @@ input_event :: proc(e: sdl.Event) {
 		if e.key.repeat == 0 {
 			device_used(.Keyboard)
 		}
+		fast_key(e.key)
 	case .CONTROLLERBUTTONDOWN:
 		device_pad_used(e.cbutton.which)
 	case .CONTROLLERAXISMOTION:

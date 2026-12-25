@@ -53,6 +53,7 @@ Gst_Kind :: enum u8 {
 	Packed, // a: kind | reg << 16 | (nreg & 15) << 20 | n << 32, b: REGS; n qwords follow
 	Q_Reset, // a GIFtag: Q = 1.0
 	Frame, // the GS stream's consumer runs what is there, a frame's end
+	Flip, // b: a DISPFB written (hurry_flip)
 	Scanout, // a vblank the EE's thread did not wait at (gsc_ahead_frame): its Scan_Regs fill the next SCANOUT_SLOTS
 }
 
@@ -155,6 +156,11 @@ gst_reset :: proc() {
 gst_temp :: proc() {
 	gst_push(u64(Gst_Kind.Temp) << 8, 0)
 	gst_flush()
+}
+
+@(private)
+gst_flip :: proc(v: u64) {
+	gst_push(u64(Gst_Kind.Flip) << 8, v)
 }
 
 // The compute GS ends its batch, records and submits: work for this thread, not
@@ -332,6 +338,9 @@ gst_run :: proc() {
 				t += 1
 			case .Frame:
 				gss.consume()
+				t += 1
+			case .Flip:
+				hurry_flip_back(s.b)
 				t += 1
 			case .Scanout:
 				r := (^Scan_Regs)(&gst.ring[(t + 1) & GST_MASK])^

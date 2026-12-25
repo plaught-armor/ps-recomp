@@ -81,6 +81,7 @@ Ctx :: struct {
 	a, b, c, d, fix:         u32,
 	pabe, fba, colclamp:     bool,
 	on_display:              bool, // FRAME FBP is a shown buffer
+	hurried:                 bool, // its draws are left out (hurry.odin)
 	// Whether pixel needs the stored frame pixel (DATE, FBMSK, a blend
 	// reading Cd or Ad, or an alpha fail keeping Ad) and the stored Z
 	// (GEQUAL or GREATER). Skipped reads are dead.
@@ -377,12 +378,14 @@ draw :: proc(kind, prim: u64) {
 	key := [2]u64{ctx_gen, prim & CTX_PRIM}
 	if key != ctx_key {
 		ctx_cur, ctx_key = decode_ctx(prim), key
+		hurry_ctx(&ctx_cur)
 		if !hw_on {tc_ctx(&tc_main, &ctx_cur)} // tc_draw is software only
 		band_ctx_new()
 		gss_ctx_new = true
 	}
 	c := &ctx_cur
 	if skip_on && c.on_display {return} // headless: a shown buffer, redrawn before it is read
+	if c.hurried {return}
 	if c.zte && c.ztst == 0 {return} // NEVER
 	if haz_on {haz_draw(c, kind)}
 	if hw_on {

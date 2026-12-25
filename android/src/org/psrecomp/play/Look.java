@@ -60,11 +60,7 @@ final class Look {
             if (button == null || button.getVisibility() != View.VISIBLE) {
                 continue;
             }
-            button.setTextColor(TEXT);
-            button.setAllCaps(false);
-            button.setBackground(states(c));
-            button.setMinHeight(points(c, 48));
-            button.setPadding(points(c, 16), 0, points(c, 16), 0);
+            plastic(c, button);
             ViewGroup.LayoutParams at = button.getLayoutParams();
             if (at instanceof LinearLayout.LayoutParams) {
                 ((LinearLayout.LayoutParams) at).setMargins(points(c, 5), points(c, 5), points(c, 5), points(c, 5));
@@ -76,6 +72,26 @@ final class Look {
             safe.requestFocus();
         }
         return d;
+    }
+
+    // A button of its own above a question's answers, for its setView.
+    static View choice(Context c, String text, Runnable then) {
+        Button button = new Button(c);
+        plastic(c, button);
+        button.setText(text);
+        button.setOnClickListener(v -> then.run());
+        LinearLayout row = new LinearLayout(c);
+        row.setPadding(points(c, 20), points(c, 12), points(c, 20), 0);
+        row.addView(button, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+
+    private static void plastic(Context c, Button button) {
+        button.setTextColor(TEXT);
+        button.setAllCaps(false);
+        button.setBackground(states(c));
+        button.setMinHeight(points(c, 48));
+        button.setPadding(points(c, 16), 0, points(c, 16), 0);
     }
 
     private static Drawable states(Context c) {

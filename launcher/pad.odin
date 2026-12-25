@@ -30,6 +30,7 @@ Pad_Part :: enum u8 {
 	Body, // the plain dark ground beside or below the picture
 	Analog, // the PS1 pad's ANALOG, its lamp dark
 	Analog_On, // and lit
+	Fast, // Menu's place while fast-forwarded: two arrows
 }
 
 Pad_Skin :: enum u8 {
@@ -185,7 +186,7 @@ part_fit :: proc(w, h: int, part: Pad_Part, held: bool) -> (f: Fit) {
 		f.k = min(long / 21, wide / 15)
 	case .L1, .R1, .L2, .R2:
 		f = {shape = .Slab, k = half.y / 20, high = 11, down = 6}
-	case .Select, .Start, .Menu, .Analog, .Analog_On:
+	case .Select, .Start, .Menu, .Analog, .Analog_On, .Fast:
 		f = {shape = .Slab, k = half.y / 13, high = 8, down = 4.5}
 	case .Ring:
 		f = {shape = .Ring, k = r / 45, high = 3}
@@ -347,6 +348,17 @@ part_ink :: proc(cv: Canvas, part: Pad_Part, ps1, over, held: bool) {
 		}
 		paint_triangle(cv, {o + f.dir * s, o - f.dir * s * 0.75 + side * s, o - f.dir * s * 0.75 - side * s}, mark)
 	case .Slab:
+		if part == .Fast {
+			for x in ([2]f32{-3.4, 4.6}) {
+				o, s := at + {x * f.k, 0}, 4.6 * f.k
+				if edged {
+					e := s + 1.6 * f.k
+					paint_triangle(cv, {o + {e, 0}, o + {-e * 0.75, e}, o + {-e * 0.75, -e}}, .Pad_Ink)
+				}
+				paint_triangle(cv, {o + {s, 0}, o + {-s * 0.75, s}, o + {-s * 0.75, -s}}, mark)
+			}
+			break
+		}
 		size := (14.4 if part <= .R2 else 10.5) * f.k
 		wide := 1.7 * f.half.x * f.k
 		if part == .Analog || part == .Analog_On {

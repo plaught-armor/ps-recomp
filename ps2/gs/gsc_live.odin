@@ -220,6 +220,7 @@ gsc_report :: proc(b: ^strings.Builder) {
 	fmt.sbprintfln(b, "Its thread waited %.1f ms a frame for the chip; read back %d times for the game, %d for colours, %d for copies; the game waited %.1f ms a frame for those",
 		f64(gsc_wait_ns) / 1e6 / n, gss_stats.rb_host, gss_stats.rb_clut, gss_stats.rb_copy, f64(gst_stats.wait_ns[.Readback]) / 1e6 / n)
 	if ahead.on {fmt.sbprintfln(b, "Shown two frames late %d times of %d", ahead.late, ahead.given)}
+	if frames, whole := hurry_counts(); frames > 0 {fmt.sbprintfln(b, "Hurried through %d frames, %d of them drawn", frames, whole)}
 }
 
 // Two lines on the device's work so far.

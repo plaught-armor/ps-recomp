@@ -65,6 +65,8 @@ kept: struct {
 	away_s:  f64,
 	dry:     int, // audio.stats.dry when last read
 	parts:   [REPORT_PARTS]f64, // the parts' totals when last read
+	fast_s:  f64, // seconds the player fast-forwarded, and the console's in them
+	fast_due: f64,
 }
 
 // A console's own: the names of the parts of a frame it times, "" for none,
@@ -94,6 +96,10 @@ report_frame :: proc(work, field: time.Duration, late: bool) {
 	if report_skipping {
 		s.skipped += 1
 		s.skip_s += gap / 1000
+		if fast_on {
+			kept.fast_s += gap / 1000
+			kept.fast_due += time.duration_seconds(field) * FAST_MAX
+		}
 	} else {
 		s.due += time.duration_seconds(field)
 	}
@@ -182,6 +188,7 @@ report_text :: proc(allocator := context.temp_allocator) -> string {
 		s := kept.stops[i % REPORT_STOPS]
 		fmt.sbprintf(&b, "%s %.0f ms at %s", ":" if i == max(kept.stopped - REPORT_STOPS, 0) else ",", s.ms, report_clock(s.at))
 	}
+	if kept.fast_s > 0 {fmt.sbprintf(&b, "\nFast-forwarded for %.0f s, at %.1f times the console's speed", kept.fast_s, kept.fast_due / kept.fast_s)}
 	if report_lines_hook != nil {
 		fmt.sbprintln(&b)
 		report_lines_hook(&b)

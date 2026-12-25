@@ -533,8 +533,9 @@ touch_apply :: proc(l: Pad_Layout, e: Touch_Event, now: u64) {
 			touch_fingers[slot] = {}
 			if f.menu {
 				// Slid off it, the finger thought better of it.
+				// Fast-forwarded, it is the way back to normal speed.
 				if touch_menu != nil && pad_on_menu(l, p.x, p.y) {
-					touch_menu()
+					if fast_on {fast_set(false)} else {touch_menu()}
 				}
 				return
 			}

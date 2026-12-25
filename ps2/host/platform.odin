@@ -507,6 +507,8 @@ vblank_work :: proc() {
 	}
 	shown_mark(.GS_WAIT, &mark)
 	vblank += 1
+	core.fast_script(u64(vblank))
+	gs.hurry_set(core.fast_on)
 	if gs.tex_hook_on {gs.tex_dump_frame()}
 	ev: sdl.Event
 	mark = time.tick_now()
@@ -578,7 +580,8 @@ vblank_work :: proc() {
 				if ok {px, src.w, src.h = raw_data(pic), i32(pw), i32(ph)}
 			}
 		}
-		if src.h > tex_h {
+		show := !core.fast_on || fast_show(px, !drawn && gs.scan_fresh)
+		if show && src.h > tex_h {
 			// A PAL picture past 512 lines.
 			if t := sdl.CreateTexture(ren, .ABGR8888, .STREAMING, gs.DISP_W, gs.DISP_H); t != nil {
 				sdl.DestroyTexture(tex)
@@ -590,14 +593,16 @@ vblank_work :: proc() {
 		// A screen scanout kept as it was is in the texture already, unless
 		// a frame since (a rerun) filled it without an upload.
 		// The row past the picture goes too: scaling blends the last one with it.
-		if drawn || gs.scan_fresh || tex_stale {sdl.UpdateTexture(tex, &{0, 0, gs.DISP_W, min(src.h + 1, tex_h)}, px, gs.DISP_W * 4)}
-		tex_stale = drawn
+		if show && (drawn || gs.scan_fresh || tex_stale) {sdl.UpdateTexture(tex, &{0, 0, gs.DISP_W, min(src.h + 1, tex_h)}, px, gs.DISP_W * 4)}
+		tex_stale = drawn || !show
 		shown_mark(.UPLOAD, &mark)
-		sdl.RenderClear(ren)
-		dst := picture_rect(ren)
-		sdl.RenderCopy(ren, tex, &src, &dst)
-		if core.touch_ui {touch_draw()}
-		sdl.RenderPresent(ren)
+		if show {
+			sdl.RenderClear(ren)
+			dst := picture_rect(ren)
+			sdl.RenderCopy(ren, tex, &src, &dst)
+			if core.touch_ui {touch_draw()}
+			sdl.RenderPresent(ren)
+		}
 		shown_mark(.FLIP, &mark)
 	} else if gs.scan_fresh {
 		tex_stale = true
@@ -683,6 +688,8 @@ vblank_work :: proc() {
 	// A quarter vblank late or more (the host took over 1.25 vblanks), the
 	// queue drains at the host's speed, not the clocks': hold the sound's
 	// drift learning, as at the resync.
+	core.report_skipping = core.fast_on
+	if core.fast_on {length, nudge = length / core.FAST_MAX, 0}
 	last = time.tick_add(last, length + nudge)
 	if work_mark != {} {core.perf_frame(time.tick_diff(work_mark, now), length + nudge, time.tick_diff(last, now) > 0)}
 	defer work_mark = time.tick_now()
@@ -692,6 +699,22 @@ vblank_work :: proc() {
 	}
 	core.perf_wait(last)
 	if cpu.prof_on || core.gamedata.on {stats_pace += time.tick_since(now)}
+}
+
+// Whether a fast-forwarded vblank goes to the window: a new picture (px moved, or
+// fresh) no oftener than a display shows one, and any now and then for the touch
+// controls over it.
+@(private = "file")
+fast_show :: proc(px: rawptr, fresh: bool) -> bool {
+	@(static) at: time.Tick
+	@(static) was: rawptr
+	@(static) new: bool
+	new ||= fresh || px != was
+	was = px
+	d := time.tick_since(at)
+	if d < 15 * time.Millisecond || !new && d < 100 * time.Millisecond {return false}
+	at, new = time.tick_now(), false
+	return true
 }
 
 // STATS=1: every STATS_FRAMES presented frames, host frame rate and the

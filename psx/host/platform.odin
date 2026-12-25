@@ -118,6 +118,10 @@ host: struct {
 	// one before (see instant_loading), and that picture's hash.
 	still:       u64,
 	still_hash:  u64,
+	// The player's fast-forward (core.fast_on): when a picture was last shown,
+	// and when its next vblank is due.
+	fast_shown:  time.Tick,
+	fast_due:    time.Tick,
 	// When the current fast-forward began, for the perf trace.
 	fast_start:  time.Tick,
 	fast_vblank: u64,
@@ -954,6 +958,12 @@ present :: proc() {
 	if .Perf in core.trace.active {
 		perf_report()
 	}
+	core.fast_script(cpu.presents)
+	if core.fast_on && !core.headless {
+		// As many as the display shows.
+		if time.tick_since(host.fast_shown) < 15 * time.Millisecond {return}
+		host.fast_shown = time.tick_now()
+	}
 	render_scale_apply()
 	render.wide_set(wide_columns())
 	cpu.host_wide = u32(render.wide_margin())
@@ -1196,7 +1206,7 @@ picture_still :: proc() {
 fast_forward :: proc() -> bool {
 	heard := keep_sound && host.sound_at != 0 && cpu.presents - host.sound_at <= SOUND_HOLD
 	loading := instant_loading && spu.cd_loading() && host.still >= STILL_PRESENTS && !heard
-	if (loading || skip_black && host.black && !heard && !spu.cd_audio() || skipping || hold_picture > 0) && !mdec.movie_playing() {
+	if core.fast_on || (loading || skip_black && host.black && !heard && !spu.cd_audio() || skipping || hold_picture > 0) && !mdec.movie_playing() {
 		if !host.fast {
 			host.fast_heard = 0
 			if .Perf in core.trace.active {
@@ -1268,7 +1278,7 @@ vblank_work :: proc() {
 		// With vsync the wait for the display is no work, and a frame is late
 		// when it missed the refresh it was due on.
 		core.report_skipping = host.fast || host.unpaced
-		core.perf_frame(max(work - host.shown_wait, 0), field, work > field * 5 / 4 if host.vsync else work > field)
+		core.perf_frame(max(work - host.shown_wait, 0), field / core.FAST_MAX if core.fast_on else field, work > field * 5 / 4 if host.vsync else work > field)
 		// The host is behind: the queue drains at its speed, not the clocks'.
 		if work > field * 5 / 4 {
 			core.audio_settle()
@@ -1298,6 +1308,11 @@ vblank_work :: proc() {
 	late_judge(unpaced)
 	vsync_update(!unpaced)
 	defer host.work_mark = time.tick_now()
+	if core.fast_on && !host.unpaced {
+		now := time.tick_now()
+		host.fast_due = time.tick_add(host.fast_due, time.Duration(io.cycles_ns(io.video.last)) / core.FAST_MAX)
+		if time.tick_diff(host.fast_due, now) > 0 {host.fast_due = now} else {core.perf_wait(host.fast_due)}
+	}
 	if unpaced {
 		return
 	}

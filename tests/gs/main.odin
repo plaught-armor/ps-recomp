@@ -5,6 +5,10 @@
 // rectangle reaches a shown buffer from base 0; a held display skips
 // nothing; display_reset clears the latch and a snapshot load does not; and
 // nothing is skipped while replays is set.
+// Fast-forward (hurry.odin): most frames are left out, each picture shown is a
+// whole frame and never an older one, a buffer drawn once is drawn, and normal
+// speed shows every frame again; a game that does not flip, or that reads local
+// memory back, has every frame drawn.
 // SIGNAL and LABEL: their IDs read back from SIGLBLID, which the EE can also
 // write; a SIGNAL masked in IMR sets CSR without interrupting, and an IMR
 // write that unmasks a CSR event still set interrupts then, once.
@@ -17,6 +21,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:slice"
+import "core:time"
 import "ps:core"
 import "ps:ps2"
 import "ps:ps2/gs"
@@ -33,7 +38,7 @@ fail :: proc(msg: string, args: ..any) {
 
 // Buffers in pages (2048 words; blocks are pages * 32), 64x64 PSMCT32.
 @(private = "file")
-A, B, C, Z :: 0x20, 0x40, 0x60, 0x100
+A, B, C, D, Z :: 0x20, 0x40, 0x60, 0x80, 0x100
 
 // Show page p on read circuit 1 at one vblank.
 @(private = "file")
@@ -85,8 +90,65 @@ flip :: proc() {
 @(private = "file")
 px :: proc(p: u32) -> u32 {return gs.read_raw(0, p * 32, 1, 4, 4)}
 
+// n frames of a game that draws its own number into C, then C into the buffer it
+// does not show, and flips (flips false: draws what it shows). They must be shown whole,
+// in order; how many were.
+@(private = "file")
+hurried :: proc(name: string, n: int, flips := true) -> (seen: int) {
+	@(static) frame: u64 = 0x1000
+	last: u32
+	for i in 0 ..< n {
+		frame += 1
+		at := u64(frame & 1 != 0 ? A : B) if flips else A
+		sprite(C, frame)
+		if i == n / 2 {
+			sprite(D, frame)
+			if u64(px(D)) != frame {fail("%s: a buffer drawn once was left out", name)}
+		}
+		sprite(at, 0, C * 32)
+		gs.hurry_flip(0, at | 1 << 9)
+		vblank(at)
+		if gs.scan_fresh {
+			seen += 1
+			got := gs.screen[4 * gs.DISP_W + 4] & 0xffffff
+			if got != u32(frame) || got <= last {fail("%s: frame %x shows %x, after %x", name, frame, got, last)}
+			last = got
+		}
+		time.sleep(time.Millisecond)
+	}
+	return
+}
+
+@(private = "file")
+hurry_test :: proc() {
+	sprite(D, 0)
+	gs.skip_readout, gs.skip_wanted = false, false
+	if n := hurried("normal speed", 20); n != 20 {fail("normal speed: %d frames of 20 shown", n)}
+	gs.hurry_set(true)
+	f0, w0 := gs.hurry_counts()
+	n := hurried("fast-forward", 300)
+	f1, w1 := gs.hurry_counts()
+	if n < 3 || n > 100 || f1 - f0 < 290 || w1 - w0 > 100 {fail("fast-forward: %d shown, %d drawn, of %d", n, w1 - w0, f1 - f0)}
+	gs.hurry_set(false)
+	hurried("slowing down", 10)
+	if n := hurried("normal speed again", 20); n != 20 {fail("normal speed again: %d frames of 20 shown", n)}
+	gs.hurry_set(true)
+	hurried("no flips", 10, flips = false)
+	if n := hurried("no flips", 20, flips = false); n != 20 {fail("no flips: %d frames of 20 shown", n)}
+	b: [16]u8
+	gs.readback(b[:])
+	hurried("read back", 10)
+	if n := hurried("read back", 60); n != 60 {fail("read back: %d frames of 60 shown", n)}
+	gs.hurry_set(false)
+	hurried("off", 10)
+	for p in ([?]u64{A, B, C, D}) {sprite(p, 0)}
+	gs.skip_readout, gs.skip_wanted = true, true
+}
+
 main :: proc() {
 	gs.state.write = gs.write
+	hurry_test()
+	gs.display_reset()
 	gs.skip_readout = true
 	gs.skip_wanted = true
 	vblank(A)

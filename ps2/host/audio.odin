@@ -30,7 +30,7 @@ audio_frame :: proc(push: bool, speed := 1.0) {
 	t := cpu.prof_start()
 	mix_frame(([^]i16)(raw_data(buf))[:n * 2])
 	cpu.prof_end(.MIX, t)
-	if push {core.audio_push(buf, speed)}
+	if push {core.audio_push(buf, speed, .Off if core.fast_on else .Paced)}
 }
 
 // The sources add into one wide buffer, saturated once into out, so a source

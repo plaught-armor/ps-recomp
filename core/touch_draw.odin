@@ -37,6 +37,7 @@ pad_art: struct {
 	keys: [12][2]Pad_Sprite,
 	// The menu's button, at rest and held.
 	menu: [2]Pad_Sprite,
+	fast: [2]Pad_Sprite, // in its place while fast-forwarded
 	// The ring a tap on the picture leaves.
 	mark: Pad_Sprite,
 	// ANALOG, dark and lit, and each held.
@@ -302,6 +303,9 @@ pad_art_ready :: proc(ren: ^sdl.Renderer, l: Pad_Layout, picture: sdl.Rect) -> (
 		for &s, held in pad_art.menu {
 			s = part_sprite(.Menu, m[0], m[1], {m[2], m[3]}, on(picture, m[0], m[1], m[2], m[3]), u, held == 1)
 		}
+		for &s, held in pad_art.fast {
+			s = part_sprite(.Fast, m[0], m[1], {m[2], m[3]}, on(picture, m[0], m[1], m[2], m[3]), u, held == 1)
+		}
 	}
 	if a := l.analog; a != {} {
 		for &pair, lit in pad_art.analog {
@@ -343,11 +347,12 @@ pad_art_ready :: proc(ren: ^sdl.Renderer, l: Pad_Layout, picture: sdl.Rect) -> (
 
 // Every sprite pad_art holds.
 @(private = "file")
-pad_sprites :: proc() -> (all: [2 * (len(pad_art.keys) + len(pad_art.arms)) + 15]Pad_Sprite) {
+pad_sprites :: proc() -> (all: [2 * (len(pad_art.keys) + len(pad_art.arms)) + 17]Pad_Sprite) {
 	all[0], all[1], all[2] = pad_art.mark, pad_art.ring, pad_art.knob
 	all[3], all[4] = pad_art.menu[0], pad_art.menu[1]
 	all[5], all[6], all[7], all[8] = pad_art.analog[0][0], pad_art.analog[0][1], pad_art.analog[1][0], pad_art.analog[1][1]
-	n := 9
+	all[9], all[10] = pad_art.fast[0], pad_art.fast[1]
+	n := 11
 	for s in pad_art.sticks {
 		all[n], all[n + 1], all[n + 2] = s.ring, s.cap[0], s.cap[1]
 		n += 3
@@ -411,7 +416,7 @@ pad_draw :: proc(l: Pad_Layout, held: Buttons, opacity: f32) {
 		menu |= 1 if f.down && f.menu else 0
 		analog |= 1 if f.down && f.analog else 0
 	}
-	pad_sprite_draw(pad_art.menu[menu], opacity)
+	pad_sprite_draw(pad_art.fast[menu] if fast_on else pad_art.menu[menu], opacity)
 	pad_sprite_draw(pad_art.analog[1 if touch_sticks && !touch_left_only else 0][analog], opacity)
 	if !touch_sticks {
 		return

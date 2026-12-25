@@ -6,7 +6,7 @@ import "core:time"
 import sdl "vendor:sdl2"
 
 // Android's Back in a game (PlayActivity.onBackPressed) asks the player
-// "Back to the library?" and holds the console while they answer. Java
+// what they want: the library, a report, fast-forward. It holds the console while they answer. Java
 // pushes BACK_EVENT on its own thread (play/main_android.odin nativeBack),
 // as SDL_PushEvent allows: code Hold at once, then the answer, Keep or
 // Library. The console's event loop reads it with the others (back_hold).
@@ -22,6 +22,7 @@ Back :: enum i32 {
 	Close, // the launcher's: close what is open
 	Skip, // the phone check's: end this scene, go on with the next
 	Check, // the launcher's: go on with a check that was stopped
+	Fast, // keep playing, fast-forwarded or no longer (fast.odin)
 }
 
 // What back_hold did with an event: not Back's (None), held the console
@@ -112,6 +113,10 @@ back_hold :: proc(ev: sdl.Event) -> Back_Result {
 				return .Quit
 			}
 			if e.type == BACK_EVENT && e.user.code == i32(Back.Keep) {return .Resumed}
+			if e.type == BACK_EVENT && e.user.code == i32(Back.Fast) {
+				fast_set(!fast_on)
+				return .Resumed
+			}
 			if e.type == BACK_EVENT && (e.user.code == i32(Back.Library) || e.user.code == i32(Back.Skip)) {
 				perf_why("skipped" if e.user.code == i32(Back.Skip) else "back")
 				back_relaunch = true

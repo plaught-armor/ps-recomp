@@ -707,7 +707,7 @@ gss_replaced :: proc() {
 gss_frame :: proc(on: bool, r: Scan_Rect, regs: ^Scan_Regs) {
 	later := gss_live && gss.later != nil && gss.later()
 	if gss.any_dirty {gss_uploads()}
-	if !skip_present {
+	if !skip_present && !hurry.hide {
 		p := gss_rec(.Scanout, 26)
 		for i in 1 ..< 26 {p[i] = 0}
 		if on {

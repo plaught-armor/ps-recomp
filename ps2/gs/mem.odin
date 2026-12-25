@@ -483,6 +483,7 @@ transfer :: proc(data: []u8) {
 // or with none active, read 0.
 readback :: proc(dst: []u8) {
 	when ODIN_ARCH != .wasm32 {gst_join(.Readback)}
+	if !hurry.read {intrinsics.atomic_store(&hurry.read, true)}
 	t := &xfer
 	if t.active && t.out {
 		band_join()

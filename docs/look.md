@@ -278,8 +278,9 @@ the edge), everything but Select and Start is off the picture.
   the finger until lifted. A pad without sticks has none, nor L3 and R3.
 - **MENU** is in the middle: at the bottom between Select and Start upright, at
   the top on its side. It acts when the finger is lifted on it, and does what Android's
-  Back does in a game: the game waits, and the player is asked whether to go back
-  to the library.
+  Back does in a game: the game waits, and the player picks fast-forward, a
+  report or the library, or plays on. While the game is fast-forwarded it shows
+  two arrows instead, and brings back normal speed at once.
 - A port's own buttons ([porting](porting.md)) keep the d-pad and the picture
   where they were laid out for.
 
