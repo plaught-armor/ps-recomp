@@ -15,6 +15,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import ui "ps:launcher"
 import wasm "ps:launcher/wasm"
 
 out: strings.Builder
@@ -339,7 +340,7 @@ main :: proc() {
 			}
 			cut := f32(q >> 1 & 1) * 34 * d
 			p := ([^]u8)(wasm.place(sw, sh, cut, 0, 0, cut / 2, d, 1.1, i32(q >> 2 & 1)))
-			said("place", 0, p[:22 * 16], f64(sw), f64(sh), f64(cut), 0, 0, f64(cut / 2), f64(d), 1.1, f64(q >> 2 & 1))
+			said("place", 0, p[:(len(ui.Pad_Part) + 1) * 16], f64(sw), f64(sh), f64(cut), 0, 0, f64(cut / 2), f64(d), 1.1, f64(q >> 2 & 1))
 		}
 		rows("version", "", wasm.version)
 		rows("heading", "", wasm.heading)

@@ -187,10 +187,10 @@ size. Flags are a sum: 1 chosen, 2 cannot be chosen, 4 on, 8 the Bad colour.
 `place` gives their places on a screen of `w` by `h` with a safe area's insets,
 in any one unit; `density` is how many of it are in a CSS pixel (1 when it is
 the CSS pixel), `size` the player's own size of the controls, `sticks` 0 for a
-pad that has none. It returns the address of 24 rows of four `f32`: a middle x
+pad that has none. It returns the address of 25 rows of four `f32`: a middle x
 and y, half the width, half the height. The rows are by the kinds below, but 16 is
 the whole d-pad, 17 the left stick's ring and 18 the right's, and 20 the game's
-picture. No size: not shown. Row 23 is the pixels of one of the look's sizes, and
+picture. No size: not shown. Row 24 is the pixels of one of the look's sizes, and
 how far outside a part a finger still has it.
 
 `pad` gives a part's picture, in the size asked, which must leave room for its
@@ -210,6 +210,7 @@ more than 1), and let the page stretch it. That is the look, and quick.
 | 19 | the Menu button |
 | 20 | the ground beside or under the picture, one colour |
 | 21, 22 | the PS1 pad's ANALOG, its lamp dark, lit |
+| 23 | the Menu button while the game is fast-forwarded: two arrows |
 
 `skin` 0 is black (a PS2 disc), 1 light grey (a PS1 disc); add 2 when it
 touches the picture. `held` 1 is pressed.

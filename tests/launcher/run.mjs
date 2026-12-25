@@ -32,7 +32,7 @@ for (const line of readFileSync(dir + "/calls.txt", "utf8").trim().split("\n")) 
 	if (name === "size") size = [m.width(), m.height()];
 	let same = got === want;
 	if (name === "words") same = Buffer.from(m.memory.buffer, got, m.words_len()).equals(data);
-	if (name === "place") same = Buffer.from(m.memory.buffer, got, 22 * 16).equals(data);
+	if (name === "place") same = Buffer.from(m.memory.buffer, got, data.length).equals(data);
 	if (name === "pad") same = createHash("sha256").update(new Uint8Array(m.memory.buffer, got, args[1] * args[2] * 4)).digest().equals(data);
 	if (same && name === "draw") {
 		shots++;

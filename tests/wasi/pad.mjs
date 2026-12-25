@@ -81,7 +81,7 @@ if (wasm) {
 	m.init(0);
 	const places = (w, h, safe, size) => {
 		const all = new Float32Array(m.memory.buffer, m.place(w, h, safe.top, safe.right, safe.bottom, safe.left, 1, size, 1), 96);
-		return Array.from({ length: 24 }, (_, i) => [...all.subarray(4 * i, 4 * i + 4)]);
+		return Array.from({ length: 25 }, (_, i) => [...all.subarray(4 * i, 4 * i + 4)]);
 	};
 	for (const [name, w, h, safe] of SCREENS) for (const size of [0.8, 1, 1.3]) for (const [what, has] of HAS) {
 		const L = padLayout(w, h, safe, { ...DEFAULTS, size }, places, has), say = (t) => `${name}${what}, size ${size}, the launcher's: ${t}`;

@@ -28,7 +28,7 @@ export const PAD_ROOM = 1.4;
 // The controls are drawn as the consoles would have: with this many lines on
 // the screen's short side, a PS2 disc's and a PS1 disc's.
 const PAD_LINES = [560, 400];
-const PAD_ROWS = 24; // of place
+const PAD_ROWS = 25; // of place
 
 const text = new TextEncoder(), read = new TextDecoder();
 const flat = (s) => String(s).replace(/\s+/g, " ").trim();
