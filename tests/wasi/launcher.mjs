@@ -289,9 +289,20 @@ for (const size of Object.keys(SIZES)) {
 	check(await shows(page, "Your place is kept", 8000), `${size}: which says the place is kept`, await words(page));
 	await shot("menu");
 	if (touch) {
-		// Sideways it is under the menu's edge: brought into sight first.
-		await page.evaluate(() => [...document.querySelectorAll("#ph-list button")].find((e) => e.textContent.startsWith("Stick dead zone")).focus());
-		await page.waitForTimeout(600);
+		// Sideways it is under the menu's edge: a finger drags it into sight.
+		const { width, height } = SIZES[size].viewport;
+		if (width > height) {
+			const at = (k) => [{ x: width / 2, y: height * (0.8 - 0.4 * k) }];
+			await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at(0) });
+			for (let k = 1; k <= 10; k++) {
+				await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: at(k / 10) });
+				await page.waitForTimeout(30);
+			}
+			await page.waitForTimeout(300);
+			await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+			await page.waitForTimeout(600);
+			await shot("menu-dragged");
+		}
 		await tap(page, "Stick dead zone");
 		check((await words(page)).some((w) => /^Stick dead zone: (?!30)/.test(w.label)), `${size}: a slider of the menu moves`, await words(page));
 	}

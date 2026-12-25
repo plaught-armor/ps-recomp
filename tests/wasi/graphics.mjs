@@ -158,6 +158,28 @@ const CASES = {
 		check(await says(page, /frame 0: the host's GPU draws/, 60000) && !(await log(page)).includes("the check's pictures"), "held: the next start draws at once, with no check", await log(page));
 		return page;
 	},
+	// Fast-forwarded, most frames are not drawn: the chip shows whole ones, and
+	// goes on at normal speed after.
+	async fast() {
+		await open();
+		const page = await play(await library(`${STALL}&gpuhold=600000`));
+		check(await says(page, /frame 0: the host's GPU draws/, 60000), "fast: the graphics chip draws", await log(page));
+		check(await moves(page, "fast-before"), "fast: its picture moves");
+		const label = (l) => page.waitForFunction((l) => document.getElementById("ph-menu-open").ariaLabel === l, l, { timeout: LONG }).then(() => true, () => false);
+		const frames = async () => (await report(page)).gpu.stream.framesFinished;
+		await page.click("#ph-menu-open");
+		await page.click("#ph-fast");
+		check(await label("Normal speed"), "fast: it is fast-forwarded", await log(page));
+		const from = await frames();
+		check(await moves(page, "fast"), "fast: its picture moves meanwhile");
+		await page.waitForTimeout(8000);
+		check(await frames() > from, "fast: the chip finishes frames meanwhile", [from, await frames()]);
+		await page.click("#ph-menu-open");
+		check(await label("Menu"), "fast: one tap brings normal speed back", await log(page));
+		check(await moves(page, "fast-after"), "fast: its picture moves after");
+		check(!/software GS draws/.test(await log(page)), "fast: with the graphics chip still", await log(page));
+		return page;
+	},
 	// A graphics chip that is slow to say it is done, and to give memory back.
 	async slow() {
 		fault = (name, t) => (name === "gs-gpu-worker.js"
