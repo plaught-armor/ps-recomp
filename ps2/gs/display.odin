@@ -236,7 +236,7 @@ scanout :: proc() -> (w, h: int) {
 // nothing left to do.
 @(private)
 scanout_now :: proc(r: ^Scan_Regs) -> (w, h: int) {
-	hurry_vblank()
+	hurry_vblank(r)
 	if !gss_on {return scanout_sw(r)}
 	gss.scan_on = false
 	w, h = scanout_sw(r)

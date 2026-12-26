@@ -7,8 +7,9 @@
 // nothing is skipped while replays is set.
 // Fast-forward (hurry.odin): most frames are left out, each picture shown is a
 // whole frame and never an older one, a buffer drawn once is drawn, and normal
-// speed shows every frame again; a game that does not flip, or that reads local
-// memory back, has every frame drawn.
+// speed shows every frame again; the same for a game that copies each picture into
+// the one buffer it shows; a game that draws straight into it, or that reads
+// local memory back, has every frame drawn.
 // SIGNAL and LABEL: their IDs read back from SIGLBLID, which the EE can also
 // write; a SIGNAL masked in IMR sets CSR without interrupting, and an IMR
 // write that unmasks a CSR event still set interrupts then, once.
@@ -91,7 +92,7 @@ flip :: proc() {
 px :: proc(p: u32) -> u32 {return gs.read_raw(0, p * 32, 1, 4, 4)}
 
 // n frames of a game that draws its own number into C, then C into the buffer it
-// does not show, and flips (flips false: draws what it shows). They must be shown whole,
+// does not show, and flips (flips false: draws into what it shows). They must be shown whole,
 // in order; how many were.
 @(private = "file")
 hurried :: proc(name: string, n: int, flips := true) -> (seen: int) {
@@ -100,12 +101,12 @@ hurried :: proc(name: string, n: int, flips := true) -> (seen: int) {
 	for i in 0 ..< n {
 		frame += 1
 		at := u64(frame & 1 != 0 ? A : B) if flips else A
-		sprite(C, frame)
-		if i == n / 2 {
+		if flips {sprite(C, frame)}
+		if i == n / 2 && flips {
 			sprite(D, frame)
 			if u64(px(D)) != frame {fail("%s: a buffer drawn once was left out", name)}
 		}
-		sprite(at, 0, C * 32)
+		if flips {sprite(at, 0, C * 32)} else {sprite(at, frame)}
 		gs.hurry_flip(0, at | 1 << 9)
 		vblank(at)
 		if gs.scan_fresh {
@@ -115,6 +116,40 @@ hurried :: proc(name: string, n: int, flips := true) -> (seen: int) {
 			last = got
 		}
 		time.sleep(time.Millisecond)
+	}
+	return
+}
+
+// n frames of a game that shows A alone, as Okami does: a frame takes two vblanks,
+// half of it in each, in X or Y by turns, and is copied into A while the next one
+// is drawn, its lower half by way of another buffer. What A holds must be both
+// halves of one frame at each vblank, in order; how many were.
+@(private = "file")
+copied :: proc(name: string, n: int) -> (seen: int) {
+	X, Y, E :: 0xa0, 0xa2, 0xa4
+	@(static) frame: u64 = 0x5000
+	@(static) shown: u32
+	for i in 0 ..< n {
+		frame += 1
+		from, to: u64 = X, Y
+		if frame & 1 != 0 {from, to = Y, X}
+		sprite(A, 0, int(from) * 32)
+		sprite(E, 0, int(from + 1) * 32)
+		sprite(A + 1, 0, E * 32)
+		sprite(to, frame)
+		if i == n / 2 {
+			sprite(D, frame)
+			if u64(px(D)) != frame {fail("%s: a buffer drawn once was left out", name)}
+		}
+		for half in 0 ..< 2 {
+			if half == 1 {sprite(to + 1, frame)}
+			vblank(A)
+			got, low := px(A), px(A + 1)
+			if i > 0 && (got != low || got < shown || u64(got) >= frame) {fail("%s: frame %x shows %x and %x, after %x", name, frame, got, low, shown)}
+			if got != shown {seen += 1}
+			shown = got
+			time.sleep(time.Millisecond)
+		}
 	}
 	return
 }
@@ -132,6 +167,15 @@ hurry_test :: proc() {
 	gs.hurry_set(false)
 	hurried("slowing down", 10)
 	if n := hurried("normal speed again", 20); n != 20 {fail("normal speed again: %d frames of 20 shown", n)}
+	gs.hurry_set(true)
+	copied("copies", 20)
+	f0, w0 = gs.hurry_counts()
+	n = copied("copies", 300)
+	f1, w1 = gs.hurry_counts()
+	if n < 3 || n > 60 || n != w1 - w0 || f1 - f0 != 300 {fail("copies: %d shown, %d drawn, of %d", n, w1 - w0, f1 - f0)}
+	gs.hurry_set(false)
+	copied("copies slowing down", 10)
+	if n := copied("copies at normal speed again", 20); n != 20 {fail("copies at normal speed again: %d frames of 20 shown", n)}
 	gs.hurry_set(true)
 	hurried("no flips", 10, flips = false)
 	if n := hurried("no flips", 20, flips = false); n != 20 {fail("no flips: %d frames of 20 shown", n)}
