@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 25 December 2026, 06:35 UTC. It is updated, and the branches are
+Last updated 26 December 2026, 07:46 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -50,7 +50,7 @@ only a few percent: off, not merged.
 
 | Branch | What | State |
 |---|---|---|
-| `claude/one-version` | **Start from this one.** Everything in one: `phone-join`, `android-app`, `launcher-look`, `touch-close`, `phone-gsgpu` and `phone-try` (each row below says what it brought). New in it: fast-forward in the browser too (`core/fast_wasm.odin`, MENU), and the browser's menu no longer moves under a finger as "Your place is kept" appears | a10fa18. Test APK 1466 (cb5e9be, the same but for tests) given to the owner; the test page is the same commit (gh-pages bfc3150, only `try/`; `try/bof4` is still 0cea757). `tests/run.py`: 146 jobs right, `ps2_iop` fails only as root (`mc2 flush`). Browser checks right: launcher 92, touch 208, sticks 76, try 40, leave 24, renew 10, graphics, save, kill. Not yet tried on a phone. It holds card206, so it must not reach main or `phone-join` before the owner has played it |
+| `claude/one-version` | **Start from this one.** Everything in one: `phone-join`, `android-app`, `launcher-look`, `touch-close`, `phone-gsgpu` and `phone-try` (each row below says what it brought). New in it: fast-forward in the browser too (`core/fast_wasm.odin`, MENU), and the browser's menu no longer moves under a finger as "Your place is kept" appears | e4b99df. Test APK 1468 given to the owner; the test page is the same commit (gh-pages 0a19515, only `try/`; `try/bof4` is still 0cea757). On the owner's phone 1466 fast-forwarded Okami at only 1.5 times: it never flips but copies each picture into the one buffer it shows, so every frame was still drawn and its thread waited 8 ms a vblank for the GS. e4b99df leaves draws out there too (`hurry_copy` in ps2/gs/hurry.odin), right on four free discs made to copy; not yet tried with Okami. `tests/run.py`: 146 jobs right, `ps2_iop` fails only as root (`mc2 flush`). Browser checks right: launcher 92, touch 208, sticks 76, try 40, leave 24, renew 10, graphics, save, kill. It holds card206, so it must not reach main or `phone-join` before the owner has played it |
 | `claude/phone-join` | The engine and the web player with every finished part in it: saves, touch, the free discs, faster VU maths, ports as pages, the PS1 and PS2 fixes and the WebGPU GS | Done at 311398c and checked (`handoff/join.md`). Waits for the owner's playtest before main |
 | `claude/android-app` | The Android app, now drawing PS2 games on the graphics chip (the WebGPU GS's shaders on Vulkan 1.1) once a self-check on the phone passes, else in software | Done at edcf53b, a test APK given to the owner. 767 recorded scenes and 9 discs exact on software Vulkan. Since then, at 5608fac: a loop that polls GS_CSR is skipped (`tris` 10.3 to 5.7 ms a frame on Linux with the software GS, same pictures on three discs) and the phone check goes on after a scene however it ended; not run on Android yet. At 65c8691 arm64 runs VU and FPU code with the constants and registers x86-64 already kept: instructions a frame, whole player under qemu with the software GS, `tris` 108 to 48 million, `windward` 45 to 23. Counts, not times. `tests/vu_exact`: every VU op, mask and broadcast and the EE FPU give the same hash on arm64 as on x86-64, which equals the interpreter; seven PS2 discs have the same state and pictures. PS1 on arm64 was not checked. Edcf53b run on one phone: the free game and two of three stress scenes run at full speed (below). `tests/gs_hw` timed out after 300 s, no result |
 | `claude/phone-gsgpu` | The WebGPU GS | Done at 38d51db, off by default: `play.html?gpu=1` or `?gpu=exact`. Word-exact on a CPU stand-in for a GPU. Right on a real phone too, and fast enough for most scenes there (below) |
@@ -189,7 +189,7 @@ The machine was overloaded throughout, so treat its times as rough.
 
 ## Next
 
-1. The owner's report from fast-forwarding Okami on APK 1466: how fast it gets.
+1. The owner's report from fast-forwarding Okami on APK 1468: how fast it gets, and the line "Hurried through N frames", which 1466's lacked.
 2. The owner's playtest of `one-version`, with real discs, then main.
 3. Make frames that read themselves fast without losing exactness (rtt: 261 ms),
    and bring `fill` and `heavy` under 16.7 ms.
