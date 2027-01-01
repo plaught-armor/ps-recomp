@@ -141,6 +141,12 @@ main :: proc() {
 }
 ```
 
+A port can draw a picture of its own over the game's, such as a menu or a
+message: set `gs.overlay` (`gs "ps:ps2/gs"`) from `Boot.vblank`. It takes
+0xAARRGGBB pixels, a place and size in the window's own pixels, and how much
+to darken the game under it. Both renderers show it; `gs.overlay = {}` takes
+it away.
+
 ## Mods
 
 Mods hook guest functions without changing the port. `core/mod.odin`

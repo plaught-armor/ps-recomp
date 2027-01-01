@@ -259,6 +259,7 @@ Slot :: struct {
 	jobs:                          core.Vk_Buf, // Clut_Job ring
 	lists:                         core.Vk_Buf, // clut_list.comp's tables, LIST_CAP words
 	fsr_a, fsr_b:                  core.Vk_Buf,
+	over:                          core.Vk_Buf, // the overlay's pixels (gpu_overlay.odin)
 	nverts, nstates, ncluts, nup:  int,
 	njobs, nlists:                 int,
 	scan_w, scan_h:                int,
@@ -2926,7 +2927,7 @@ hw_frame :: proc(psm, fbp, fbw, dbx, dby: u32, w, h: int) {
 			acquired = r == .SUCCESS || r == .SUBOPTIMAL_KHR
 		}
 	}
-	if acquired {hw_present_record(s, core.vkc.swap_imgs[img])}
+	if acquired {hw_present_record(s, img)}
 	if gts.on {gts.open.kinds += {.Present}}
 	hw_submit(acquired ? s.acquire : 0, acquired ? core.vkc.swap_done[img] : 0)
 	if acquired {
@@ -3027,10 +3028,11 @@ hw_fsr_format :: proc() -> bool {
 	return core.vkc.swap_fmt == .R8G8B8A8_UNORM || core.vkc.swap_fmt == .B8G8R8A8_UNORM
 }
 
-// Scaled output to the swapchain image, 4:3 (16:9 with ASPECT) and centred.
+// Scaled output to swapchain image img, 4:3 (16:9 with ASPECT) and centred,
+// and the overlay over it.
 @(private)
-hw_present_record :: proc(s: ^Slot, dst: vk.Image) {
-	cmd := s.cmd
+hw_present_record :: proc(s: ^Slot, img: u32) {
+	cmd, dst := s.cmd, core.vkc.swap_imgs[img]
 	sw, sh := u32(s.scan_w), u32(s.scan_h)
 	image_barrier(cmd, dst, .UNDEFINED, .TRANSFER_DST_OPTIMAL)
 	black: vk.ClearColorValue
@@ -3063,7 +3065,12 @@ hw_present_record :: proc(s: ^Slot, dst: vk.Image) {
 		}
 		vk.CmdBlitImage(cmd, hw.out_img, .TRANSFER_SRC_OPTIMAL, dst, .TRANSFER_DST_OPTIMAL, 1, &blit, .LINEAR)
 	}
-	image_barrier(cmd, dst, .TRANSFER_DST_OPTIMAL, .PRESENT_SRC_KHR)
+	if overlay_on() {
+		hw_overlay_swap(s, img)
+		image_barrier(cmd, dst, .COLOR_ATTACHMENT_OPTIMAL, .PRESENT_SRC_KHR)
+	} else {
+		image_barrier(cmd, dst, .TRANSFER_DST_OPTIMAL, .PRESENT_SRC_KHR)
+	}
 }
 
 // The last frame's output, RGBA8888 at the output scale. Scanout stays in

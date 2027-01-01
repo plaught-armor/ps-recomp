@@ -497,8 +497,9 @@ vk_compute_pipeline :: proc(code: []u8, layout: vk.PipelineLayout) -> (p: vk.Pip
 // Triangle lists, unblended, into colour attachments of `formats` written
 // through `masks` (one each); with none, the fragment shader does all
 // memory access itself. `spec` sets the fragment shader's specialization
-// constants.
-vk_draw_pipeline :: proc(vert, frag: []u8, layout: vk.PipelineLayout, formats: []vk.Format = nil, masks: []vk.ColorComponentFlags = nil, spec: ^vk.SpecializationInfo = nil) -> (p: vk.Pipeline) {
+// constants. With `over`, a colour multiplied by its alpha goes over what the
+// attachments hold.
+vk_draw_pipeline :: proc(vert, frag: []u8, layout: vk.PipelineLayout, formats: []vk.Format = nil, masks: []vk.ColorComponentFlags = nil, spec: ^vk.SpecializationInfo = nil, over := false) -> (p: vk.Pipeline) {
 	assert(len(formats) == len(masks) && len(formats) <= 4)
 	vm, fm := vk_shader_module(vert), vk_shader_module(frag)
 	defer {
@@ -535,6 +536,11 @@ vk_draw_pipeline :: proc(vert, frag: []u8, layout: vk.PipelineLayout, formats: [
 	blend: [4]vk.PipelineColorBlendAttachmentState
 	for m, i in masks {
 		blend[i].colorWriteMask = m
+		if over {
+			blend[i].blendEnable = true
+			blend[i].srcColorBlendFactor, blend[i].dstColorBlendFactor = .ONE, .ONE_MINUS_SRC_ALPHA
+			blend[i].srcAlphaBlendFactor, blend[i].dstAlphaBlendFactor = .ONE, .ONE_MINUS_SRC_ALPHA
+		}
 	}
 	cb := vk.PipelineColorBlendStateCreateInfo {
 		sType           = .PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,

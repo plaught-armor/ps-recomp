@@ -7,7 +7,7 @@ import vk "vendor:vulkan"
 import "ps:core"
 
 // (Re)create the swapchain at the surface's current size. Images are blit
-// targets only.
+// targets, and drawn on only by an overlay (gpu_overlay.odin).
 @(private)
 swap_create :: proc() {
 	vk.DeviceWaitIdle(core.vkc.device)
@@ -47,7 +47,7 @@ swap_create :: proc() {
 		imageColorSpace  = .SRGB_NONLINEAR,
 		imageExtent      = ext,
 		imageArrayLayers = 1,
-		imageUsage       = {.TRANSFER_DST},
+		imageUsage       = {.TRANSFER_DST, .COLOR_ATTACHMENT},
 		imageSharingMode = .EXCLUSIVE,
 		preTransform     = caps.currentTransform,
 		compositeAlpha   = {.OPAQUE},
@@ -56,6 +56,7 @@ swap_create :: proc() {
 		oldSwapchain     = old,
 	}
 	core.vk_check(vk.CreateSwapchainKHR(core.vkc.device, &info, nil, &core.vkc.swap), "vkCreateSwapchainKHR")
+	hw_overlay_views_free()
 	if old != 0 {vk.DestroySwapchainKHR(core.vkc.device, old, nil)}
 	core.vkc.swap_ext = ext
 	n: u32
