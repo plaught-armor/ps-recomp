@@ -106,6 +106,7 @@ window_make :: proc(title: cstring, vulkan: bool) -> ^sdl.Window {
 		flags += {.FULLSCREEN}
 	}
 	size := [2]i32{gs.DISP_W * 2, 480 * 2}
+	if core.aspect_wide() {size.x = 480 * 2 * 16 / 9}
 	// TOUCH_UI: a phone's screen, to see its controls on.
 	if core.touch_window != {} {size = core.touch_window}
 	w := sdl.CreateWindow(title, sdl.WINDOWPOS_CENTERED, sdl.WINDOWPOS_CENTERED, size.x, size.y, flags)
@@ -113,10 +114,10 @@ window_make :: proc(title: cstring, vulkan: bool) -> ^sdl.Window {
 	return w
 }
 
-// Where the picture goes on the renderer's surface: the largest 4:3 box,
-// centred, bars on the long sides. A PS2 frame is 4:3 on its TV whatever
-// its width in pixels (512, 640); ps2 does not know when a game draws
-// anamorphic 16:9. The whole surface when the window is 4:3 already.
+// Where the picture goes on the renderer's surface: the largest 4:3 box
+// (16:9 with ASPECT), centred, bars on the long sides. A PS2 frame has its
+// TV's shape whatever its width in pixels (512, 640). The whole surface when
+// the window has that shape already.
 @(private)
 picture_rect :: proc(ren: ^sdl.Renderer) -> sdl.Rect {
 	ow, oh: i32
@@ -124,7 +125,9 @@ picture_rect :: proc(ren: ^sdl.Renderer) -> sdl.Rect {
 		return {0, 0, gs.DISP_W * 2, 480 * 2}
 	}
 	w, h := ow, oh
-	if i64(ow) * 3 > i64(oh) * 4 {w = i32(i64(oh) * 4 / 3)} else {h = i32(i64(ow) * 3 / 4)}
+	ax, ay: i64 = 4, 3
+	if core.aspect_wide() {ax, ay = 16, 9}
+	if i64(ow) * ay > i64(oh) * ax {w = i32(i64(oh) * ax / ay)} else {h = i32(i64(ow) * ay / ax)}
 	return {(ow - w) / 2, (oh - h) / 2, w, h}
 }
 

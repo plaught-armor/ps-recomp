@@ -305,6 +305,7 @@ hw: struct {
 	// scanout, and the picture shown, the average of it and the one before.
 	last, pres:          core.Vk_Buf,
 	last_wh:             [2]int, // size of the picture in last; 0 when none
+	wide:                bool, // ASPECT=16:9: shown at 16:9, else 4:3
 	// The CLUT as the last load left it, in half clut_half; a run reads it
 	// there and leaves it in the other half, so no entry is read and written
 	// in one dispatch (clut_list.comp's tables read it in any order).
@@ -603,6 +604,7 @@ hw_init :: proc(win: ^sdl.Window, scale: u32) -> bool {
 	}
 
 	hw.shown = GS_SLOTS - 1
+	hw.wide = core.aspect_wide()
 	hw_begin_slot()
 	vk.CmdFillBuffer(hw.slots[0].cmd, hw.vram.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE), 0)
 	vk.CmdFillBuffer(hw.slots[0].cmd, hw.clut_cur.buf, 0, vk.DeviceSize(vk.WHOLE_SIZE), 0)
@@ -3009,7 +3011,7 @@ hw_fsr_record :: proc(s: ^Slot, dst: vk.Image, ox, oy, dw, dh: i32) {
 	vk.CmdCopyBufferToImage(cmd, s.fsr_b.buf, dst, .TRANSFER_DST_OPTIMAL, 1, &region)
 }
 
-// Scaled output to the swapchain image, 4:3 and centred.
+// Scaled output to the swapchain image, 4:3 (16:9 with ASPECT) and centred.
 @(private)
 hw_present_record :: proc(s: ^Slot, dst: vk.Image) {
 	cmd := s.cmd
@@ -3022,7 +3024,9 @@ hw_present_record :: proc(s: ^Slot, dst: vk.Image) {
 	image_barrier(cmd, dst, .TRANSFER_DST_OPTIMAL, .TRANSFER_DST_OPTIMAL)
 	W, H := i32(core.vkc.swap_ext.width), i32(core.vkc.swap_ext.height)
 	dw, dh := W, H
-	if W * 3 > H * 4 {dw = H * 4 / 3} else {dh = W * 3 / 4}
+	ax, ay: i32 = 4, 3
+	if hw.wide {ax, ay = 16, 9}
+	if W * ay > H * ax {dw = H * ax / ay} else {dh = W * ay / ax}
 	ox, oy := (W - dw) / 2, (H - dh) / 2
 	if hw.fsr_on && sw <= u32(dw) && sh <= u32(dh) {
 		hw_fsr_record(s, dst, ox, oy, dw, dh)

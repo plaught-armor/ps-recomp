@@ -21,6 +21,7 @@ variable always wins over both.
 | `PS_BANDS` | PS2 | Software drawing only. The number of threads that draw, each a band of rows, 1 to 16. The default, 1, draws on the emulator's own thread. The play page's default is one fewer than the CPUs, at most 8. |
 | `PS_SCALE` **L** | PS2 | Window size as a multiple of the console's resolution, 1 to 8. Default 3. |
 | `PS_UPSCALER` | PS2 | Vulkan only. `fsr1` uses AMD FidelityFX Super Resolution 1 EASU and RCAS when the window is larger than the internal picture. Otherwise output uses linear scaling. |
+| `PS_ASPECT` | PS2 | `16:9` tells the game that its TV is widescreen and shows the picture at 16:9. A game with a widescreen mode that follows the console's setting shows a wider view; any other game's picture is stretched. Otherwise 4:3. |
 
 ## How the game runs
 

@@ -26,8 +26,9 @@
 // recompiled function's first word is the boot program's and turns it off,
 // until an exec, once one changed; a data-cache flush checks nothing.
 // GetOsdConfigParam boots English with a nonzero version, so libscf reads
-// the language field; SetOsdConfigParam2 and GetOsdConfigParam2 copy
-// bytes of the 0x80-byte Config2 block, cut at its end.
+// the language field, and a 4:3 screen, or 16:9 with PS_ASPECT=16:9;
+// SetOsdConfigParam2 and GetOsdConfigParam2 copy bytes of the 0x80-byte
+// Config2 block, cut at its end.
 package main
 
 import "core:fmt"
@@ -797,6 +798,14 @@ osd_config_test :: proc() {
 		fail("fail: GetOsdConfigParam %x, want version != 0, language 1, japLanguage 1", param)
 	}
 	if tz := i32(param) >> 21; tz != 540 {fail("fail: GetOsdConfigParam timezone %d, want 540", tz)}
+	// The screen type, bits 1-2, and nothing else, follows PS_ASPECT.
+	if param >> 1 & 3 != 0 {fail("fail: GetOsdConfigParam %x, want a 4:3 screen", param)}
+	aspect := core.env_name("ASPECT")
+	os.set_env(aspect, "16:9")
+	if got := kernel.osd_config_boot(); got != param | 2 << 1 {fail("fail: %s=16:9 boots with %x, want %x", aspect, got, param | 2 << 1)}
+	os.set_env(aspect, "4:3")
+	if got := kernel.osd_config_boot(); got != param {fail("fail: %s=4:3 boots with %x, want %x", aspect, got, param)}
+	os.unset_env(aspect)
 	saved := param
 	mem.wr32(PARAM, 0x12345678)
 	sys(0x4a, PARAM)

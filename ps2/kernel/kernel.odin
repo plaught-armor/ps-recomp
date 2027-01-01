@@ -121,7 +121,8 @@ k: struct {
 }
 
 // ConfigParam: English (language 1, bits 16-20), version 2 (bits 13-15),
-// japLanguage 1 (bit 4), 4:3, no spdif, timezone 540 minutes (bits 21-31).
+// japLanguage 1 (bit 4), 4:3 (bits 1-2; osd_config_boot), no spdif, timezone
+// 540 minutes (bits 21-31).
 // libscf reads the language field only when the version is not 0; with
 // version 0 it reads japLanguage, where 0 is Japanese and 1 English. With a
 // version, sceScfGetLocalTimefromRTC adds timezone - 540 (JST, what it takes
@@ -135,6 +136,12 @@ KE_RELEASE_WAIT :: -418
 KE_UNKNOWN_SEMID :: -408
 KE_SEMA_ZERO :: -419
 
+// The ConfigParam a game boots with: OSD_CONFIG, with the screen type (bits
+// 1-2: 0 4:3, 1 full screen, 2 16:9) of ASPECT's TV.
+osd_config_boot :: proc() -> u32 {
+	return core.aspect_wide() ? OSD_CONFIG | 2 << 1 : OSD_CONFIG
+}
+
 kernel_init :: proc() {
 	t := new(Thread)
 	t.id = 1
@@ -144,7 +151,7 @@ kernel_init :: proc() {
 	k.current = t
 	if core.gamedata.on {gamedata_thread_new(t)}
 	k.next_handler = 1
-	k.osd_config = OSD_CONFIG
+	k.osd_config = osd_config_boot()
 	switch core.env("DEBUG") {
 	case "": cpu.debug = 0
 	case "2": cpu.debug = 2
