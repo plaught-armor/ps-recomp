@@ -364,6 +364,7 @@ main :: proc() {
 	test_unpacked()
 	test_unpack_agree()
 	test_jump_tables()
+	test_listed_entries()
 	if failed != 0 {
 		os.exit(1)
 	}
@@ -425,6 +426,65 @@ test_jump_tables :: proc() {
 	check(0x1094 not_in labels, "jump table: 0x1094, in a run with no table jump, a label")
 	for f in funcs {mips.func_free(f)}
 	delete(funcs)
+}
+
+// r5900.discover with the `entries` option, a table of the functions
+// discovery cannot find, on one code-only section:
+//
+//   0x1000  F, called by M, ends in a tail jump to M
+//   0x1018  li $a2, 1; lw $a1, 4($a0); j 0x1040; sw $a1, 8($a0)   L: only a
+//           computed `jalr` reaches it, and no `jr $ra` comes before it
+//   0x1040  M, the entry: calls F
+//
+// Unlisted, L is unreachable code at F's end; listed, F ends where L starts.
+@(private = "file")
+test_listed_entries :: proc() {
+	data := make([]u8, 0x60)
+	defer delete(data)
+	put(data, 0x1000, 0x27bdfff0, 0xafbf0000, 0x24020001, 0x8fbf0000, j(0x1040), 0x27bd0010)
+	put(data, 0x1018, 0x24060001, 0x8c850004, j(0x1040), 0xac850008)
+	put(data, 0x1040, 0x27bdfff0, 0xafbf0000, 0x0c000400, NOP, 0x8fbf0000, JR_RA, 0x27bd0010) // jal 0x1000
+	img := mips.Image {
+		name     = "listed entries",
+		base     = 0x1000,
+		entry    = 0x1040,
+		data     = data,
+		sections = {{name = ".text", addr = 0x1000, size = u32(len(data)), data = data, flags = mips.SHF_ALLOC | mips.SHF_EXEC}},
+	}
+	dir, err := os.make_directory_temp("", "ps_discover_*", context.allocator)
+	if err != nil {
+		check(false, fmt.tprintf("listed entries: no temporary directory: %v", err))
+		return
+	}
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	path := fmt.tprintf("%s/entries.tsv", dir)
+	check(os.write_entire_file(path, "entry\tname\n00001018\tL\n") == nil, "listed entries: the table not written")
+
+	values: map[string]string
+	defer delete(values)
+	ends: [2]u32 // F's end without and with the table
+	for listed in 0 ..< 2 {
+		if listed == 1 {values["entries"] = path}
+		funcs, labels, _, _ := r5900.discover({path = "listed entries", values = values}, img)
+		found: [3]bool
+		for f in funcs {
+			switch f.entry {
+			case 0x1000: found[0], ends[listed] = true, f.end
+			case 0x1018: found[1] = true
+			case 0x1040: found[2] = true
+			}
+		}
+		check(found[0] && found[2], fmt.tprintf("listed entries: F and M not both found (listed %d)", listed))
+		check(found[1] == (listed == 1), fmt.tprintf("listed entries: L found %v, listed %d", found[1], listed))
+		check(len(funcs) == 2 + listed, fmt.tprintf("listed entries: %d functions, want %d", len(funcs), 2 + listed))
+		for f in funcs {mips.func_free(f)}
+		delete(funcs)
+		delete(labels)
+	}
+	check(ends == {0x1040, 0x1018}, fmt.tprintf("listed entries: F ends at %x, want 1040 and 1018", ends))
 }
 
 // mips.unpacked on a stub section that starts [u32 size][zlib stream][u32

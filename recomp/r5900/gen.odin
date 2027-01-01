@@ -20,6 +20,10 @@
 //                    a table of code ranges (lo, hi), ascending, for code
 //                    split by data
 //   quiet            optional: `true` leaves out per-function warnings
+//   entries          optional: the path of a table of function entries
+//                    (entry) discovery cannot find, such as code that only
+//                    a computed `jalr` reaches, after a function that ends
+//                    in a tail jump; each is kept as a function
 //   words            optional: instruction words to replace before analysis
 //                    (at, word), a game's code patches; the ELF the port
 //                    loads into RAM keeps the original words
@@ -155,6 +159,15 @@ data_image :: proc(img: mips.Image, a, b: u32) -> mips.Image {
 	return {base = a, data = img.data[a - img.base:b - img.base]}
 }
 
+// Whether a is in one of the code ranges.
+@(private = "file")
+in_ranges :: proc(ranges: [][2]u32, a: u32) -> bool {
+	for t in ranges {
+		if t[0] <= a && a < t[1] {return true}
+	}
+	return false
+}
+
 // Whether f holds a placeholder a module loader fills when it loads the
 // module that exports the symbol: `jal 0` for a function import, or, when
 // data is true, `lui r,0` (r not $zero) for the high half of a data import,
@@ -252,6 +265,19 @@ discover :: proc(o: mips.Options, img: mips.Image) -> (funcs: [dynamic]^Func, la
 	}
 	for e in calls {
 		known[e] = {}
+	}
+	// Listed entries are certain too, and like jal targets are never
+	// dropped as mid-function (build_module's fixed).
+	if path := mips.option_or(o, "entries", ""); path != "" {
+		t := mips.load_table(path, "entry")
+		for r in t.rows {
+			e := mips.parse_hex(mips.cell(t, r, "entry"))
+			if e & 3 != 0 || !in_ranges(ranges, e) {
+				mips.fail("%s: %s is not in the code ranges", path, mips.hexu(e))
+			}
+			known[e] = {}
+			calls[e] = {}
+		}
 	}
 	// Labels: every lui-built address (in a section that holds code and
 	// data together, only those on code: drop_data_labels), and the data

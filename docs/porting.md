@@ -39,6 +39,13 @@ or, for code split by data, `code_ranges`: the path of a tab-separated
 file with a `lo<TAB>hi` header row and one hex range per row, in
 ascending order.
 
+Discovery misses a PS2 function that only a computed `jalr` reaches when the
+function before it ends in a tail jump, not a `jr $ra`. The game then says
+`ee: interpreting <address> ... no function registered` as it runs. List
+such functions in a tab-separated file with an `entry` header row and one
+hex address per row (more columns, such as a name, are ignored), and give
+its path as `entries`.
+
 ## PS1
 
 The main package imports `psx "ps:psx"`. Pass the path of the disc image
