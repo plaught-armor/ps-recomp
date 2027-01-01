@@ -27,6 +27,7 @@ hw_copy :: proc(sbp, sbw, spsm, dbp, dbw, dpsm, sx, sy, dx, dy, w, h: u32) {pani
 hw_clut_moved :: proc(cpsm, cbp, cbw, cou, cov: u32, csm2: bool, n, base: u32) -> bool {panic("gs: no GPU GS on wasm")}
 hw_draw :: proc(c: ^Ctx, kind: u64) {panic("gs: no GPU GS on wasm")}
 hw_frame :: proc(psm, fbp, fbw, dbx, dby: u32, w, h: int) {panic("gs: no GPU GS on wasm")}
+hw_output_set :: proc(fsr: bool, sharpness: int) -> bool {panic("gs: no GPU GS on wasm")}
 tex_dump_init :: proc(dir: string) -> bool {
 	fmt.eprintln("texture dump: the GPU GS only")
 	return false

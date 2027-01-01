@@ -24,6 +24,13 @@ Vertex :: struct {
 // Frames rerun after a netplay rollback are drawn but not shown.
 skip_present: bool
 
+// The game's picture on its way to the window, as last shown.
+Output :: struct {
+	from, to: [2]int, // the picture's size, and the size it is shown at
+	fsr:      bool, // through FSR 1; else linear
+}
+output: Output
+
 @(private)
 cur: Vertex // attributes from RGBAQ/ST/UV/FOG awaiting a vertex kick
 @(private)

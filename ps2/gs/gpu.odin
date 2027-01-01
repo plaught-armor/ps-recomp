@@ -16,6 +16,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "core:simd"
+import "core:strconv"
 import sdl "vendor:sdl2"
 import vk "vendor:vulkan"
 import "ps:core"
@@ -301,6 +302,7 @@ hw: struct {
 	fill:                vk.Pipeline, // shaders/fill.comp (hw_fill)
 	clut_list:           vk.Pipeline,
 	fsr_on:              bool,
+	sharpness:           int, // SHARPNESS: how far FSR 1 sharpens, 0..100
 	// Window only, for interlaced frame mode (frame_fields): the last
 	// scanout, and the picture shown, the average of it and the one before.
 	last, pres:          core.Vk_Buf,
@@ -594,13 +596,13 @@ hw_init :: proc(win: ^sdl.Window, scale: u32) -> bool {
 	hw.decode = core.vk_compute_pipeline(#load("shaders/decode.comp.spv"), hw.comp_layout)
 	hw.fsr = core.vk_compute_pipeline(#load("shaders/fsr.comp.spv"), hw.comp_layout)
 	hw.fill = core.vk_compute_pipeline(#load("shaders/fill.comp.spv"), hw.comp_layout)
-	hw.fsr_on = core.env("UPSCALER") == "fsr1"
+	// SHARPNESS=<0..100>: how far FSR 1 sharpens the picture it enlarges, 100
+	// the most (0 stops, in AMD's terms), 0 the least (2 stops).
+	hw_output_set(core.env("UPSCALER") == "fsr1", strconv.parse_int(core.env("SHARPNESS")) or_else 90)
 	census_on = core.env("GS_CENSUS") == "1"
 	gts_init()
-	fsr_format := core.vkc.swap_fmt == .R8G8B8A8_UNORM || core.vkc.swap_fmt == .B8G8R8A8_UNORM
-	if hw.fsr_on && win != nil && !fsr_format {
+	if !hw.fsr_on && core.env("UPSCALER") == "fsr1" {
 		fmt.eprintfln("gs: FSR 1 does not support swapchain format %v; using linear scaling", core.vkc.swap_fmt)
-		hw.fsr_on = false
 	}
 
 	hw.shown = GS_SLOTS - 1
@@ -2992,7 +2994,7 @@ hw_fsr_record :: proc(s: ^Slot, dst: vk.Image, ox, oy, dw, dh: i32) {
 		output_size = {u32(dw), u32(dh)},
 		pass = 0,
 		output_bgra = u32(core.vkc.swap_fmt == .B8G8R8A8_UNORM),
-		sharpness = 0.2,
+		sharpness = f32(100 - hw.sharpness) / 50,
 	}
 	vk.CmdBindPipeline(cmd, .COMPUTE, hw.fsr)
 	vk.CmdPushConstants(cmd, hw.comp_layout, {.COMPUTE}, 0, size_of(pc), &pc)
@@ -3009,6 +3011,20 @@ hw_fsr_record :: proc(s: ^Slot, dst: vk.Image, ox, oy, dw, dh: i32) {
 		imageExtent      = {u32(dw), u32(dh), 1},
 	}
 	vk.CmdCopyBufferToImage(cmd, s.fsr_b.buf, dst, .TRANSFER_DST_OPTIMAL, 1, &region)
+}
+
+// Change the output scaling from the next frame shown: fsr takes FSR 1 where
+// the picture is enlarged, sharpness is SHARPNESS's 0..100. Whether fsr could
+// be had: not with a swapchain in a format its shader does not write.
+hw_output_set :: proc(fsr: bool, sharpness: int) -> bool {
+	hw.sharpness = clamp(sharpness, 0, 100)
+	hw.fsr_on = fsr && (!hw.window || hw_fsr_format())
+	return hw.fsr_on == fsr
+}
+
+@(private)
+hw_fsr_format :: proc() -> bool {
+	return core.vkc.swap_fmt == .R8G8B8A8_UNORM || core.vkc.swap_fmt == .B8G8R8A8_UNORM
 }
 
 // Scaled output to the swapchain image, 4:3 (16:9 with ASPECT) and centred.
@@ -3028,7 +3044,8 @@ hw_present_record :: proc(s: ^Slot, dst: vk.Image) {
 	if hw.wide {ax, ay = 16, 9}
 	if W * ay > H * ax {dw = H * ax / ay} else {dh = W * ay / ax}
 	ox, oy := (W - dw) / 2, (H - dh) / 2
-	if hw.fsr_on && sw <= u32(dw) && sh <= u32(dh) {
+	output = {{int(sw), int(sh)}, {int(dw), int(dh)}, hw.fsr_on && sw <= u32(dw) && sh <= u32(dh)}
+	if output.fsr {
 		hw_fsr_record(s, dst, ox, oy, dw, dh)
 	} else {
 		image_barrier(cmd, hw.out_img, .UNDEFINED, .TRANSFER_DST_OPTIMAL)

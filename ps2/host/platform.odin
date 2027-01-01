@@ -137,6 +137,18 @@ picture_rect :: proc(ren: ^sdl.Renderer) -> sdl.Rect {
 	return {(ow - w) / 2, (oh - h) / 2, w, h}
 }
 
+// Change UPSCALER and SHARPNESS from the next picture on (gs.hw_output_set):
+// for a port's settings, from Boot.vblank. False when FSR 1 was asked for and
+// cannot be had, and under the software GS, which has neither setting.
+output_scaling :: proc(fsr: bool, sharpness: int) -> bool {
+	return hw && gs.hw_output_set(fsr, sharpness)
+}
+
+// Whether the GPU GS draws, so that output_scaling does something.
+output_can_change :: proc() -> bool {
+	return hw
+}
+
 // Open the window (titled title) or set up a headless run, and take over the
 // vblank. Returns false, after saying why, when the host cannot run.
 platform_init :: proc(title: cstring) -> bool {
@@ -437,6 +449,7 @@ vblank_work :: proc() {
 		sdl.RenderCopy(ren, tex, &src, &dst)
 		if core.touch_ui {touch_draw()}
 		sdl.RenderPresent(ren)
+		gs.output = {shown, {int(dst.w), int(dst.h)}, false}
 	} else if gs.scan_fresh {
 		tex_stale = true
 	}

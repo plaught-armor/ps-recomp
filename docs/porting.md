@@ -99,6 +99,11 @@ the one it would open at. A port that tells Windows it is DPI-aware needs
 it: sizes are then the monitor's own pixels, so on a scaled display the
 usual window is small.
 
+`host.output_scaling(fsr, sharpness)` changes `PS_UPSCALER` and
+`PS_SHARPNESS` while the game runs, for a port with a settings menu. Call it
+from `Boot.vblank`. `gs.output` has the size of the last picture shown, the
+size it was shown at, and whether FSR 1 scaled it.
+
 ```odin
 package main
 
