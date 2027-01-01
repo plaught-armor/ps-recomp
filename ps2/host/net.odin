@@ -13,7 +13,7 @@ import "ps:core"
 // NET_ANY_BUILD=1 takes a peer that runs another build (a native peer for
 // a wasm one).
 // Both hosts must run the same build and mods on the same disc, from the
-// same boot and memory card.
+// same boot and memory card, with the same ASPECT (the game reads it).
 @(private)
 NET_PLAYERS :: 2
 @(private)

@@ -346,10 +346,6 @@ audio_host_speed :: proc() -> f64 {
 // Called by quit before the counters are printed; nil none.
 quit_hook: proc()
 
-// Exit, after writing the memory card's pending blocks and printing the
-// fallback counters when built with them, the VU1 program counters when
-// VU1_STATS is set, and the unmapped access counts when some went unlogged.
-// reason is a failure's error, for core.exit (printed before, not here).
 // Change SCALE, the internal resolution, while the game runs (gs.hw_rescale):
 // for a port's settings, from Boot.vblank. The game draws its next frame at
 // it. False, with nothing changed, when the device has not the memory, and
@@ -360,6 +356,10 @@ output_scale :: proc(scale: int) -> bool {
 	return gs.hw_rescale(u32(scale))
 }
 
+// Exit, after writing the memory card's pending blocks and printing the
+// fallback counters when built with them, the VU1 program counters when
+// VU1_STATS is set, and the unmapped access counts when some went unlogged.
+// reason is a failure's error, for core.exit (printed before, not here).
 @(private)
 quit :: proc(code: int, reason := "") -> ! {
 	iop.mcraw_flush_all() // the card's last changes, before anything else can fail

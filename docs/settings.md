@@ -56,7 +56,7 @@ and compiles it to native code for later runs.
 
 Two players can play a PS2 game together over the network, with rollback
 netplay. Both computers must run the same build and mods on the same disc,
-from the same boot and memory card.
+from the same boot and memory card, with the same `PS_ASPECT`.
 
 | Setting | What it does |
 |---|---|
