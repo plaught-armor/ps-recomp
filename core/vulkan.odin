@@ -395,14 +395,27 @@ vk_mem_type :: proc(bits: u32, want: vk.MemoryPropertyFlags) -> u32 {
 }
 
 // A buffer with a device address; host-visible ones stay mapped.
-vk_buf_create :: proc(size: int, usage: vk.BufferUsageFlags, want: vk.MemoryPropertyFlags) -> (b: Vk_Buf) {
+vk_buf_create :: proc(size: int, usage: vk.BufferUsageFlags, want: vk.MemoryPropertyFlags) -> Vk_Buf {
+	b, r, what := vk_buf_make(size, usage, want)
+	vk_check(r, what)
+	return b
+}
+
+// The same for a caller that can go on without it: the call that failed and
+// its result, with nothing left made, or .SUCCESS.
+vk_buf_make :: proc(size: int, usage: vk.BufferUsageFlags, want: vk.MemoryPropertyFlags) -> (b: Vk_Buf, r: vk.Result, what: string) {
+	defer if r != .SUCCESS {
+		vk.DestroyBuffer(vkc.device, b.buf, nil)
+		vk.FreeMemory(vkc.device, b.mem, nil)
+		b = {}
+	}
 	b.size = size
 	info := vk.BufferCreateInfo {
 		sType = .BUFFER_CREATE_INFO,
 		size  = vk.DeviceSize(size),
 		usage = usage + {.SHADER_DEVICE_ADDRESS},
 	}
-	vk_check(vk.CreateBuffer(vkc.device, &info, nil, &b.buf), "vkCreateBuffer")
+	if r = vk.CreateBuffer(vkc.device, &info, nil, &b.buf); r != .SUCCESS {return b, r, "vkCreateBuffer"}
 	req: vk.MemoryRequirements
 	vk.GetBufferMemoryRequirements(vkc.device, b.buf, &req)
 	flags := vk.MemoryAllocateFlagsInfo {
@@ -415,8 +428,8 @@ vk_buf_create :: proc(size: int, usage: vk.BufferUsageFlags, want: vk.MemoryProp
 		allocationSize  = req.size,
 		memoryTypeIndex = vk_mem_type(req.memoryTypeBits, want),
 	}
-	vk_check(vk.AllocateMemory(vkc.device, &alloc, nil, &b.mem), "vkAllocateMemory")
-	vk_check(vk.BindBufferMemory(vkc.device, b.buf, b.mem, 0), "vkBindBufferMemory")
+	if r = vk.AllocateMemory(vkc.device, &alloc, nil, &b.mem); r != .SUCCESS {return b, r, "vkAllocateMemory"}
+	if r = vk.BindBufferMemory(vkc.device, b.buf, b.mem, 0); r != .SUCCESS {return b, r, "vkBindBufferMemory"}
 	addr := vk.BufferDeviceAddressInfo {
 		sType  = .BUFFER_DEVICE_ADDRESS_INFO,
 		buffer = b.buf,
@@ -424,7 +437,7 @@ vk_buf_create :: proc(size: int, usage: vk.BufferUsageFlags, want: vk.MemoryProp
 	b.addr = vk.GetBufferDeviceAddress(vkc.device, &addr)
 	if .HOST_VISIBLE in want {
 		p: rawptr
-		vk_check(vk.MapMemory(vkc.device, b.mem, 0, vk.DeviceSize(size), {}, &p), "vkMapMemory")
+		if r = vk.MapMemory(vkc.device, b.mem, 0, vk.DeviceSize(size), {}, &p); r != .SUCCESS {return b, r, "vkMapMemory"}
 		b.ptr = ([^]u8)(p)
 	}
 	return

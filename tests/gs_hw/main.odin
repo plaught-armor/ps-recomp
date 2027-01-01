@@ -2281,6 +2281,7 @@ child :: proc(scale: u32, gst: bool) -> ! {
 			}
 		}
 	}
+	rescale(scale)
 	screen_overflow(scale)
 	dec_fresh(scale)
 	snap_pages(scale)
@@ -2331,15 +2332,126 @@ child :: proc(scale: u32, gst: bool) -> ! {
 	os.exit(failed != 0 ? 1 : 0)
 }
 
-// The screen read after a ring overflow is still the last frame put out:
-// one overflow moves recording into the slot that holds that frame's scan.
+// The scale changed while running (hw_rescale): refused while a snapshot is
+// kept (some cases leave one), then local memory as the software GS has it
+// before and after, the last round's cases against software's again at the new
+// scale, and the same back at this one. A change refused otherwise ends the
+// test: the checks after this one count on the scale they are given.
 @(private = "file")
-screen_overflow :: proc(scale: u32) {
+rescale :: proc(scale: u32) {
+	if gs.hw_rescale(0) || gs.hw_rescale(9) {
+		fmt.eprintfln("FAIL gs_hw scale %d, rescale: 0 or 9 taken", scale)
+		os.exit(1)
+	}
+	last := ROUNDS - 1
+	for to in ([2]u32{scale % 3 + 1, scale}) {
+		sync()
+		if gs.hw_rescale(to) {
+			fmt.eprintfln("FAIL gs_hw scale %d, rescale to %d: taken with a snapshot kept", scale, to)
+			os.exit(1)
+		}
+		gs.probe_hw_snaps_free()
+		if !gs.hw_rescale(to) {
+			fmt.eprintfln("FAIL gs_hw scale %d, rescale to %d: refused", scale, to)
+			os.exit(1)
+		}
+		gs.hw_download()
+		if !slice.equal(gs.vram[:], want[last][len(CASES) - 1]) {
+			fail("FAIL gs_hw scale %d, rescale to %d: local memory changed", scale, to)
+		}
+		for c, i in CASES {
+			c.draw()
+			sync()
+			gs.hw_download()
+			if to > 1 && c.draw == t8_bilinear_csa {
+				continue // as in the rounds above
+			}
+			if !slice.equal(gs.vram[:], want[last][i]) {
+				fail("FAIL gs_hw scale %d, rescale to %d, %s: differs from software", scale, to, c.name)
+			}
+		}
+		display_on()
+		sync()
+		gs.scanout()
+		if _, w, h := gs.hw_screen(); w != W * int(to) || h != H * int(to) {
+			fail("FAIL gs_hw scale %d, rescale to %d: a %dx%d picture", scale, to, w, h)
+		}
+	}
+	rescale_decoded(scale)
+}
+
+// Two textures decoded one after the other, the scale changed, then both drawn
+// again, the later one first: a decoded copy left where it was would write the
+// layers it gains over the other's. Each texture is one colour and each box
+// drawn two whole pages of the frame, so every layer of those holds it.
+@(private = "file")
+rescale_decoded :: proc(scale: u32) {
+	N :: 64
+	Texture :: struct {
+		tbp:  u64,
+		rgba: u32,
+	}
+	a, b := Texture{400 * 32, 0x802040c0}, Texture{402 * 32, 0x80c08020}
+	box :: proc(t: Texture, column: u64) {
+		setup(4 << 16, 0x100 | ZMSK, 0, 0, tex0(t.tbp, 1, 6, 6))
+		gs.gs_write(0x00, 6 | 1 << 4 | 1 << 8) // PRIM: SPRITE, TME, FST
+		gs.gs_write(0x01, 0x80808080)
+		gs.gs_write(0x03, 8 | 8 << 16) // UV
+		gs.gs_write(0x05, column * N << 4 | 1 << 32) // XYZ2
+		gs.gs_write(0x03, N << 4 + 8 | (N << 4 + 8) << 16)
+		gs.gs_write(0x05, (column + 1) * N << 4 | (N << 4) << 16 | 1 << 32)
+	}
+	px := make([]u32, N * N, context.temp_allocator)
+	layer := make([]u32, gs.VRAM_WORDS, context.temp_allocator)
+	for to in ([2]u32{scale % 3 + 1, scale}) {
+		for t in ([2]Texture{a, b}) {
+			slice.fill(px, t.rgba)
+			gs.gs_write(0x50, t.tbp << 32 | 1 << 48) // BITBLTBUF
+			gs.gs_write(0x51, 0) // TRXPOS
+			gs.gs_write(0x52, N | N << 32) // TRXREG
+			gs.gs_write(0x53, 0) // TRXDIR: host to local
+			gs.gs_image(slice.to_bytes(px))
+			box(t, 0)
+		}
+		sync()
+		gs.probe_hw_snaps_free()
+		if !gs.hw_rescale(to) {
+			fmt.eprintfln("FAIL gs_hw scale %d, decoded, rescale to %d: refused", scale, to)
+			os.exit(1)
+		}
+		drawn := [4]Texture{b, a, b, a}
+		for t, i in drawn {box(t, u64(i))}
+		for l in 0 ..< to * to {
+			gs.probe_hw_layer(l, layer)
+			for t, i in drawn {
+				for page in ([2]int{i, i + W / 64}) {
+					for v in layer[page * 2048:][:2048] {
+						if v != t.rgba {
+							fail("FAIL gs_hw scale %d, decoded, rescale to %d: layer %d, box %d %08x, want %08x", scale, to, l, i, v, t.rgba)
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// Show the frame at block 0, W x H.
+@(private = "file")
+display_on :: proc() {
 	set_priv :: proc(off: u32, v: u64) {(^u64)(&mem.gsregs[off])^ = v}
 	set_priv(0x00, 1) // PMODE: circuit 1
 	set_priv(0x20, 0) // SMODE2: progressive
 	set_priv(0x70, W / 64 << 9) // DISPFB1: block 0, PSMCT32
 	set_priv(0x80, (W - 1) << 32 | (H - 1) << 44) // DISPLAY1
+}
+
+// The screen read after a ring overflow is still the last frame put out:
+// one overflow moves recording into the slot that holds that frame's scan.
+@(private = "file")
+screen_overflow :: proc(scale: u32) {
+	display_on()
 	picture(0, W / 64, W, H, 0, 1)
 	sync()
 	gs.scanout()

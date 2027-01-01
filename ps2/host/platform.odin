@@ -350,6 +350,16 @@ quit_hook: proc()
 // fallback counters when built with them, the VU1 program counters when
 // VU1_STATS is set, and the unmapped access counts when some went unlogged.
 // reason is a failure's error, for core.exit (printed before, not here).
+// Change SCALE, the internal resolution, while the game runs (gs.hw_rescale):
+// for a port's settings, from Boot.vblank. The game draws its next frame at
+// it. False, with nothing changed, when the device has not the memory, and
+// under the software GS.
+output_scale :: proc(scale: int) -> bool {
+	if !hw {return false}
+	when ODIN_ARCH != .wasm32 {gs.gst_join(.Vblank)}
+	return gs.hw_rescale(u32(scale))
+}
+
 @(private)
 quit :: proc(code: int, reason := "") -> ! {
 	iop.mcraw_flush_all() // the card's last changes, before anything else can fail

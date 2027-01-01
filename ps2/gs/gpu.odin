@@ -573,16 +573,7 @@ hw_init :: proc(win: ^sdl.Window, scale: u32) -> bool {
 			pSetLayouts        = &hw.draw_set_layout,
 		}
 		core.vk_check(vk.AllocateDescriptorSets(core.vkc.device, &ainfo, &hw.draw_set), "vkAllocateDescriptorSets")
-		binfo := vk.DescriptorBufferInfo{buffer = hw.vram.buf, offset = 0, range = vk.DeviceSize(vk.WHOLE_SIZE)}
-		write := vk.WriteDescriptorSet {
-			sType           = .WRITE_DESCRIPTOR_SET,
-			dstSet          = hw.draw_set,
-			dstBinding      = 0,
-			descriptorCount = 1,
-			descriptorType  = .STORAGE_BUFFER,
-			pBufferInfo     = &binfo,
-		}
-		vk.UpdateDescriptorSets(core.vkc.device, 1, &write, 0, nil)
+		hw_vram_describe()
 		sets := [1]vk.DescriptorSetLayout{hw.draw_set_layout}
 		hw.draw_layout = core.vk_layout_create({.VERTEX, .FRAGMENT}, size_of(Draw_PC), sets[:])
 	} else {
@@ -615,6 +606,22 @@ hw_init :: proc(win: ^sdl.Window, scale: u32) -> bool {
 	fmt.eprintfln("gs: GPU renderer, scale %d", scale)
 	if hw.fsr_on {fmt.eprintln("gs: FSR 1 EASU + RCAS output scaling")}
 	return true
+}
+
+// Name local memory in the draws' descriptor set, which no submitted work may
+// still use.
+@(private)
+hw_vram_describe :: proc() {
+	info := vk.DescriptorBufferInfo{buffer = hw.vram.buf, offset = 0, range = vk.DeviceSize(vk.WHOLE_SIZE)}
+	write := vk.WriteDescriptorSet {
+		sType           = .WRITE_DESCRIPTOR_SET,
+		dstSet          = hw.draw_set,
+		dstBinding      = 0,
+		descriptorCount = 1,
+		descriptorType  = .STORAGE_BUFFER,
+		pBufferInfo     = &info,
+	}
+	vk.UpdateDescriptorSets(core.vkc.device, 1, &write, 0, nil)
 }
 
 // The draw pipeline, its pack path (prim.frag PACK) compiled in only when a
@@ -1061,6 +1068,8 @@ hw_download :: proc() {
 hw_download_layer :: proc(layer: u32, out: []u8) {
 	size :: VRAM_WORDS * 4
 	assert(len(out) == size)
+	// A copy from past the buffer's end can hang the device.
+	assert(layer < hw.scale * hw.scale, "no such sample layer at this scale")
 	if census_on {census_wb(.Read, {0, PAGES})}
 	if hw.down.size == 0 {
 		hw.down = core.vk_buf_create(size, {.TRANSFER_DST}, {.HOST_VISIBLE, .HOST_COHERENT, .HOST_CACHED})

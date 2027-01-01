@@ -23,6 +23,7 @@ hw_snap_load :: proc(id: int) {panic("gs: no GPU GS on wasm")}
 hw_state_put :: proc(d: ^[dynamic]u8) {panic("gs: no GPU GS on wasm")}
 hw_state_get :: proc(d: []u8, pos: ^int) {panic("gs: no GPU GS on wasm")}
 hw_download :: proc() {panic("gs: no GPU GS on wasm")}
+hw_rescale :: proc(scale: u32) -> bool {panic("gs: no GPU GS on wasm")}
 hw_upload :: proc(psm, bp, bw, x0, y0, w, start: u32, px: []u32) {panic("gs: no GPU GS on wasm")}
 hw_copy :: proc(sbp, sbw, spsm, dbp, dbw, dpsm, sx, sy, dx, dy, w, h: u32) {panic("gs: no GPU GS on wasm")}
 hw_clut_moved :: proc(cpsm, cbp, cbw, cou, cov: u32, csm2: bool, n, base: u32) -> bool {panic("gs: no GPU GS on wasm")}

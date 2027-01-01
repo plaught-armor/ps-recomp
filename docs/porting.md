@@ -104,6 +104,10 @@ usual window is small.
 from `Boot.vblank`. `gs.output` has the size of the last picture shown, the
 size it was shown at, and whether FSR 1 scaled it.
 
+`host.output_scale(scale)` changes `PS_SCALE` while the game runs, for a
+port with a settings menu. Call it from `Boot.vblank`. It returns false, with
+nothing changed, when the graphics card has not the memory.
+
 ```odin
 package main
 
