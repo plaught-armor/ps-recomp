@@ -385,11 +385,18 @@ raster_pool :: proc() -> i32 {
 		// core count is 1: more would only run one after another.
 		raster.bands = 1
 		if core.THREADS {
-			raster.threads = i32(clamp(os.get_processor_core_count() / 2, 1, MAX_THREADS))
-			raster.bands = raster.threads * BANDS_PER_THREAD
-			for _ in 0 ..< raster.threads {
-				thread.start(thread.create(raster_worker))
+			// The system may refuse a thread: count those that started, as
+			// launches wait for that many. With none, one band, drawn by the
+			// caller.
+			for _ in 0 ..< clamp(os.get_processor_core_count() / 2, 1, MAX_THREADS) {
+				th := thread.create(raster_worker)
+				if th == nil {
+					break
+				}
+				thread.start(th)
+				raster.threads += 1
 			}
+			raster.bands = max(raster.threads * BANDS_PER_THREAD, 1)
 		}
 	}
 	return raster.bands
@@ -805,6 +812,9 @@ stream_push :: proc(d: ^Draw) {
 		for &sb, i in stream.bands {
 			sb.ra = raster_make(&targets[0], nil, i32(i), STREAM_BANDS)
 			th := thread.create(stream_worker)
+			// Each band is drawn by its own thread: without one, the first
+			// wait for the stream would never end.
+			ensure(th != nil, "render: the system refused a thread for the stream")
 			th.user_index = i
 			thread.start(th)
 		}
