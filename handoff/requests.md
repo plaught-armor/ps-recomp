@@ -1,8 +1,11 @@
-# The open pull requests, 15 to 21
+# Pull requests 15 to 21, merged
 
-Checked 1 January 2027 on main at afa9164. Nothing was merged or answered: that
-is the owner's choice. All seven add to what ports can do and leave the default
-as it was. Each merges into main alone.
+In main as f2d62b3 since 1 January 2027, on the owner's word: one merge commit
+each, with the contributor's commits kept. Nothing was written on the requests.
+Settled while merging: the overlay and `gs.output` live in `present_sdl`
+(`ps2/host/hold.odin`), `quit` has its comment back, and the docs say that both
+netplay hosts need the same `PS_ASPECT` (nothing checks it: the HELLO could).
+They are **not in `one-version` yet**: see the end of this part.
 
 All seven together: type-checks for Linux, Windows, macOS, arm64 and wasm, and
 `tests/run.py` right (130 jobs; `ps2_iop` fails only as root, and `play`'s
@@ -12,7 +15,7 @@ Vulkan GS (lavapipe) and the software GS: 16:9, the overlay, the scale 1 to 2,
 FSR 1 and its sharpness, and a hold of 4 s with the overlay moving over it.
 #15 has its own test; #17 was read and type-checked only.
 
-| Request | What it adds | To settle |
+| Request | What it adds | Noted before the merge |
 |---|---|---|
 | 15 | `entries`: functions discovery misses | nothing |
 | 16 | `PS_ASPECT=16:9` | Two netplay hosts with different settings go apart: the game reads it. Say so in the docs, or compare it at the start |

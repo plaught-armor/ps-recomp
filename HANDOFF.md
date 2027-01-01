@@ -5,7 +5,7 @@ machine. It says what was made, why, what has been checked and what has not.
 All of it starts from main at 25954f9. **Nothing here is in main.** The owner
 playtests before anything lands.
 
-Last updated 1 January 2027, 22:38 UTC. It is updated, and the branches are
+Last updated 1 January 2027, 23:08 UTC. It is updated, and the branches are
 pushed, each time a part finishes. Branches marked "in progress" move on; `git log
 origin/main..origin/<branch>` is the truth, and commit messages hold the
 detail. `handoff/` has the notes of single parts as their authors left them;
@@ -192,7 +192,8 @@ The machine was overloaded throughout, so treat its times as rough.
 
 1. The owner's report from fast-forwarding Okami on APK 1468: how fast it gets, and the line "Hurried through N frames", which 1466's lacked.
 2. The owner's playtest of `one-version`, with real discs, then main.
-3. Pull requests 15 to 21, waiting for the owner's word: `handoff/requests.md`.
+3. Join main (f2d62b3, pull requests 15 to 21) into `one-version`, and make the
+   new drawing features work with the phone's compute GS: `handoff/requests.md`.
 4. Make frames that read themselves fast without losing exactness (rtt: 261 ms),
    and bring `fill` and `heavy` under 16.7 ms.
 5. Okami's read-backs of drawn pages for a CLUT (4 ms a frame of its GS thread).
