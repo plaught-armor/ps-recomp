@@ -93,6 +93,11 @@ shown: [2]int
 @(private)
 PRESS_FRAMES :: 6
 
+// The size to open the window at, given the one it would open at; nil keeps
+// that. For a port that tells Windows it is DPI-aware: SDL's sizes are then
+// the monitor's own pixels, so an unchanged one is small on a scaled display.
+window_fit: proc(w, h: i32) -> (i32, i32)
+
 // Make the game's window, hidden in a headless run, and for Vulkan when
 // vulkan is set (the GPU GS presents to it); nil, after saying why, when
 // SDL cannot.
@@ -109,6 +114,7 @@ window_make :: proc(title: cstring, vulkan: bool) -> ^sdl.Window {
 	if core.aspect_wide() {size.x = 480 * 2 * 16 / 9}
 	// TOUCH_UI: a phone's screen, to see its controls on.
 	if core.touch_window != {} {size = core.touch_window}
+	if window_fit != nil && !core.headless {size.x, size.y = window_fit(size.x, size.y)}
 	w := sdl.CreateWindow(title, sdl.WINDOWPOS_CENTERED, sdl.WINDOWPOS_CENTERED, size.x, size.y, flags)
 	if w == nil {fmt.eprintln("SDL_CreateWindow:", sdl.GetError())}
 	return w

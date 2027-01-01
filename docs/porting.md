@@ -94,6 +94,10 @@ which never returns. `kernel.vblank_hook`, run every vblank, is where the
 port presents the picture, reads input and paces. `ps2/host` does that
 for a port: `host.platform_init(title)` opens the window and audio and sets
 the hook, and `host.pad_hook` lets the game remap each player's input.
+`host.window_fit`, set before `platform_init`, picks the window's size from
+the one it would open at. A port that tells Windows it is DPI-aware needs
+it: sizes are then the monitor's own pixels, so on a scaled display the
+usual window is small.
 
 ```odin
 package main
