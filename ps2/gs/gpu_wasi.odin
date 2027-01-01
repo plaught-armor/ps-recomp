@@ -17,6 +17,7 @@ hw_init :: proc(win: ^sdl.Window, scale: u32) -> bool {
 }
 
 hw_screen :: proc() -> (px: []u32, w, h: int) {panic("gs: no GPU GS on wasm")}
+hw_present_again :: proc() {panic("gs: no GPU GS on wasm")}
 hw_snap_save :: proc(id: int) {panic("gs: no GPU GS on wasm")}
 hw_snap_load :: proc(id: int) {panic("gs: no GPU GS on wasm")}
 hw_state_put :: proc(d: ^[dynamic]u8) {panic("gs: no GPU GS on wasm")}

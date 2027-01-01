@@ -443,15 +443,7 @@ vblank_work :: proc() {
 		// a frame since (a rerun) filled it without an upload.
 		if gs.scan_fresh || tex_stale {sdl.UpdateTexture(tex, nil, &gs.screen, gs.DISP_W * 4)}
 		tex_stale = false
-		src := sdl.Rect{0, 0, i32(w), i32(h)}
-		sdl.SetRenderDrawColor(ren, 0, 0, 0, 255) // an overlay leaves its shade
-		sdl.RenderClear(ren)
-		dst := picture_rect(ren)
-		sdl.RenderCopy(ren, tex, &src, &dst)
-		if core.touch_ui {touch_draw()}
-		if gs.overlay_on() {overlay_draw()}
-		sdl.RenderPresent(ren)
-		gs.output = {shown, {int(dst.w), int(dst.h)}, false}
+		present_sdl()
 	} else if gs.scan_fresh {
 		tex_stale = true
 	}

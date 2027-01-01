@@ -147,6 +147,13 @@ message: set `gs.overlay` (`gs "ps:ps2/gs"`) from `Boot.vblank`. It takes
 to darken the game under it. Both renderers show it; `gs.overlay = {}` takes
 it away.
 
+`host.hold({event = ..., frame = ...})`, called from `Boot.vblank`, stops the
+game between two frames until `frame` returns false. Its last picture stays
+in the window, its sound stops where it is, and no emulated time passes.
+`event` gets the window's events. Buttons still held at the end reach the game
+only once they are pressed again. It returns false at once in headless runs
+and in netplay.
+
 ## Mods
 
 Mods hook guest functions without changing the port. `core/mod.odin`

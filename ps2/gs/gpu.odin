@@ -284,6 +284,7 @@ hw: struct {
 	slots:               [GS_SLOTS]Slot,
 	cur:                 int,
 	shown:               int, // slot whose scan holds the last frame hw_frame put out
+	held:                Slot, // shows that frame again (hw_present_again): its scan is another slot's
 	vram:                core.Vk_Buf,
 	down:                core.Vk_Buf, // host copy of vram's first layer, for hw_download
 	read:                core.Vk_Buf, // host copy of scanout, made only when hw_screen reads it
@@ -2920,32 +2921,71 @@ hw_frame :: proc(psm, fbp, fbw, dbx, dby: u32, w, h: int) {
 	img: u32
 	acquired := false
 	if hw.window && !skip_present && core.vkc.swap != 0 && w > 0 && h > 0 {
-		r := vk.AcquireNextImageKHR(core.vkc.device, core.vkc.swap, max(u64), s.acquire, 0, &img)
-		if r == .ERROR_OUT_OF_DATE_KHR {
-			swap_create()
-		} else {
-			acquired = r == .SUCCESS || r == .SUBOPTIMAL_KHR
-		}
+		img, acquired = hw_acquire(s)
 	}
 	if acquired {hw_present_record(s, img)}
 	if gts.on {gts.open.kinds += {.Present}}
 	hw_submit(acquired ? s.acquire : 0, acquired ? core.vkc.swap_done[img] : 0)
-	if acquired {
-		info := vk.PresentInfoKHR {
-			sType              = .PRESENT_INFO_KHR,
-			waitSemaphoreCount = 1,
-			pWaitSemaphores    = &core.vkc.swap_done[img],
-			swapchainCount     = 1,
-			pSwapchains        = &core.vkc.swap,
-			pImageIndices      = &img,
-		}
-		r := vk.QueuePresentKHR(core.vkc.queue, &info)
-		if r == .ERROR_OUT_OF_DATE_KHR || r == .SUBOPTIMAL_KHR {swap_create()}
-	}
+	if acquired {hw_present(img)}
 	hw.shown = hw.cur
 	hw.cur = (hw.cur + 1) % GS_SLOTS
 	gts.frame += 1
 	hw_begin_slot()
+}
+
+// The next swapchain image, for s to draw on; false when there is none (a
+// swapchain made again: the next frame has one).
+@(private)
+hw_acquire :: proc(s: ^Slot) -> (img: u32, ok: bool) {
+	r := vk.AcquireNextImageKHR(core.vkc.device, core.vkc.swap, max(u64), s.acquire, 0, &img)
+	if r == .ERROR_OUT_OF_DATE_KHR {
+		swap_create()
+		return
+	}
+	return img, r == .SUCCESS || r == .SUBOPTIMAL_KHR
+}
+
+// Show image img once the submit that signals its semaphore is done.
+@(private)
+hw_present :: proc(img: u32) {
+	img := img
+	info := vk.PresentInfoKHR {
+		sType              = .PRESENT_INFO_KHR,
+		waitSemaphoreCount = 1,
+		pWaitSemaphores    = &core.vkc.swap_done[img],
+		swapchainCount     = 1,
+		pSwapchains        = &core.vkc.swap,
+		pImageIndices      = &img,
+	}
+	r := vk.QueuePresentKHR(core.vkc.queue, &info)
+	if r == .ERROR_OUT_OF_DATE_KHR || r == .SUBOPTIMAL_KHR {swap_create()}
+}
+
+// Show the last frame again, while the game is held between two frames
+// (ps2/host/hold.odin). The picture goes through the output scaling anew, so
+// a change of the window's size shows at once. The GS thread must be idle
+// (gst_join).
+hw_present_again :: proc() {
+	if !hw.window || core.vkc.swap == 0 {return}
+	last := &hw.slots[hw.shown]
+	s := &hw.held
+	if s.cmd == nil {
+		s.cmd, s.fence = core.vk_cmd_create()
+		info := vk.SemaphoreCreateInfo {
+			sType = .SEMAPHORE_CREATE_INFO,
+		}
+		core.vk_check(vk.CreateSemaphore(core.vkc.device, &info, nil, &s.acquire), "vkCreateSemaphore")
+	}
+	s.scan, s.scan_w, s.scan_h, s.pres_on = last.scan, last.scan_w, last.scan_h, last.pres_on
+	// Not vk_begin yet: it resets the fence, which only a submit signals.
+	vk.WaitForFences(core.vkc.device, 1, &s.fence, true, max(u64))
+	img, ok := hw_acquire(s)
+	if !ok {return}
+	core.vk_begin(s.cmd, s.fence)
+	core.vk_barrier(s.cmd)
+	hw_present_record(s, img)
+	core.vk_submit(s.cmd, s.fence, s.acquire, core.vkc.swap_done[img])
+	hw_present(img)
 }
 
 @(private)
@@ -3047,7 +3087,8 @@ hw_present_record :: proc(s: ^Slot, img: u32) {
 	if W * ay > H * ax {dw = H * ax / ay} else {dh = W * ay / ax}
 	ox, oy := (W - dw) / 2, (H - dh) / 2
 	output = {{int(sw), int(sh)}, {int(dw), int(dh)}, hw.fsr_on && sw <= u32(dw) && sh <= u32(dh)}
-	if output.fsr {
+	if sw == 0 || sh == 0 { // held before the first picture
+	} else if output.fsr {
 		hw_fsr_record(s, dst, ox, oy, dw, dh)
 	} else {
 		image_barrier(cmd, hw.out_img, .UNDEFINED, .TRANSFER_DST_OPTIMAL)

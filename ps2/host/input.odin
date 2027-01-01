@@ -27,6 +27,7 @@ input_poll :: proc() {
 		ps[0].left = core.stronger(ps[0].left, left)
 		ps[0].right = core.stronger(ps[0].right, right)
 	}
+	hold_release(&ps)
 	inputs: [iop.MAX_PLAYERS]core.Net_Input
 	for &in_, i in inputs {
 		p := ps[i]
