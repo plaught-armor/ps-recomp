@@ -911,10 +911,15 @@ th_drop :: proc(t: ^Iop_Thread) {
 // to be deleted; the RPC queues it served go (rpc_thread_gone).
 @(private = "file")
 th_stop :: proc(t: ^Iop_Thread) {
-	if t.start {load_start_gone(t.id)}
-	rpc_thread_gone(t.id)
+	t := t
+	id := t.id
+	if t.start {
+		load_start_gone(id) // it may delete the module's other threads, and t moves
+		if t = th_find(id); t == nil {return}
+	}
+	rpc_thread_gone(id)
 	th_drop(t)
-	if t.exit_delete {th_remove(t.id)}
+	if t.exit_delete {th_remove(id)}
 }
 
 @(private = "file")
@@ -1491,8 +1496,8 @@ th_base :: proc(fno: u32) -> (v0: u32, ok: bool) {
 		t := th_find(a0)
 		if t == nil {return ke(KE_UNKNOWN_THID), true}
 		if t.status != .Dormant {return ke(KE_NOT_DORMANT), true}
-		if t.start {load_start_gone(t.id)}
-		th_remove(t.id)
+		if t.start {load_start_gone(a0)} // it may delete threads, and t moves
+		th_remove(a0)
 		return KE_OK, true
 	case 6, 7: // StartThread(thid, arg), StartThreadArgs(thid, args, argp)
 		if a0 == 0 {return ke(KE_ILLEGAL_THID), true}

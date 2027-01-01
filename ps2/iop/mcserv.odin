@@ -208,7 +208,11 @@ mc_card :: proc(port: u32) -> ^map[string]Mc_Node {
 // Read the host's entries under a guest path into card (context allocator).
 @(private = "file")
 mc_read_host :: proc(card: ^map[string]Mc_Node, port: u32, guest: string) {
-	infos, _ := core.read_dir(mc_card_path(port, guest), context.temp_allocator)
+	// What cannot be read looks empty to the game, which may then save over it:
+	// say so. No directory is a card not written yet.
+	dir := mc_card_path(port, guest)
+	infos, derr := core.read_dir(dir, context.temp_allocator)
+	if derr != nil && os.is_dir(dir) {fmt.eprintfln("mcserv: cannot read %s: %v", dir, derr)}
 	for fi in infos {
 		// A write cut short by a crash; the target beside it is whole.
 		if fi.type != .Directory && strings.has_suffix(fi.name, core.ATOMIC_TMP) {continue}
@@ -217,7 +221,8 @@ mc_read_host :: proc(card: ^map[string]Mc_Node, port: u32, guest: string) {
 			card[path] = {is_dir = true}
 			mc_read_host(card, port, path)
 		} else {
-			data, _ := os.read_entire_file(fi.fullpath, context.temp_allocator)
+			data, err := os.read_entire_file(fi.fullpath, context.temp_allocator)
+			if err != nil {fmt.eprintfln("mcserv: cannot read %s: %v", fi.fullpath, err)}
 			node := Mc_Node{}
 			append(&node.data, ..data)
 			card[path] = node

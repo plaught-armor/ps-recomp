@@ -808,6 +808,9 @@ stream_push :: proc(d: ^Draw) {
 		for &sb, i in stream.bands {
 			sb.ra = raster_make(&targets[0], nil, i32(i), STREAM_BANDS)
 			th := thread.create(stream_worker)
+			// Each band is drawn by its own thread: without one, the first
+			// wait for the stream would never end.
+			ensure(th != nil, "render: the system refused a thread for the stream")
 			th.user_index = i
 			thread.start(th)
 		}
